@@ -41,6 +41,31 @@ struct Entry {
 fn thread_reply_matches(g: u64, current: u64, channel: &str, active: Option<&Target>) -> bool {
     g == current && matches!(active,Some(Target::Channel(id)) if id==channel)
 }
+fn mouse_consent_key(index: usize) -> Option<KeyCode> {
+    match index {
+        0..=3 => Some(KeyCode::Char((b'1' + index as u8) as char)),
+        4 => Some(KeyCode::Char('t')),
+        5 => Some(KeyCode::Enter),
+        6 => Some(KeyCode::Esc),
+        _ => None,
+    }
+}
+fn mouse_send_enabled(
+    sending: bool,
+    directory: bool,
+    consent: bool,
+    target: Option<&Target>,
+    input: &str,
+) -> bool {
+    !sending
+        && !directory
+        && !consent
+        && matches!(
+            target,
+            Some(Target::Agent(_) | Target::Channel(_) | Target::Thread(_, _))
+        )
+        && !input.trim().is_empty()
+}
 fn draft_allows_switch(input: &str, actions: &[bool; 4]) -> bool {
     input.is_empty() && !actions.iter().any(|v| *v)
 }
@@ -840,6 +865,8 @@ fn run_ui(
     let mut cloud_list_rect = ratatui::layout::Rect::default();
     let mut cloud_history_rect = ratatui::layout::Rect::default();
     let mut cloud_input_rect = ratatui::layout::Rect::default();
+    let mut action_rects = [ratatui::layout::Rect::default(); 3];
+    let mut consent_rects = [ratatui::layout::Rect::default(); 7];
     let mut cloud_ready = false;
     let mut auth_lines = vec!["Connecting…".to_string()];
     let mut workspaces: Vec<String> = Vec::new();
@@ -1131,30 +1158,107 @@ fn run_ui(
         }
         terminal
             .draw(|f| {
-                let outer = Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).split(f.area());
-                let top = Layout::horizontal([Constraint::Length(16),Constraint::Length(12),Constraint::Length(12),Constraint::Length(12),Constraint::Min(0)]).split(outer[0]);
+                let outer =
+                    Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).split(f.area());
+                let top = Layout::horizontal([
+                    Constraint::Length(16),
+                    Constraint::Length(12),
+                    Constraint::Length(12),
+                    Constraint::Length(12),
+                    Constraint::Min(0),
+                ])
+                .split(outer[0]);
                 tabs.copy_from_slice(&top[..4]);
-                for (rect,label) in top.iter().zip(["Super Agent","Channel","Session","Machine",if screen.mouse_enabled() {"F2 Mouse on"} else {"F2 Mouse off"}]) {f.render_widget(Paragraph::new(label),*rect);}
-                if tab >= 2 { local.draw(f,outer[1]); return; }
-                if !cloud_ready {
-                    let parts=Layout::vertical([Constraint::Length(5),Constraint::Min(1)]).split(outer[1]);
-                    workspace_rect=parts[1];
-                    f.render_widget(Paragraph::new(auth_lines.join("\n")).wrap(Wrap{trim:false}).block(Block::default().borders(Borders::ALL).title("Sign in")),parts[0]);
-                    workspace_state.select(Some(workspace_selection));
-                    let items=workspaces.iter().map(|w|ListItem::new(safe_text(w))).collect::<Vec<_>>();
-                    f.render_stateful_widget(List::new(items).block(Block::default().borders(Borders::ALL).title("Workspaces")),parts[1],&mut workspace_state);
+                for (rect, label) in top.iter().zip([
+                    "Super Agent",
+                    "Channel",
+                    "Session",
+                    "Machine",
+                    if screen.mouse_enabled() {
+                        "F2 Mouse on"
+                    } else {
+                        "F2 Mouse off"
+                    },
+                ]) {
+                    f.render_widget(Paragraph::new(label), *rect);
+                }
+                if tab >= 2 {
+                    local.draw(f, outer[1]);
                     return;
+                }
+                if !cloud_ready {
+                    let parts = Layout::vertical([Constraint::Length(5), Constraint::Min(1)])
+                        .split(outer[1]);
+                    workspace_rect = parts[1];
+                    f.render_widget(
+                        Paragraph::new(auth_lines.join("\n"))
+                            .wrap(Wrap { trim: false })
+                            .block(Block::default().borders(Borders::ALL).title("Sign in")),
+                        parts[0],
+                    );
+                    workspace_state.select(Some(workspace_selection));
+                    let items = workspaces
+                        .iter()
+                        .map(|w| ListItem::new(safe_text(w)))
+                        .collect::<Vec<_>>();
+                    f.render_stateful_widget(
+                        List::new(items)
+                            .block(Block::default().borders(Borders::ALL).title("Workspaces")),
+                        parts[1],
+                        &mut workspace_state,
+                    );
+                    return;
+                }
+                let cloud_parts =
+                    Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).split(outer[1]);
+                let controls = Layout::horizontal([
+                    Constraint::Length(12),
+                    Constraint::Length(14),
+                    Constraint::Length(10),
+                    Constraint::Min(0),
+                ])
+                .split(cloud_parts[0]);
+                action_rects.copy_from_slice(&controls[..3]);
+                for (rect, label) in controls.iter().zip([
+                    if !sending && !consent_mode {
+                        "[Contexts]"
+                    } else {
+                        ""
+                    },
+                    if !sending
+                        && !consent_mode
+                        && !show_directory
+                        && matches!(active, Some(Target::Agent(_)))
+                    {
+                        "[Permissions]"
+                    } else {
+                        ""
+                    },
+                    if mouse_send_enabled(
+                        sending,
+                        show_directory,
+                        consent_mode,
+                        active.as_ref(),
+                        &input,
+                    ) {
+                        "[Send]"
+                    } else {
+                        ""
+                    },
+                    "",
+                ]) {
+                    f.render_widget(Paragraph::new(label), *rect);
                 }
                 let body = if show_directory {
                     let chunks = Layout::default()
                         .direction(Direction::Horizontal)
                         .constraints([Constraint::Length(32), Constraint::Min(20)])
-                        .split(outer[1]);
-                    cloud_list_rect=chunks[0];
+                        .split(cloud_parts[1]);
+                    cloud_list_rect = chunks[0];
                     let items: Vec<_> = entries
                         .iter()
                         .enumerate()
-                        .filter(|(_,e)|target_in_tab(&e.target,cloud_tab))
+                        .filter(|(_, e)| target_in_tab(&e.target, cloud_tab))
                         .map(|(i, e)| {
                             ListItem::new(format!(
                                 "{} {}",
@@ -1163,7 +1267,13 @@ fn run_ui(
                             ))
                         })
                         .collect();
-                    list_state.select(entries.iter().enumerate().filter(|(_,e)|target_in_tab(&e.target,cloud_tab)).position(|(i,_)|i==selected));
+                    list_state.select(
+                        entries
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, e)| target_in_tab(&e.target, cloud_tab))
+                            .position(|(i, _)| i == selected),
+                    );
                     f.render_stateful_widget(
                         List::new(items).block(
                             Block::default()
@@ -1175,40 +1285,98 @@ fn run_ui(
                     );
                     chunks[1]
                 } else {
-                    outer[1]
+                    cloud_parts[1]
                 };
-                let draft_display=input.replace('\t', "    ");
-                let draft_measure=Paragraph::new(draft_display.as_str()).wrap(Wrap{trim:false}).block(Block::default().borders(Borders::ALL));
-                let draft_lines=draft_measure.line_count(body.width.saturating_sub(2));
-                let max_editor=body.height.saturating_sub(3).min(8).max(3);
-                let editor_height=(draft_lines.min(u16::MAX as usize) as u16).max(3).min(max_editor);
+                let draft_display = input.replace('\t', "    ");
+                let draft_measure = Paragraph::new(draft_display.as_str())
+                    .wrap(Wrap { trim: false })
+                    .block(Block::default().borders(Borders::ALL));
+                let draft_lines = draft_measure.line_count(body.width.saturating_sub(2));
+                let max_editor = body.height.saturating_sub(3).min(8).max(3);
+                let editor_height = (draft_lines.min(u16::MAX as usize) as u16)
+                    .max(3)
+                    .min(max_editor);
                 let right = Layout::default()
                     .direction(Direction::Vertical)
                     .constraints([Constraint::Min(3), Constraint::Length(editor_height)])
                     .split(body);
-                cloud_history_rect=right[0]; cloud_input_rect=right[1];
+                cloud_history_rect = right[0];
+                cloud_input_rect = right[1];
                 let active_title = entries
                     .iter()
                     .find(|e| Some(&e.target) == active.as_ref())
                     .map(|e| safe_text(&e.title))
                     .unwrap_or_else(|| "Conversation".into());
-                let text = if consent_mode {format!("Public actions for this message (default: none)\n\n1 [{}] Create thread\n2 [{}] Create task\n3 [{}] Publish message\n4 [{}] Dispatch task\n\nTarget Thread ID: {}{}\n\nT: edit Thread ID · Enter: confirm · Esc: cancel\nA Thread ID is required for actions 2, 3 and 4.", if actions[0]{"x"}else{" "},if actions[1]{"x"}else{" "},if actions[2]{"x"}else{" "},if actions[3]{"x"}else{" "},safe_text(&consent_thread),if editing_thread {"_"}else{""})} else {lines.join("\n\n")};
-                let paragraph=Paragraph::new(text).wrap(Wrap {trim:false}).block(Block::default().borders(Borders::ALL).title(format!("{} · Tab: switch  Ctrl-P: permissions  Ctrl-C: quit",active_title)));
-                let height=usize::from(right[0].height.saturating_sub(2));
-                let visual_lines=paragraph.line_count(right[0].width.saturating_sub(2)).saturating_sub(2);
-                let bottom=visual_lines.saturating_sub(height).min(u16::MAX as usize) as u16;
-                f.render_widget(paragraph.scroll((bottom.saturating_sub(scroll_back),0)),right[0]);
-                let action_label=if actions.iter().any(|v|*v) {format!("Message · {} public action(s) selected · Ctrl-P to review",actions.iter().filter(|v|**v).count())} else {"Message · Enter to send".into()};
+                if consent_mode {
+                    let rows = Layout::vertical([
+                        Constraint::Length(1),
+                        Constraint::Length(1),
+                        Constraint::Length(1),
+                        Constraint::Length(1),
+                        Constraint::Length(1),
+                        Constraint::Length(1),
+                        Constraint::Length(1),
+                        Constraint::Min(0),
+                    ])
+                    .split(right[0]);
+                    consent_rects.copy_from_slice(&rows[..7]);
+                    let labels = [
+                        format!("[{}] Create thread", if actions[0] { "x" } else { " " }),
+                        format!("[{}] Create task", if actions[1] { "x" } else { " " }),
+                        format!("[{}] Publish message", if actions[2] { "x" } else { " " }),
+                        format!("[{}] Dispatch task", if actions[3] { "x" } else { " " }),
+                        format!(
+                            "Thread ID: {}{}",
+                            safe_text(&consent_thread),
+                            if editing_thread { "_" } else { "" }
+                        ),
+                        if actions[1..].iter().any(|v| *v) && consent_thread.trim().is_empty() {
+                            "[Confirm · Thread ID required]".into()
+                        } else {
+                            "[Confirm]".into()
+                        },
+                        "[Cancel]".into(),
+                    ];
+                    for (rect, label) in rows.iter().zip(labels) {
+                        f.render_widget(Paragraph::new(label), *rect);
+                    }
+                } else {
+                    let paragraph = Paragraph::new(lines.join("\n\n"))
+                        .wrap(Wrap { trim: false })
+                        .block(Block::default().borders(Borders::ALL).title(active_title));
+                    let height = usize::from(right[0].height.saturating_sub(2));
+                    let visual_lines = paragraph
+                        .line_count(right[0].width.saturating_sub(2))
+                        .saturating_sub(2);
+                    let bottom = visual_lines.saturating_sub(height).min(u16::MAX as usize) as u16;
+                    f.render_widget(
+                        paragraph.scroll((bottom.saturating_sub(scroll_back), 0)),
+                        right[0],
+                    );
+                }
+                let action_label = if actions.iter().any(|v| *v) {
+                    format!(
+                        "Message · {} public action(s) selected · Ctrl-P to review",
+                        actions.iter().filter(|v| **v).count()
+                    )
+                } else {
+                    "Message · Enter to send".into()
+                };
                 f.render_widget(
-                    Paragraph::new(draft_display.as_str()).wrap(Wrap{trim:false}).scroll(((draft_lines.saturating_sub(usize::from(right[1].height))).min(u16::MAX as usize) as u16,0)).block(
-                        Block::default().borders(Borders::ALL).title(if sending {
+                    Paragraph::new(draft_display.as_str())
+                        .wrap(Wrap { trim: false })
+                        .scroll((
+                            (draft_lines.saturating_sub(usize::from(right[1].height)))
+                                .min(u16::MAX as usize) as u16,
+                            0,
+                        ))
+                        .block(Block::default().borders(Borders::ALL).title(if sending {
                             "Sending…"
                         } else if show_directory {
                             "Choose context · Enter"
                         } else {
                             action_label.as_str()
-                        }),
-                    ),
+                        })),
                     right[1],
                 );
             })
@@ -1379,6 +1547,49 @@ fn run_ui(
             if let Event::Mouse(mouse) = &event {
                 let pos = ratatui::layout::Position::new(mouse.column, mouse.row);
                 match mouse.kind {
+                    crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left)
+                        if consent_mode && consent_rects.iter().any(|r| r.contains(pos)) =>
+                    {
+                        let i = consent_rects.iter().position(|r| r.contains(pos)).unwrap();
+                        editing_thread = false;
+                        let code = mouse_consent_key(i).expect("visible consent action");
+                        event =
+                            Event::Key(crossterm::event::KeyEvent::new(code, KeyModifiers::NONE));
+                    }
+                    crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left)
+                        if !sending && !consent_mode && action_rects[0].contains(pos) =>
+                    {
+                        event = Event::Key(crossterm::event::KeyEvent::new(
+                            KeyCode::Tab,
+                            KeyModifiers::NONE,
+                        ));
+                    }
+                    crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left)
+                        if !sending
+                            && !consent_mode
+                            && !show_directory
+                            && matches!(active, Some(Target::Agent(_)))
+                            && action_rects[1].contains(pos) =>
+                    {
+                        event = Event::Key(crossterm::event::KeyEvent::new(
+                            KeyCode::Char('p'),
+                            KeyModifiers::CONTROL,
+                        ));
+                    }
+                    crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left)
+                        if mouse_send_enabled(
+                            sending,
+                            show_directory,
+                            consent_mode,
+                            active.as_ref(),
+                            &input,
+                        ) && action_rects[2].contains(pos) =>
+                    {
+                        event = Event::Key(crossterm::event::KeyEvent::new(
+                            KeyCode::Enter,
+                            KeyModifiers::NONE,
+                        ));
+                    }
                     crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left)
                         if show_directory && !sending && !consent_mode =>
                     {
@@ -1944,6 +2155,50 @@ mod tests {
         assert!(!thread_reply_matches(4, 5, "b", Some(&active)));
         assert!(!thread_reply_matches(5, 5, "a", Some(&active)));
         assert!(thread_reply_matches(5, 5, "b", Some(&active)));
+    }
+    #[test]
+    fn mouse_actions_respect_send_target_and_modal_state() {
+        let agent = Target::Agent("channel".into());
+        assert!(mouse_send_enabled(
+            false,
+            false,
+            false,
+            Some(&agent),
+            "hello"
+        ));
+        assert!(!mouse_send_enabled(
+            true,
+            false,
+            false,
+            Some(&agent),
+            "hello"
+        ));
+        assert!(!mouse_send_enabled(
+            false,
+            true,
+            false,
+            Some(&agent),
+            "hello"
+        ));
+        assert!(!mouse_send_enabled(
+            false,
+            false,
+            true,
+            Some(&agent),
+            "hello"
+        ));
+        assert!(!mouse_send_enabled(
+            false,
+            false,
+            false,
+            Some(&Target::Node("n".into())),
+            "hello"
+        ));
+        assert!(!mouse_send_enabled(false, false, false, Some(&agent), "  "));
+        assert_eq!(mouse_consent_key(2), Some(KeyCode::Char('3')));
+        assert_eq!(mouse_consent_key(5), Some(KeyCode::Enter));
+        assert_eq!(mouse_consent_key(6), Some(KeyCode::Esc));
+        assert_eq!(mouse_consent_key(7), None);
     }
     #[test]
     fn switching_context_requires_finishing_draft_and_permissions() {
