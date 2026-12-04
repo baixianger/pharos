@@ -21,11 +21,17 @@ Super Agent 后续补齐版本 `8759cb16` 的默认 CLI bin 测试 **passed** 15
 
 后续 `ac6bed38` 固定 CLI `bc78f2bf…` 经真实临时 Server `c8a9084a`、新连接器和已安装 Node 通过 Server 路径验收：两页各 100 条且不重复，第二页独有标题可找到，来源标签与按已载入页搜索正确，CPU/GPU/RAM/Disk 与**同一硬件采样时间**的 API 值一致；历史返回明确的 501 `historyUnsupported`，终端恢复及独立登录注销通过。[TUI 回执](../internal/evidence/morning-implementation-20261204/tui-remote-live-acceptance.json)。这是同一台物理 Mac 中转，库存仍标记 stale/incomplete；未以此声称双机、全新 Node 优化或历史恢复已完成。临时 Node 注册已撤销、自有 Server/连接器及凭据根已清理，已安装 Node PID、身份和原 device 保持：[清理回执](../internal/evidence/morning-implementation-20261204/local-session-acceptance-tui-live.json)。
 
+`72939fc6` 补齐鼠标上下文、发送和权限控件，固定 CLI `f5448ec0…` 默认 bin 测试 159 项通过、2 项按声明忽略。真实临时 Server 的 Channel/Thread 点击发送在 120×32 和 80×24 终端均通过，每条消息只新增一次、作者正确、空发送无效果、终端状态恢复；[回执](../internal/evidence/morning-implementation-20261204/tui-mouse-live-acceptance.json)。真实云端 Super Agent 的鼠标权限选择、缺 Thread 阻止确认、确认及取消通过只读验收，消息与最新 run 均未变化；[回执](../internal/evidence/morning-implementation-20261204/tui-sa-mouse-readonly.json)。
+
+真实已安装 Node 上新建的 Codex safe 会话完成一次纯文本问答；该固定 TUI 默认本机、选中后完整显示与 API 一致的助手回答，云请求为零；[显示回执](../internal/evidence/morning-implementation-20261204/tui-managed-history-pty.json)。验收后只归档该新会话，原 Node PID、身份和 device 保持；[生命周期回执](../internal/evidence/morning-implementation-20261204/tui-managed-history-report.json)。这验证 Pharos-managed 历史，不改变外部 discovered 历史的不可读边界。本机缓存的 6 个 provider 额度窗口也与界面匹配，未强制刷新；[额度回执](../internal/evidence/morning-implementation-20261204/tui-quota-readonly.json)。
+
 Web `6b440dd1` 消费了同一有界接口：Machine 摘要 3 条，Project 展开后才按 location 读，选定 Session 独立查 metadata，Machine 手动续页 100 条，旧 Owner 直连分支仍全量。436 项测试、lint 和构建通过，真实页面观察到两页 200 个不同 ID、第二页旧 Session 正确选中、390px 标题不裁切及正确配对目标；未把 501 当成功历史。[冻结与构建产物](../internal/evidence/morning-review-20261204/web-api-phase-freeze.json)、[交接及实测边界](../internal/handoffs/frontend-sessions/20261204-223958_codex-bounded-api.md)。
 
 CLI 精简构建的完整适用测试此前 177 项通过，1 项桌面权限检查按声明忽略。整个项目不能据此称为全绿：额外执行的旧 mesh `pairing_live` 四项在当前执行环境的 Iroh 1.4.1 网络监视器创建处被拒绝（`PermissionDenied`），并非已证明协议故障。`9f3a1583` 原生 Mac CI 的三项配对/激活测试通过，Bonjour 发现测试五秒内未发现 B，原因尚未确定：[原始日志](../internal/evidence/morning-implementation-20261204/ci-9f-macos-pairing.zip)。另有一次 chat transport 测试偶发失败尚未定位。PR `5dae43f0` 的 CI 还记录了 macOS 迁移锁冲突和 Linux 服务端登录测试超时；前者已以显式释放离线迁移锁修复并通过 13 项 schema 测试，后者根因未知。原失败日志保留于本轮 evidence，不以重复通过覆盖。
 
 `c8a9084a` 和 `9f3a1583` 原生客户端三平台 CI 通过；`c8a9084a` 主 CI 的 macOS 迁移/storage 步骤也通过，Linux 登录步骤本轮已越过，但这不证明此前超时的根因。macOS typed Node 联动测试仍以 worker 非零退出失败；`56e8939d` 仅补静态阶段/安全分类，`9f3a1583` 的该项被前置 Bonjour 失败跳过，尚未把该失败标为已修复。后续工作流让独立门禁在成功初始化后各自执行，保留失败状态；Bonjour 失败时仅输出白名单状态和计数，并额外单独运行作比较，不以比较结果覆盖四项门禁的失败。诊断测试已编译并发现四项，真实新一轮结果待验。
+
+`9f3a1583` 主 CI 的 Linux identity/Server、两个平台 contracts/storage、Web 和两种架构 Linux 构建全部通过；[Linux 原始日志](../internal/evidence/morning-implementation-20261204/ci-9f-linux-identity.log) 包含真实 hosted identity 和 typed Node 联动成功。Windows 原生产物也已独立核对对应 PR 的合并提交：102 项 CLI、2 项 owned-child 及私有文件/存储/进程检查通过；[来源与结果审计](../internal/evidence/morning-implementation-20261204/ci-9f-windows-audit.json)。这不替代后续鼠标改动的原生 CI，也不将之前失败的根因认定为已解决。
 
 ## 本地端交付（2026-12-03）
 
