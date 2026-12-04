@@ -209,6 +209,9 @@ mod tests {
             while !stopped.load(Ordering::Acquire) {
                 match listener.accept() {
                     Ok((mut stream,_)) => {
+                        // Winsock inherits the listener's nonblocking mode.
+                        // Header reads below are intentionally blocking and bounded.
+                        stream.set_nonblocking(false).unwrap();
                         stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
                         let mut data=Vec::new(); let mut buf=[0;1024];
                         while !data.windows(4).any(|w| w==b"\r\n\r\n") { let n=stream.read(&mut buf).unwrap(); if n==0 {break} data.extend_from_slice(&buf[..n]); }
