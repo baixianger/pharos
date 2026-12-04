@@ -24,9 +24,7 @@ import {
 } from '@/data/machine-read'
 import { createHostedDirectoryClient, type DirectoryNode, type DirectorySession } from '@/data/hosted-directory'
 import { projectGroupKey, projectGroupLabel, remoteIndex, type DiscoveredByNode } from '@/data/project-discovery'
-import { hostedSessionInventory } from '@/data/hosted-session-navigation'
-
-const SIDEBAR_SESSION_LIMIT = 3
+import { hostedRecentSessions, readRecentProjectSessions, SIDEBAR_SESSION_LIMIT } from '@/data/hosted-session-navigation'
 
 function recentSessions(sessions: Row[]): Row[] {
   return [...sessions]
@@ -85,18 +83,24 @@ function TreeFolder({
   title,
   icon,
   defaultOpen = true,
+  open,
+  onOpenChange,
   children,
 }: {
   name: string
   title?: string
   icon: ReactNode
   defaultOpen?: boolean
+  open?: boolean
+  onOpenChange?: (open: boolean) => void
   children: ReactNode
 }) {
   return (
     <SidebarMenuItem>
       <Collapsible
         defaultOpen={defaultOpen}
+        open={open}
+        onOpenChange={onOpenChange}
         className="group/collapsible w-full [&[data-open]>button>svg:first-child]:rotate-90"
       >
         <SidebarMenuButton
@@ -144,6 +148,8 @@ export function HostedDirectory({
     if (groupProp === undefined) setUncontrolledGroup(next)
     onGroupChange?.(next)
   }
+  const [expandedProjects, setExpandedProjects] = useState<Set<string>>(() => new Set())
+  const expansionKey = (project: string | null) => JSON.stringify([tenant, principal, project])
   const reader = useMemo(() => (owner ? createOwnerMachineReader(owner) : null), [owner])
   const local = useQuery({
     queryKey: ['owner-session-navigation', ownerScope, reader?.scopeKey],
@@ -168,13 +174,13 @@ export function HostedDirectory({
   const ownNodes = ns.filter(node => node.ownerPrincipalId === principal)
   const hosted = useQueries({
     queries: ownNodes.map(node => ({
-      ...hostedSessionInventory(tenant, principal, node.nodeId, revision),
-      enabled: mode === 'sessions',
+      ...hostedRecentSessions(tenant, principal, node.nodeId, revision),
+      enabled: mode === 'sessions' && group === 'machine',
     })),
   })
   const discoveredQueries = useQueries({
     queries: ownNodes.map(node => ({
-      queryKey: ['hosted-discovered-projects', tenant, node.nodeId, revision],
+      queryKey: ['hosted-discovered-projects', tenant, principal, node.nodeId, revision],
       enabled: mode === 'sessions',
       queryFn: ({ signal }: { signal: AbortSignal }) =>
         createHostedMachineReader(tenant, node.nodeId).projects!(signal),
@@ -188,11 +194,38 @@ export function HostedDirectory({
   const ss = mode === 'sessions' && !sessions.error ? sessions.data ?? [] : []
   const localInventory = mode === 'sessions' && !local.error ? local.data?.sessions ?? [] : []
   const localRows = localInventory.filter(s => !s.archived)
-  const hostedRows = mode === 'sessions'
-    ? hosted.flatMap(query => (query.isSuccess ? query.data.sessions : []))
-    : []
   const assignProject = (nodeId: string, workspacePath?: string, projectRef?: string | null): string | null =>
     projectRef ?? projectGroupKey(projects, discovered, remotes, nodeId, workspacePath)
+  // Catalog metadata names the folders without loading every folder's Sessions.
+  const locations = new Map<string, { nodeId: string; path: string; project: string | null }>()
+  for (const project of projects) {
+    for (const location of project.locations ?? []) locations.set(JSON.stringify([location.nodeId, location.path]), { ...location, project: assignProject(location.nodeId, location.path) })
+  }
+  for (const [nodeId, entries] of discovered) {
+    for (const entry of entries) locations.set(JSON.stringify([nodeId, entry.path]), { nodeId, path: entry.path, project: assignProject(nodeId, entry.path) })
+  }
+  const projection = JSON.stringify([projects, [...discovered].filter(([, entries]) => entries.length > 0)])
+  const ownIds = new Set(ownNodes.map(node => node.nodeId))
+  const requestedLocations = group === 'project'
+    ? [...locations.values()].filter(location => ownIds.has(location.nodeId) && expandedProjects.has(expansionKey(location.project)))
+    : []
+  const projectSessions = useQueries({
+    queries: requestedLocations.map(location => ({
+      queryKey: ['hosted-project-recent', tenant, principal, revision, location.nodeId, location.path, location.project, projection],
+      enabled: mode === 'sessions',
+      queryFn: ({ signal }: { signal: AbortSignal }) => readRecentProjectSessions(
+        createHostedMachineReader(tenant, location.nodeId), location.path,
+        session => assignProject(session.nodeId, session.workspacePath) === location.project, signal,
+      ),
+      retry: false as const,
+      staleTime: 30_000,
+    })),
+  })
+  const activeHosted = group === 'machine' ? hosted : projectSessions
+  const rawHostedRows = mode === 'sessions'
+    ? activeHosted.flatMap(query => (query.isSuccess ? query.data.sessions : []))
+    : []
+  const hostedRows = [...new Map(rawHostedRows.map(row => [JSON.stringify([row.nodeId, row.sessionId]), row])).values()]
   const projectName = (id: string | null) => projectGroupLabel(projects, id)
   const machineName = (id: string) => ns.find(n => n.nodeId === id)?.displayName ?? 'Unknown machine'
   // Session IDs are only unique per machine.
@@ -201,7 +234,7 @@ export function HostedDirectory({
   const metadata = new Map([...hostedRows, ...localInventory].map(row => [seen(row.nodeId, row.sessionId), row]))
   const localIds = new Set(localInventory.map(row => seen(row.nodeId, row.sessionId)))
   const rows: Row[] = [
-    ...ss.filter(s => !localIds.has(seen(s.nodeId, s.sessionRef)) && !metadata.get(seen(s.nodeId, s.sessionRef))?.archived).map(s => {
+    ...ss.filter(s => !ownIds.has(s.nodeId) && !localIds.has(seen(s.nodeId, s.sessionRef)) && !metadata.get(seen(s.nodeId, s.sessionRef))?.archived).map(s => {
       seenSessionIds.add(seen(s.nodeId, s.sessionRef))
       const source = metadata.get(seen(s.nodeId, s.sessionRef))
       return {
@@ -266,12 +299,14 @@ export function HostedDirectory({
     }),
   ]
   const nodeKeys = [...new Set([...ns.map(n => JSON.stringify(['shared', n.nodeId])), ...rows.map(r => r.machineKey)])]
-  const projectKeys = [...new Set(rows.map(r => r.projectId))]
-  const hostedLoading = mode === 'sessions' && hosted.some(query => query.isLoading)
-  const hostedPartial = mode === 'sessions' && hosted.some(query =>
-    query.isSuccess && (query.data.inventoryStale || query.data.sourceComplete === false),
+  const projectKeys = [...new Set([...locations.values()].map(location => location.project).concat(rows.map(r => r.projectId)))]
+  const discoveryLoading = mode === 'sessions' && group === 'project' && discoveredQueries.some(query => query.isLoading)
+  const hostedLoading = mode === 'sessions' && (activeHosted.some(query => query.isLoading) || discoveryLoading)
+  const hostedPartial = mode === 'sessions' && (
+    [...hosted, ...projectSessions].some(query => query.isSuccess && (query.data.inventoryStale || query.data.sourceComplete === false))
+    || (group === 'project' && discoveredQueries.some(query => query.isSuccess && query.data.observation?.status !== 'available'))
   )
-  const hostedError = mode === 'sessions' && hosted.some(query => query.isError)
+  const hostedError = mode === 'sessions' && (activeHosted.some(query => query.isError) || (group === 'project' && discoveredQueries.some(query => query.isError)))
 
   function machineLabel(key: string) {
     const row = rows.find(r => r.machineKey === key)
@@ -324,7 +359,7 @@ export function HostedDirectory({
     const projectsInMachine = [...new Set(list.map(r => r.projectId))]
     return machineFolder(
       key,
-      <>{projectsInMachine.map(project => projectFolder(project, list.filter(r => r.projectId === project)))}{moreSessions(all)}</>,
+      <>{projectsInMachine.map(project => projectFolder(project, list.filter(r => r.projectId === project)))}{moreSessions([{ nodeId: JSON.parse(key)[1] as string }])}</>,
     )
   }
 
@@ -332,25 +367,31 @@ export function HostedDirectory({
     const all = rows.filter(r => r.projectId === project)
     const list = recentSessions(all)
     const machinesInProject = [...new Set(list.map(r => r.machineKey))]
+    const expanded = expandedProjects.has(expansionKey(project))
+    const projectLocations = [...locations.values()].filter(location => location.project === project)
     return (
       <TreeFolder
-        key={JSON.stringify(project)}
+        key={expansionKey(project)}
         name={projectName(project)}
         title={projectName(project)}
         icon={<FolderKanban />}
+        defaultOpen={false}
+        open={expanded}
+        onOpenChange={open => setExpandedProjects(previous => { const next = new Set(previous); if (open) next.add(expansionKey(project)); else next.delete(expansionKey(project)); return next })}
       >
-        {machinesInProject.map(key =>
+        {expanded ? <>{machinesInProject.map(key =>
           machineFolder(
             key,
             list.filter(r => r.machineKey === key).map(sessionLeaf),
           ),
         )}
-        {moreSessions(all, true)}
+        {moreSessions(projectLocations.length ? projectLocations.map(location => ({ nodeId: location.nodeId, workspacePath: location.path, projectId: project })) : all, true)}
+        </> : null}
       </TreeFolder>
     )
   }
 
-  function moreSessions(list: Row[], project = false) {
+  function moreSessions(list: (Pick<Row, 'nodeId'> & Partial<Pick<Row, 'workspacePath' | 'projectId'>>)[], project = false) {
     if (!onMoreSessions) return null
     const ids = [...new Set(list.flatMap(row => row.nodeId ? [row.nodeId] : []))]
     return ids.map(nodeId => {
@@ -378,7 +419,8 @@ export function HostedDirectory({
     if (mode === 'sessions') {
       reads.push(sessions.refetch())
       if (reader) reads.push(local.refetch())
-      for (const query of hosted) reads.push(query.refetch())
+      for (const query of activeHosted) reads.push(query.refetch())
+      for (const query of discoveredQueries) reads.push(query.refetch())
     }
     try { const results = await Promise.all(reads); if (mounted.current && !results.some(result => result.isError)) toast.success('Refreshed', { id: 'directory-refresh' }) }
     finally { refreshing.current = false }
@@ -444,7 +486,7 @@ export function HostedDirectory({
         <Alert variant="destructive">
           <AlertDescription>Discovered sessions unavailable.</AlertDescription>
           <AlertAction>
-            <Button variant="outline" size="sm" className="h-7" onClick={() => { for (const query of hosted) void query.refetch() }}>Retry</Button>
+            <Button variant="outline" size="sm" className="h-7" onClick={() => { for (const query of activeHosted) void query.refetch(); if (group === 'project') for (const query of discoveredQueries) void query.refetch() }}>Retry</Button>
           </AlertAction>
         </Alert>
       )}
@@ -458,7 +500,7 @@ export function HostedDirectory({
           </EmptyHeader>
         </Empty>
       )}
-      {mode === 'sessions' && !nodes.error && !sessions.error && !nodes.isLoading && !sessions.isLoading && !hostedLoading && !hostedError && !local.error && (!reader || (local.isSuccess && !local.data.inventoryStale && local.data.sourceComplete === true)) && !hostedPartial && !rows.length && (
+      {mode === 'sessions' && !nodes.error && !sessions.error && !nodes.isLoading && !sessions.isLoading && !hostedLoading && !hostedError && !local.error && (!reader || (local.isSuccess && !local.data.inventoryStale && local.data.sourceComplete === true)) && !hostedPartial && !rows.length && (group !== 'project' || (!projectKeys.length && !ownNodes.length)) && (
         <Empty className="border-0 p-2">
           <EmptyHeader>
             <EmptyTitle className="text-sm">No sessions.</EmptyTitle>
@@ -491,6 +533,15 @@ export function HostedDirectory({
       ) : (
         <SidebarMenu>
           {group === 'machine' ? nodeKeys.map(machineFirstTree) : projectKeys.map(projectFirstTree)}
+          {group === 'project' && onMoreSessions ? ownNodes.map(node => (
+            <SidebarMenuItem key={`all:${node.nodeId}`}>
+              <SidebarMenuButton size="sm" className="font-normal text-muted-foreground" aria-label={`All sessions on ${node.displayName}`} onClick={() => onMoreSessions(node)}>
+                <Monitor />
+                <span className="truncate">All sessions · {node.displayName}</span>
+                <ChevronRightIcon />
+              </SidebarMenuButton>
+            </SidebarMenuItem>
+          )) : null}
         </SidebarMenu>
       )}
     </section>

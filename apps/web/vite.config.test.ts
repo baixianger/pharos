@@ -1,13 +1,29 @@
 import { describe, expect, it, vi } from 'vitest'
 import { EventEmitter } from 'node:events'
-import config from './vite.config'
-import type { ProxyOptions, UserConfig } from 'vite'
+import { createWebConfig } from './vite.config'
+import type { ProxyOptions } from 'vite'
 
-const proxy = (config as UserConfig).server!.proxy!
+const proxy = createWebConfig().server!.proxy!
 const owner = proxy['^/owner(?:/|\\?|$)'] as ProxyOptions
 const api = proxy['^/api(?:/|\\?|$)'] as ProxyOptions
 const bypass = (entry: ProxyOptions, method: string, url: string) => entry.bypass!({ method, url } as never, {} as never, {} as never)
 describe('development proxy boundaries', () => {
+  it('uses an explicitly selected integration Server and trusts only that Web port', () => {
+    const integration = createWebConfig('http://127.0.0.1:64779', 5174)
+    const api = integration.server!.proxy!['^/api(?:/|\\?|$)'] as ProxyOptions
+    expect(integration.server).toMatchObject({ host: '127.0.0.1', port: 5174, strictPort: true })
+    expect(api.target).toBe('http://127.0.0.1:64779')
+    expect(api.headers).toEqual({ host: '127.0.0.1:64779' })
+    const events = new EventEmitter(); api.configure!(events as never, {} as never)
+    for (const event of ['proxyReq', 'proxyReqWs']) {
+      for (const origin of ['http://127.0.0.1:5174', 'http://127.0.0.1:5173', 'https://foreign.test']) {
+        const headers = new Map<string, unknown>([['origin', origin]])
+        events.emit(event, { getHeader: (name: string) => headers.get(name), setHeader: (name: string, value: string) => headers.set(name, value) })
+        expect(headers.get('origin')).toBe(origin.endsWith(':5174') ? 'http://127.0.0.1:64779' : origin)
+      }
+    }
+    for (const target of ['http://user:pass@127.0.0.1:64779', 'file:///tmp/server', 'https://server.test/path', 'http://remote.test', 'http://192.168.1.2:64779']) expect(() => createWebConfig(target, 5174)).toThrow()
+  })
   it('only sends allowed owner reads, removes cookies and strips response cookies', () => {
     for (const path of ['/owner/api/v1/hosts', '/owner/api/v1/projects', '/owner/api/v1/machines/a/sessions', '/owner/api/v1/machines/a/usage']) expect(bypass(owner, 'GET', path)).toBeUndefined()
     expect(bypass(owner, 'POST', '/owner/api/v1/projects')).toBe(false)

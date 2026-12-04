@@ -16,3 +16,4 @@ export {
 } from './data-table'
 export { TabsInCard, type TabsInCardProps } from './tabs-in-card'
 export { frameTokens } from './tokens'
+export { WorkspaceHeader, type WorkspaceHeaderProps } from './workspace-header'

@@ -469,7 +469,10 @@ it('keeps an old Session outside the sidebar three, navigates More with a machin
   vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
     const path = String(input)
     if (path.endsWith('/nodes')) return Response.json({ nodes: [{ nodeId: 'n1', displayName: 'Desk', ownerPrincipalId: 'u1', presence: 'recent', lastSeenAt: 1 }] })
-    if (path.endsWith('/inventory')) return Response.json({ machineId: 'n1', inventoryStale: false, staleProviders: [], sessions: [1, 2, 3, 4].map(i => ({ machineId: 'n1', sessionId: `s${i}`, title: `Work ${i}`, agentType: 'codex', status: 'idle', workspacePath: '/alpha', updatedAt: `2026-01-0${i}T00:00:00Z` })) })
+    const rows = [1, 2, 3, 4].map(i => ({ machineId: 'n1', sessionId: `s${i}`, title: `Work ${i}`, agentType: 'codex', status: 'idle', workspacePath: '/alpha', updatedAt: `2026-01-0${i}T00:00:00Z` }))
+    if (path.includes('/inventory?')) return Response.json({ machineId: 'n1', inventoryStale: false, staleProviders: [], sessions: rows })
+    const selected = rows.find(row => path.endsWith(`/nodes/n1/sessions/${row.sessionId}`))
+    if (selected) return Response.json({ machineId: 'n1', inventoryStale: false, staleProviders: [], snapshotId: 'snap', asOf: '2026-01-04T00:00:00Z', sourceComplete: false, nextCursor: null, sessions: [selected] })
     if (path.endsWith('/sessions')) return Response.json({ sessions: [] })
     if (path.endsWith('/discovered-projects')) return Response.json({ machineId: 'n1', projects: [] })
     return new Response('{}', { status: 404 })

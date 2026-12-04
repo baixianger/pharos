@@ -3,15 +3,13 @@ import { resolve } from 'node:path'
 import type { ClientRequest } from 'node:http'
 import tailwindcss from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
-import { defineConfig, type ProxyOptions } from 'vite'
+import { defineConfig, loadEnv, type ProxyOptions, type UserConfig } from 'vite'
 
-const devOrigin = 'http://127.0.0.1:5173'
-const serverOrigin = 'https://pharos.constpi.com'
-const localOrigins = new Set([devOrigin, 'http://localhost:5173'])
+const defaultServerOrigin = 'https://pharos.constpi.com'
 
-// Only Web runs locally; API and streams use the deployed Server over TLS.
+// API and streams use the selected real Server; TLS verification stays enabled.
 // Only this development UI's origins are translated, never foreign origins.
-function serverProxy(): ProxyOptions {
+function serverProxy(serverOrigin: string, localOrigins: Set<string>): ProxyOptions {
   return {
     target: serverOrigin,
     changeOrigin: true,
@@ -41,18 +39,24 @@ function serverProxy(): ProxyOptions {
 }
 
 // The development listener stays on loopback. No credentials are stored by the proxy.
-export default defineConfig({
+export function createWebConfig(target = defaultServerOrigin, port = 5173): UserConfig {
+  const parsed = new URL(target)
+  const loopback = ['127.0.0.1', 'localhost', '[::1]'].includes(parsed.hostname)
+  if (!(parsed.protocol === 'https:' || (parsed.protocol === 'http:' && loopback)) || parsed.username || parsed.password || parsed.search || parsed.hash || parsed.pathname !== '/' || !Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid Web development Server origin or port')
+  const serverOrigin = parsed.origin
+  const localOrigins = new Set([`http://127.0.0.1:${port}`, `http://localhost:${port}`])
+  return {
   plugins: [react(), tailwindcss()],
   test: {
     // Isolated Session harness lives beside apps/web but uses node:test, not vitest.
     exclude: ['**/node_modules/**', '**/dist/**', 'dsh-session-build/**', 'public/dsh-session/**'],
   },
-  server: { host: '127.0.0.1', port: 5173, strictPort: true,
+  server: { host: '127.0.0.1', port, strictPort: true,
     // Native file events missed agent edits on this Mac; keep live styling reliable.
     watch: { usePolling: true, interval: 250 },
     proxy: {
-    '^/auth(?:/|\\?|$)': serverProxy(),
-    '^/api(?:/|\\?|$)': serverProxy(),
+    '^/auth(?:/|\\?|$)': serverProxy(serverOrigin, localOrigins),
+    '^/api(?:/|\\?|$)': serverProxy(serverOrigin, localOrigins),
     '^/owner(?:/|\\?|$)': {
       target: 'http://127.0.0.1:18790',
       bypass(request) {
@@ -67,4 +71,10 @@ export default defineConfig({
     },
   } },
   resolve: { alias: { '@': resolve(import.meta.dirname, './src') } },
+  }
+}
+
+export default defineConfig(({ mode }) => {
+  const env = loadEnv(mode, import.meta.dirname, '')
+  return createWebConfig(env.VITE_PHAROS_SERVER_ORIGIN ?? defaultServerOrigin, Number(env.PHAROS_WEB_PORT ?? '5173'))
 })

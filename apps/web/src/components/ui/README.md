@@ -12,6 +12,10 @@ Card crosshair is a square, zero-padding grid cell with corner marks. GridCard c
 
 Props below are TypeScript signatures: React.ComponentProps selects native element props; Base UI *.Props selects the installed primitive contract. All wrappers forward the remaining props. VariantProps refers to the named axes listed per file.
 
+## workspace-header.tsx
+
+`WorkspaceHeader({ title: string, leading?: ReactNode, actions?: ReactNode })` owns the compact workspace header. It has one fixed-density style, a single-line truncated title with the full name in its native tooltip, and nonshrinking controls. Pages supply content slots; title sizing and overflow rules stay here.
+
 ## sonner.tsx
 
 `Toaster` mounts once in App, follows the root light/dark theme, and displays up to three dismissible notifications at bottom-right. `toast` is the shared Sonner API; features import it here. Use a scoped `id` to replace the same action's notification instead of stacking it.

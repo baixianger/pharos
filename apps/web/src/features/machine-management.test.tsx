@@ -22,6 +22,7 @@ afterEach(() => {
   cleanup()
   toast.dismiss()
   vi.restoreAllMocks()
+  vi.unstubAllEnvs()
 })
 
 it("provides a target-machine installer and scoped pairing command without enrolling a fake node", async () => {
@@ -55,8 +56,9 @@ it("provides a target-machine installer and scoped pairing command without enrol
   expect(fetcher).not.toHaveBeenCalled()
 })
 
-it("keeps a local integration Server in its pairing command", () => {
-  render(<AddMachine tenant="local" serverOrigin="http://127.0.0.1:52256" />)
+it("keeps the selected development integration Server in its pairing command", () => {
+  vi.stubEnv('VITE_PHAROS_SERVER_ORIGIN', 'http://127.0.0.1:52256')
+  render(<AddMachine tenant="local" />)
   fireEvent.click(screen.getByRole("button", { name: "Add machine" }))
   expect(screen.getByText("http://127.0.0.1:52256")).toBeTruthy()
   expect(

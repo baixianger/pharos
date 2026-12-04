@@ -11,6 +11,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Toaster, toast } from '@/components/ui/sonner'
+import { WorkspaceHeader } from '@/components/ui/workspace-header'
 import { AddMachine, RemoveMachine } from '@/features/machine-management'
 import { Input } from '@/components/ui/input'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -879,11 +880,11 @@ function ProductionWorkspace({ section = 'home', selection, preview }: { section
     >
       <ProductionAppSidebar brand={shellBrand} nav={shellNav} list={shellList} account={shellAccount} />
       <SidebarInset className="min-h-0 overflow-hidden">
-        <header className="flex h-9 shrink-0 items-center gap-2 px-2">
+        <WorkspaceHeader title={insetTitle} leading={<>
           <SidebarTrigger className="-ms-0.5" />
           <Separator orientation="vertical" className="mr-1 data-vertical:h-4 data-vertical:self-auto" />
-          <h1 className="text-sm font-medium">{insetTitle}</h1>
-          <div className="ms-auto md:hidden">
+        </>} actions={
+          <div className="md:hidden">
             <Sheet open={open} onOpenChange={setOpen}>
               <SheetTrigger render={<Button size="sm" variant="outline" />}>Browse</SheetTrigger>
               <SheetContent side="left" className="w-72 p-0">
@@ -898,7 +899,7 @@ function ProductionWorkspace({ section = 'home', selection, preview }: { section
               </SheetContent>
             </Sheet>
           </div>
-        </header>
+        } />
         {mainBody}
       </SidebarInset>
     </SidebarProvider>

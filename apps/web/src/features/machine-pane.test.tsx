@@ -26,7 +26,7 @@ it('shows None when no machine is selected', () => {
 })
 
 it('loads mirrored usage for an owned machine', async () => {
-  vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+  const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
     const path = String(input)
     if (path.endsWith('/usage')) {
       return Response.json({
@@ -44,22 +44,23 @@ it('loads mirrored usage for an owned machine', async () => {
         },
       })
     }
-    if (path.endsWith('/inventory') || path.endsWith('/inventory?cursor=snapshot.1')) {
-      const last = path.endsWith('snapshot.1')
+    if (path.includes('/inventory?')) {
+      const query = new URL(path, 'https://server.test').searchParams
+      const archived = query.get('archived') === 'only'
+      const last = query.has('cursor')
       return Response.json({
         machineId: 'n1',
         inventoryStale: false,
         staleProviders: [],
         snapshotId: 'snapshot',
         asOf: '2026-11-29T00:00:00Z',
-        nextCursor: last ? null : 'snapshot.1',
+        nextCursor: last || archived ? null : 'snapshot.1',
         sourceComplete: true,
-        totalSessions: 2,
         sessions: [{
-          sessionId: last ? 's2' : 's1',
+          sessionId: archived ? 'archived' : last ? 's2' : 's1',
           machineId: 'n1',
-          title: last ? 'Older work' : 'Work',
-          archived: last,
+          title: archived ? 'Archived work' : last ? 'Older work' : 'Work',
+          archived,
           agentType: 'codex',
           status: 'idle',
           updatedAt: '2026-11-29T00:00:00Z',
@@ -93,10 +94,17 @@ it('loads mirrored usage for an owned machine', async () => {
   fireEventClickSessions()
   await waitFor(() => expect(screen.getByRole('button', { name: 'Open' })).toBeTruthy())
   expect(screen.queryByText('Older work')).toBeNull()
+  expect(fetcher.mock.calls.filter(([input]) => String(input).includes('/inventory'))).toHaveLength(1)
+  expect(fetcher.mock.calls.some(([input]) => String(input).endsWith('/inventory?archived=include&limit=100'))).toBe(true)
+  await userEvent.click(screen.getByRole('button', { name: 'Load more' }))
+  expect(await screen.findByText('Older work')).toBeTruthy()
+  expect(fetcher.mock.calls.some(([input]) => String(input).endsWith('/inventory?archived=include&limit=100&cursor=snapshot.1'))).toBe(true)
   await userEvent.click(screen.getByRole('button', { name: 'Status options' }))
   await userEvent.click(screen.getByRole('checkbox', { name: 'Archived' }))
-  expect(await screen.findByText('Older work')).toBeTruthy()
+  expect(await screen.findByText('Archived work')).toBeTruthy()
+  expect(screen.queryByText('Older work')).toBeNull()
   expect(screen.queryByText('Work')).toBeNull()
+  expect(fetcher.mock.calls.some(([input]) => String(input).endsWith('/inventory?archived=only&limit=100'))).toBe(true)
   expect(screen.queryByText('Showing 1 of 1')).toBeNull()
   screen.getByRole('tab', { name: 'Projects' }).click()
   expect(await screen.findByText('pharos')).toBeTruthy()
