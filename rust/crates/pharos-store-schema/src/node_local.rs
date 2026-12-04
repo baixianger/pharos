@@ -34,6 +34,15 @@ pub fn lifecycle_lease(path: &Path, exclusive: bool) -> Result<std::fs::File, St
     Ok(file)
 }
 
+// Explicitly unlock at the end of migration: a concurrently forked process can
+// temporarily hold a duplicate descriptor even after this process closes ours.
+struct MigrationLease(std::fs::File);
+impl Drop for MigrationLease {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 /// Explicit, offline v1-to-v4 migration. The caller must first stop all old
 /// Node binaries, which do not participate in the cooperative lifetime lease.
 /// Backup is never overwritten or deleted, including on failure.
@@ -47,7 +56,7 @@ pub fn migrate_lifecycle_v3(path: &Path, backup: &Path) -> Result<(), String> { 
 
 fn migrate_lifecycle(path: &Path, backup: &Path, old_version: i64) -> Result<(), String> {
     if !path.is_absolute() || !backup.is_absolute() || path == backup { return Err("distinct absolute paths required".into()); }
-    let _lease = lifecycle_lease(path, true)?;
+    let _lease = MigrationLease(lifecycle_lease(path, true)?);
     let meta = std::fs::symlink_metadata(path).map_err(|e| e.to_string())?;
     if !meta.file_type().is_file() { return Err("database must be a regular file".into()); }
     #[cfg(unix)] if meta.permissions().mode() & 0o077 != 0 { return Err("database must be private".into()); }
@@ -434,6 +443,20 @@ mod tests {
 #[cfg(test)]
 mod interrupt_v3_migration_tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn migration_lease_is_released_even_when_descriptor_is_duplicated() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lifecycle.sqlite");
+        let exclusive = MigrationLease(lifecycle_lease(&path, true).unwrap());
+        let inherited = exclusive.0.try_clone().unwrap();
+        assert!(lifecycle_lease(&path, false).is_err());
+        drop(exclusive);
+        let shared = lifecycle_lease(&path, false).expect("closed migration must release its lock even if a descriptor was inherited");
+        drop(shared);
+        drop(inherited);
+    }
 
     #[test]
     fn v3_migration_rejects_conflict_lease_and_drift_then_preserves_data() {
