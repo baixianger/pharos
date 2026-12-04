@@ -5,6 +5,11 @@ on:
     branches: [main]
   pull_request:
 
+# Only successive revisions of one PR supersede each other; pushes stay independent.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   rust-contracts:
     name: Rust contracts and storage (${{ matrix.os }})
