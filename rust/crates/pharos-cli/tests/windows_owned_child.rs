@@ -32,7 +32,7 @@ fn owned_cli_wrapper_preserves_output_and_kills_descendant() {
     let child_script = "Set-Content -LiteralPath $env:PHAROS_READY -Value ready; Start-Sleep -Seconds 4; Set-Content -LiteralPath $env:PHAROS_ESCAPED -Value bad";
     let utf16: Vec<u8> = child_script.encode_utf16().flat_map(u16::to_le_bytes).collect();
     let encoded = base64::engine::general_purpose::STANDARD.encode(utf16);
-    let script = format!("Write-Output 'argument with spaces'; Write-Output $env:PHAROS_SENTINEL; Write-Output (Get-Location).Path; Start-Process -FilePath $env:PHAROS_PS -ArgumentList @('-NoProfile','-NonInteractive','-EncodedCommand','{encoded}'); Start-Sleep -Seconds 20");
+    let script = format!("Write-Output 'argument with spaces'; Write-Output $env:PHAROS_SENTINEL; [IO.File]::WriteAllText($env:PHAROS_CWD, (Get-Location).Path, [Text.UTF8Encoding]::new($false)); Start-Process -FilePath $env:PHAROS_PS -ArgumentList @('-NoProfile','-NonInteractive','-EncodedCommand','{encoded}'); Start-Sleep -Seconds 20");
     let exe = env!("CARGO_BIN_EXE_pharos");
     let ps = powershell();
     let mut proc = spawn_owned(|gate| {
@@ -43,6 +43,7 @@ fn owned_cli_wrapper_preserves_output_and_kills_descendant() {
             .env("PHAROS_PS", &ps)
             .env("PHAROS_READY", dir.path().join("ready"))
             .env("PHAROS_ESCAPED", dir.path().join("escaped"))
+            .env("PHAROS_CWD", dir.path().join("cwd"))
             .current_dir(dir.path()).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         cmd
     }).unwrap();
@@ -50,13 +51,21 @@ fn owned_cli_wrapper_preserves_output_and_kills_descendant() {
     while !dir.path().join("ready").exists() && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(20));
     }
-    assert!(dir.path().join("ready").exists());
+    let ready = dir.path().join("ready").exists();
     proc.close(Instant::now() + Duration::from_secs(10)).unwrap();
     let mut output = String::new();
     proc.child_mut().stdout.take().unwrap().read_to_string(&mut output).unwrap();
+    let mut stderr = String::new();
+    proc.child_mut().stderr.take().unwrap().read_to_string(&mut stderr).unwrap();
+    thread::sleep(Duration::from_secs(5));
+    assert!(!dir.path().join("escaped").exists(), "descendant escaped Job cleanup");
+    assert!(ready, "child did not become ready; stdout={output:?}; stderr={stderr:?}");
     assert!(output.contains("argument with spaces"));
     assert!(output.contains("value with spaces"));
-    assert!(output.to_lowercase().contains(&dir.path().to_string_lossy().to_lowercase()));
-    thread::sleep(Duration::from_secs(5));
-    assert!(!dir.path().join("escaped").exists());
+    let observed = std::fs::read_to_string(dir.path().join("cwd"))
+        .unwrap_or_else(|e| panic!("cwd missing: {e}; stdout={output:?}; stderr={stderr:?}"));
+    let expected = std::fs::canonicalize(dir.path()).unwrap();
+    let actual = std::fs::canonicalize(observed.trim())
+        .unwrap_or_else(|e| panic!("invalid cwd {observed:?}: {e}; expected={expected:?}; stdout={output:?}; stderr={stderr:?}"));
+    assert_eq!(actual, expected, "cwd differs; observed={observed:?}; stdout={output:?}; stderr={stderr:?}");
 }
