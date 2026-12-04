@@ -30,7 +30,7 @@ const INSTALL =
 export function AddMachine({
   tenant,
   serverOrigin = import.meta.env.DEV
-    ? "https://pharos.constpi.com"
+    ? (import.meta.env.VITE_PHAROS_SERVER_ORIGIN || "https://pharos.constpi.com")
     : window.location.origin,
 }: {
   tenant: string

@@ -89,12 +89,33 @@ const projectsBody = {
   }],
 }
 
-it('passes hosted inventory cursors and reports an expired snapshot', async () => {
+it('repeats hosted filters with the cursor and reports an expired snapshot without fallback', async () => {
   const fetcher = vi.fn().mockResolvedValueOnce(json({ ...inventory, snapshotId: 'snapshot', asOf: at, nextCursor: null, sourceComplete: false })).mockResolvedValueOnce(json({}, 409))
   const reader = createHostedMachineReader('tenant', 'm1', fetcher)
-  await reader.sessions(undefined, { archived: 'hide', limit: 100, cursor: 'snapshot:100' })
-  expect(fetcher.mock.calls[0][0]).toBe('/api/v1/tenants/tenant/nodes/m1/inventory?cursor=snapshot%3A100')
+  await reader.sessions(undefined, { archived: 'hide', limit: 3, workspacePath: '/work/a & b', cursor: 'snapshot:100' })
+  expect(fetcher.mock.calls[0][0]).toBe('/api/v1/tenants/tenant/nodes/m1/inventory?archived=hide&limit=3&workspacePath=%2Fwork%2Fa+%26+b&cursor=snapshot%3A100')
   await expect(reader.sessions(undefined, { archived: 'hide', limit: 100, cursor: 'expired' })).rejects.toMatchObject({ kind: 'snapshot-expired' })
+  expect(fetcher).toHaveBeenCalledTimes(2)
+})
+
+it('reads one canonical mirrored Session, including archived metadata, without scanning inventory', async () => {
+  const sessionId = 'discovered:codex:local:old/session'
+  const body = { ...inventory, sessions: [{ ...inventory.sessions[0], sessionId, archived: true }], snapshotId: 'snapshot', asOf: at, nextCursor: null, sourceComplete: false, transportTruncated: true }
+  const fetcher = vi.fn().mockResolvedValue(json(body))
+  const signal = new AbortController().signal
+  const reader = createHostedMachineReader('tenant', 'm1', fetcher)
+  expect(await reader.session(sessionId, signal)).toMatchObject({ sessions: [{ sessionId, archived: true }], sourceComplete: false, transportTruncated: true })
+  expect(fetcher).toHaveBeenCalledExactlyOnceWith('/api/v1/tenants/tenant/nodes/m1/sessions/discovered%3Acodex%3Alocal%3Aold%2Fsession', expect.objectContaining({ credentials: 'include', signal }))
+})
+
+it('rejects mismatched or paged single-Session responses and never scans after a missing row', async () => {
+  const body = { ...inventory, snapshotId: 'snapshot', asOf: at, nextCursor: null, sourceComplete: true }
+  for (const value of [{ ...body, sessions: [] }, { ...body, sessions: [{ ...inventory.sessions[0], sessionId: 'other' }] }, { ...body, nextCursor: 'next' }]) {
+    await expect(createHostedMachineReader('t', 'm1', vi.fn().mockResolvedValue(json(value))).session('s')).rejects.toMatchObject({ kind: 'invalid-response' })
+  }
+  const fetcher = vi.fn().mockResolvedValue(json({}, 404))
+  await expect(createHostedMachineReader('t', 'm1', fetcher).session('missing')).rejects.toMatchObject({ kind: 'http' })
+  expect(fetcher).toHaveBeenCalledTimes(1)
 })
 
 describe('machine project reads', () => {

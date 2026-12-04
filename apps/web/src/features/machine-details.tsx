@@ -15,7 +15,6 @@ import {
 import {
   MachineReadError,
   type DiscoveredProject,
-  type InventoryQuery,
   type MachineInventory,
   type MachineObservation,
   type MachineProjects,
@@ -24,7 +23,7 @@ import {
   type ProviderUsage,
   type LocalSession,
 } from '@/data/machine-read'
-import type { MachinePageQuery, MachinePageTab } from '@/data/machine-page-query'
+import { decodeHeaderFilter, type MachinePageQuery, type MachinePageTab } from '@/data/machine-page-query'
 import { subscribeMachineUsageLive } from '@/data/machine-usage-live'
 import { formatAgentStatusLabel, toAgentDisplayState } from '@/data/agent-status'
 import { MachineSessionsTable, sessionArchiveQuery, type MachineSessionsFilters } from '@/features/machine-sessions-table'
@@ -64,7 +63,7 @@ function MachineDetailsContent({
   const [usage, setUsage] = useState<Result<MachineUsage>>({ state: 'loading' })
   const [projects, setProjects] = useState<Result<MachineProjects>>({ state: 'loading' })
   const [projectsRefresh, setProjectsRefresh] = useState(0)
-  const [inventory, setInventory] = useState<{ archive: InventoryQuery['archived']; result: Result<MachineInventory> }>()
+  const [inventory, setInventory] = useState<{ queryKey: string; result: Result<MachineInventory> }>()
   const [refresh, setRefresh] = useState(0)
   const [loadingMore, setLoadingMore] = useState(false)
   const [pageError, setPageError] = useState<unknown>()
@@ -84,7 +83,10 @@ function MachineDetailsContent({
     cols: pageQuery?.mcols,
   })
   const archive = sessionArchiveQuery(sessionFilters.status)
-  const sessions: Result<MachineInventory> = inventory?.archive === archive ? inventory.result : { state: 'loading' }
+  const projectPaths = decodeHeaderFilter(sessionFilters.project)
+  const workspacePath = reader.workspaceFiltering && projectPaths.length === 1 && (projectPaths[0].startsWith('/') || /^[A-Za-z]:[\\/]/.test(projectPaths[0])) ? projectPaths[0] : undefined
+  const inventoryKey = JSON.stringify([archive, workspacePath])
+  const sessions: Result<MachineInventory> = inventory?.queryKey === inventoryKey ? inventory.result : { state: 'loading' }
 
   const routeKey = JSON.stringify([pageQuery?.mtab, pageQuery?.magent, pageQuery?.mproject, pageQuery?.mstatus, pageQuery?.mq, pageQuery?.msort, pageQuery?.mdir, pageQuery?.mcols, Boolean(pageQuery), Boolean(onPageQueryChange)])
   const [previousRoute, setPreviousRoute] = useState(routeKey)
@@ -170,17 +172,17 @@ function MachineDetailsContent({
     const controller = new AbortController()
     let current = true
     const epoch = generation.current
-    reader.sessions(controller.signal, { archived: archive, limit: 100 }).then(
+    reader.sessions(controller.signal, { archived: archive, limit: 100, ...(workspacePath ? { workspacePath } : {}) }).then(
       value => {
         if (!current || epoch !== generation.current) return
         setPageError(undefined)
         setLoadingMore(false)
-        setInventory({ archive, result: { state: 'ready', value } })
+        setInventory({ queryKey: inventoryKey, result: { state: 'ready', value } })
       },
-      error => { if (current && epoch === generation.current) setInventory({ archive, result: { state: 'error', error } }) },
+      error => { if (current && epoch === generation.current) setInventory({ queryKey: inventoryKey, result: { state: 'error', error } }) },
     )
     return () => { current = false; controller.abort(); pageController.current?.abort() }
-  }, [reader, archive, refresh])
+  }, [reader, archive, workspacePath, inventoryKey, refresh])
 
   function resetInventory() {
     generation.current++
@@ -199,7 +201,7 @@ function MachineDetailsContent({
     setLoadingMore(true)
     setPageError(undefined)
     try {
-      const page = await reader.sessions(controller.signal, { archived: archive, limit: 100, cursor: previous.nextCursor! })
+      const page = await reader.sessions(controller.signal, { archived: archive, limit: 100, ...(workspacePath ? { workspacePath } : {}), cursor: previous.nextCursor! })
       if (controller.signal.aborted) return
       const ids = new Set(previous.sessions.map(s => s.sessionId))
       if (
@@ -217,7 +219,7 @@ function MachineDetailsContent({
       ) {
         throw new MachineReadError('invalid-response', 'Invalid inventory page')
       }
-      setInventory({ archive, result: { state: 'ready', value: { ...page, sessions: [...previous.sessions, ...page.sessions] } } })
+      setInventory({ queryKey: inventoryKey, result: { state: 'ready', value: { ...page, sessions: [...previous.sessions, ...page.sessions] } } })
     } catch (error) {
       if (!controller.signal.aborted) setPageError(error)
     } finally {

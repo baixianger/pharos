@@ -151,7 +151,10 @@ export function MachineSessionsTable({
     const selectedProjects = decodeHeaderFilter(filters.project)
     const statuses = decodeHeaderFilter(filters.status).filter(status => !archiveOptions.includes(status))
     if (agents.length) list = list.filter(r => agents.some(agent => providerKey(agent) === providerKey(r.agentType)))
-    if (selectedProjects.length) list = list.filter(r => selectedProjects.some(project => [r.projectRemote, r.projectName, r.workspacePath ?? '—'].includes(project)))
+    if (selectedProjects.length) list = list.filter(r => selectedProjects.some(project =>
+      [r.projectRemote, r.projectName, r.workspacePath ?? '—'].includes(project)
+      || ((project.startsWith('/') || /^[A-Za-z]:[\\/]/.test(project)) && r.workspacePath?.startsWith(project.replace(/[\\/]+$/, '') + (project.includes('\\') ? '\\' : '/'))),
+    ))
     if (statuses.length) list = list.filter(r => statuses.includes(statusLabel(r.status)) || statuses.includes(r.status))
     if (filters.q) {
       const q = filters.q.toLowerCase()

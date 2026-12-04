@@ -3,12 +3,12 @@ import { useEffect } from 'react'
 import { Alert, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import type { LocalSession } from '@/data/machine-read'
-import { hostedSessionInventory } from '@/data/hosted-session-navigation'
+import { hostedSessionMetadata } from '@/data/hosted-session-navigation'
 import { SessionWorkspace } from './session-workspace'
 
 /** Resolve only against the authenticated Server's actual Node inventory. */
 export function ServerSessionSelection({ tenant, principal, revision, nodeId, sessionId, onResolve }: { tenant: string; principal: string; revision: number; nodeId: string; sessionId: string; onResolve?: (session: LocalSession) => void }) {
-  const inventory = useQuery(hostedSessionInventory(tenant, principal, nodeId, revision))
+  const inventory = useQuery(hostedSessionMetadata(tenant, principal, nodeId, sessionId, revision))
   const session = inventory.data?.sessions.find(item => item.nodeId === nodeId && item.sessionId === sessionId)
   useEffect(() => { if (!inventory.isError && session) onResolve?.(session) }, [session, onResolve, inventory.isError])
   if (inventory.isLoading) return <Alert><AlertTitle>Loading session</AlertTitle></Alert>
