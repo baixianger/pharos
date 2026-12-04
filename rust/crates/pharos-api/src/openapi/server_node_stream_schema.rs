@@ -191,6 +191,26 @@ pub(super) fn install(doc: &mut Value) {
         }),
     );
     schemas.insert(
+        "HostedInventorySession".into(),
+        json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["sessionId", "machineId", "agentType", "workspacePath", "title", "status", "updatedAt", "avatarSeed", "archived"],
+            "properties": {
+                "sessionId": {"type": "string"}, "machineId": {"type": "string"},
+                "agentType": {"type": "string"}, "workspacePath": {"type": "string"},
+                "title": {"type": "string"},
+                "status": {"type": "string", "enum": ["idle", "working", "needs_human", "stopped", "unknown"]},
+                "latestMessagePreview": {"type": "string"}, "updatedAt": {"type": "string"},
+                "avatarSeed": {"type": "string"}, "inventoryStale": {"type": "boolean"},
+                "connectionRoute": {"type": "string"}, "archived": {"type": "boolean"},
+                "archivedAt": {"type": "string"}, "provenance": {"type": "string"},
+                "nativeId": {"type": "string"}, "resumeCommand": {"type": "string"},
+                "model": {"type": "string"}, "tokensUsed": {"type": "integer", "minimum": 0}
+            }
+        }),
+    );
+    schemas.insert(
         "MachineSessionsResponse".into(),
         json!({
             "type": "object",
@@ -206,10 +226,20 @@ pub(super) fn install(doc: &mut Value) {
                 "nextCursor": {"type": ["string", "null"]},
                 "sourceComplete": {"type": "boolean"},
                 "totalSessions": {"type": "integer", "minimum": 1, "description": "Total observed rows across pages, including any known rows omitted by the transport budget."},
-                "transportTruncated": {"type":"boolean","description":"The transport omitted observed source rows. Independent of source completeness and inventory freshness."}
+                "transportTruncated": {"type":"boolean","description":"The transport omitted observed source rows. Independent of source completeness and inventory freshness."},
+                "transportStale": {"type":"boolean"},
+                "snapshotRows": {"type":"integer", "minimum":0}
             },
             "description": "Mirrored local session inventory page. Never prompt/tool payloads."
         }),
+    );
+    schemas.insert(
+        "HostedSessionMetadataResponse".into(),
+        json!({"allOf": [
+            {"$ref": "#/components/schemas/MachineSessionsResponse"},
+            {"type": "object", "required": ["sessions", "nextCursor", "snapshotId", "snapshotRows", "transportStale", "transportTruncated"],
+             "properties": {"sessions": {"type":"array", "minItems":1, "maxItems":1, "items":{"$ref":"#/components/schemas/HostedInventorySession"}}, "nextCursor":{"type":"null"}}}
+        ]}),
     );
     schemas.insert(
         "NodeStreamMachineInventoryPageFrame".into(),
@@ -496,19 +526,45 @@ pub(super) fn install(doc: &mut Value) {
             "x-pharos-role": "server",
             "x-pharos-schema-status": "incomplete",
             "security": user_sec.clone(),
-            "description": "Read the latest local session inventory page mirrored from the enrolled Node over WSS. Use the returned nextCursor to continue the same immutable snapshot. Only the enrolling principal may read. Missing reports return an empty sessions list with observation.status=unavailable.",
+            "description": "Read the latest owner-only Node inventory mirror. Set archived and limit for business pagination: filter before selecting recent rows, ordered by updatedAt descending and sessionId ascending. Repeat the same filters and limit with nextCursor; cursor scope detects accidental changes to tenant, Node, snapshot and query but does not authenticate cursor integrity. workspacePath compares literal metadata strings for an exact match or descendant at a path separator boundary; it does not normalize case or separators. Missing reports return an empty list with observation.status=unavailable. The mirror may be truncated or incomplete; exhausting nextCursor does not prove complete provider history. Requests without these parameters retain legacy transport pagination.",
             "parameters": [
                 {"name": "tenant", "in": "path", "required": true, "schema": {"type": "string"}},
                 {"name": "nodeId", "in": "path", "required": true, "schema": {"type": "string"}},
-                {"name":"cursor","in":"query","schema":{"type":"string"}}
+                {"name":"cursor","in":"query","description":"Business-pagination cursors are bounded to 256 bytes; legacy transport cursor parsing remains unchanged.","schema":{"type":"string"}},
+                {"name":"archived","in":"query","schema":{"type":"string","enum":["hide","include","only"],"default":"include"}},
+                {"name":"limit","in":"query","schema":{"type":"integer","minimum":1,"maximum":200,"default":100}},
+                {"name":"workspacePath","in":"query","schema":{"type":"string","minLength":1,"maxLength":4096}}
             ],
             "responses": {
                 "200": {"description": "Mirrored MachineSessionsResponse", "headers": {"Cache-Control": {"required": true, "schema": {"type": "string", "const": "no-store"}}}, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MachineSessionsResponse"}}}},
+                "400": {"description": "Invalid query parameters or cursor"},
                 "401": {"description": "Unauthenticated", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}},
                 "403": {"description": "Forbidden (not the enrolling principal)", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}},
                 "404": {"description": "Node not enrolled", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}},
                 "409": {"description":"Inventory snapshot expired","content":{"application/json":{"schema":{"$ref":"#/components/schemas/NodeStreamError"}}}},
                 "503": {"description": "Unavailable", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NodeStreamError"}}}}
+            }
+        }
+    });
+
+    doc["paths"]["/api/v1/tenants/{tenant}/nodes/{nodeId}/sessions/{sessionId}"] = json!({
+        "get": {
+            "operationId": "getHostedSessionMetadata",
+            "x-pharos-role": "server",
+            "x-pharos-schema-status": "complete",
+            "security": user_sec.clone(),
+            "description": "Read exactly one Session metadata row from the latest Node inventory mirror without reading all pages or loading history. Same owner authorization as inventory, even for archived rows. Returns MachineSessionsResponse with one sessions item and null nextCursor. A 404 only means the current authorized mirror has no matching row; it does not prove the native Session was deleted or does not exist. Source completeness, truncation and staleness markers remain independent.",
+            "parameters": [
+                {"name":"tenant","in":"path","required":true,"schema":{"type":"string"}},
+                {"name":"nodeId","in":"path","required":true,"schema":{"type":"string"}},
+                {"name":"sessionId","in":"path","required":true,"schema":{"type":"string"}}
+            ],
+            "responses": {
+                "200":{"description":"One mirrored Session metadata row","headers":{"Cache-Control":{"required":true,"schema":{"type":"string","const":"no-store"}}},"content":{"application/json":{"schema":{"$ref":"#/components/schemas/HostedSessionMetadataResponse"}}}},
+                "401":{"description":"Unauthenticated","content":{"application/json":{"schema":{"$ref":"#/components/schemas/NodeStreamError"}}}},
+                "403":{"description":"Forbidden","content":{"application/json":{"schema":{"$ref":"#/components/schemas/NodeStreamError"}}}},
+                "404":{"description":"Node or Session metadata not present in the authorized mirror","content":{"application/json":{"schema":{"$ref":"#/components/schemas/NodeStreamError"}}}},
+                "503":{"description":"Unavailable","content":{"application/json":{"schema":{"$ref":"#/components/schemas/NodeStreamError"}}}}
             }
         }
     });
@@ -613,6 +669,10 @@ pub(super) fn install(doc: &mut Value) {
         });
         if suffix.contains("{requestId}") {
             operation_doc["parameters"].as_array_mut().unwrap().push(json!({"name":"requestId", "in":"path", "required":true, "schema":{"type":"string"}}));
+        }
+        if suffix == "/history" {
+            operation_doc["responses"]["501"] = json!({"description":"The owner does not support reading this Session history; no history is fabricated.","content":{"application/json":{"schema":{"type":"object","required":["error"],"properties":{"error":{"type":"object","required":["code"],"properties":{"code":{"type":"string","const":"historyUnsupported"}}}}}}}});
+            operation_doc["responses"]["502"] = json!({"description":"Owner history read failed; older Nodes can also report unsupported history as executionFailed."});
         }
         if suffix.contains("{operationId}") {
             operation_doc["parameters"].as_array_mut().unwrap().push(json!({"name":"operationId", "in":"path", "required":true, "schema":{"type":"string"}}));

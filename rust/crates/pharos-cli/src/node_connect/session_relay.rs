@@ -2,7 +2,36 @@
 use super::*;
 use pharos_protocol::node_session::NodeSessionRequest;
 
-enum OwnerFailure { Denied, Unknown }
+enum OwnerFailure { Denied, Unknown, HistoryUnsupported }
+
+fn unsupported_history_error(status: u16, bytes: &[u8]) -> bool {
+    status == 502 && bytes.len() <= 4096 && serde_json::from_slice::<Value>(bytes).ok()
+        .and_then(|v| v.get("error")?.get("code")?.as_str().map(str::to_owned))
+        .as_deref() == Some("unsupportedOperation")
+}
+
+fn get_history(owner: &OwnerEndpoint, path: &[&str]) -> Result<Value, OwnerFailure> {
+    let raw = private_read(&owner.token_file, true).map_err(|_| OwnerFailure::Unknown)?;
+    let token = std::str::from_utf8(&raw).map_err(|_| OwnerFailure::Unknown)?.trim();
+    if token.is_empty() || token.contains(['\r', '\n']) { return Err(OwnerFailure::Unknown); }
+    let mut url = owner.base.clone();
+    url.path_segments_mut().map_err(|_| OwnerFailure::Unknown)?.pop_if_empty().extend(path);
+    let response = ureq::AgentBuilder::new().redirects(0).timeout(Duration::from_secs(60)).build()
+        .get(url.as_str()).set("Authorization", &format!("Bearer {token}")).call();
+    let response = match response {
+        Ok(response) => response,
+        Err(ureq::Error::Status(status, response)) => {
+            let mut bytes = Vec::new();
+            response.into_reader().take(4097).read_to_end(&mut bytes).map_err(|_| OwnerFailure::Unknown)?;
+            return Err(if unsupported_history_error(status, &bytes) { OwnerFailure::HistoryUnsupported } else { OwnerFailure::Unknown });
+        }
+        Err(_) => return Err(OwnerFailure::Unknown),
+    };
+    let mut bytes = Vec::new();
+    response.into_reader().take(MAX_FRAME_BYTES as u64 + 1).read_to_end(&mut bytes).map_err(|_| OwnerFailure::Unknown)?;
+    if bytes.len() > MAX_FRAME_BYTES { return Err(OwnerFailure::Unknown); }
+    serde_json::from_slice(&bytes).map_err(|_| OwnerFailure::Unknown)
+}
 
 // Only authentication/authorization denials are known to precede the owner
 // handler. Other HTTP failures may follow durable admission and are uncertain.
@@ -50,12 +79,15 @@ pub(super) fn execute(policy: &CapabilityPolicy, audit: &AuditLog, owner: Option
     let Some(owner) = owner else { return error_receipt(operation_id, NodeStreamErrorCode::ExecutionFailed, "node daemon not configured"); };
     let mut path = vec!["api", "v1", "sessions", session.as_str()];
     path.extend(suffix);
-    let result = if method == "POST" { post_owner(owner, &path, body.expect("POST has a body")) } else { call_owner_json(owner, method, &path, body).map_err(|_| OwnerFailure::Unknown) };
+    let result = if method == "POST" { post_owner(owner, &path, body.expect("POST has a body")) } else if matches!(request, NodeSessionRequest::History { .. }) { get_history(owner, &path) } else { call_owner_json(owner, method, &path, body).map_err(|_| OwnerFailure::Unknown) };
     match result {
         Ok(value) if serde_json::to_vec(&value).map_or(false, |v| v.len() <= MAX_FRAME_BYTES - 4096) => ok_receipt(operation_id, value),
         Ok(_) if method == "POST" => error_receipt(operation_id, NodeStreamErrorCode::OutcomeUnknown, "owner response too large; look up the original receipt"),
         Ok(_) => error_receipt(operation_id, NodeStreamErrorCode::ExecutionFailed, "owner response too large"),
         Err(OwnerFailure::Denied) => error_receipt(operation_id, NodeStreamErrorCode::OwnerDenied, "owner denied the request before execution"),
+        // Keep the existing wire enum: old Servers still decode this receipt.
+        // Only a new Server interprets this fixed, non-sensitive history marker.
+        Err(OwnerFailure::HistoryUnsupported) => error_receipt(operation_id, NodeStreamErrorCode::ExecutionFailed, "historyUnsupported"),
         Err(OwnerFailure::Unknown) if method == "POST" => error_receipt(operation_id, NodeStreamErrorCode::OutcomeUnknown, "owner outcome unknown; look up the original receipt"),
         Err(_) => error_receipt(operation_id, NodeStreamErrorCode::ExecutionFailed, "owner read failed"),
     }
@@ -69,5 +101,15 @@ mod tests {
         assert!(valid_id("request-123"));
         for value in ["", "../other", "a\\b", "a\nb"] { assert!(!valid_id(value)); }
         assert!(!valid_id(&"x".repeat(129)));
+    }
+    #[test]
+    fn history_error_classification_is_bounded_and_does_not_expose_message() {
+        let actual = br#"{"error":{"code":"unsupportedOperation","message":"private","field":"history"},"contractsVersion":"0.6.0"}"#;
+        assert!(unsupported_history_error(502, actual));
+        assert!(!unsupported_history_error(403, actual));
+        assert!(!unsupported_history_error(502, br#"{"error":{"code":"executionFailed","message":"unsupportedOperation"}}"#));
+        assert!(!unsupported_history_error(502, br#"{"error":{"code":"unsupportedOperation"}} garbage"#));
+        let huge = format!("{{\"error\":{{\"code\":\"unsupportedOperation\",\"message\":\"{}\"}}}}", "x".repeat(4096));
+        assert!(!unsupported_history_error(502, huge.as_bytes()));
     }
 }

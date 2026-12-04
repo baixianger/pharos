@@ -14,6 +14,8 @@ mod node_owner_operations;
 mod node_session_relay;
 #[path = "node_session_events.rs"]
 mod node_session_events;
+#[path = "node_inventory.rs"]
+mod node_inventory;
 use crate::nodes::verify_node_membership;
 use crate::server_identity::{
     ReadError,
@@ -101,6 +103,7 @@ struct MachineInventoryRecord {
     snapshot_id: u64,
     rows: usize,
     pages: Vec<InventoryPage>,
+    index: node_inventory::InventoryIndex,
 }
 
 #[derive(Debug, Clone)]
@@ -133,10 +136,13 @@ struct HubInner {
     /// Latest machine usage: (tenant, node_id) → record.
     machine_usage: HashMap<(String, String), MachineUsageRecord>,
     /// Latest machine inventory: (tenant, node_id) → record.
-    machine_inventory: HashMap<(String, String), MachineInventoryRecord>,
-    previous_inventory: HashMap<(String, String), MachineInventoryRecord>,
+    machine_inventory: HashMap<(String, String), Arc<MachineInventoryRecord>>,
+    previous_inventory: HashMap<(String, String), Arc<MachineInventoryRecord>>,
     pending_inventory: HashMap<(String, String), PendingInventory>,
     next_inventory_snapshot: u64,
+    inventory_reservations: HashMap<(String, String), u64>,
+    binding_generation: u64,
+    binding_generations: HashMap<(String, String), u64>,
     /// Latest discovered projects: (tenant, node_id) → record.
     machine_projects: HashMap<(String, String), MachineProjectsRecord>,
     /// Live browser fan-out for machine usage. Capacity [`USAGE_BROADCAST_CAP`].
@@ -350,6 +356,10 @@ impl NodeStreamHub {
                 g.statuses.retain(|(tenant, node, _), _| {
                     tenant != &binding.tenant || node != &binding.node_id
                 });
+                g.binding_generation = g.binding_generation.checked_add(1).expect("binding generation exhausted");
+                let generation = g.binding_generation;
+                g.binding_generations.insert(key.clone(), generation);
+                g.inventory_reservations.remove(&key);
                 g.mirror_bindings.insert(key, identity);
             }
         }
@@ -688,17 +698,36 @@ impl NodeStreamHub {
         if is_last {
             let pending = g.pending_inventory.remove(&key).ok_or(())?;
             g.next_inventory_snapshot = g.next_inventory_snapshot.checked_add(1).ok_or(())?;
+            let snapshot_id = g.next_inventory_snapshot;
+            let generation = g.binding_generations.get(&key).copied();
+            g.inventory_reservations.insert(key.clone(), snapshot_id);
+            drop(g);
+            let index = node_inventory::InventoryIndex::new(&pending.pages)?;
             let now = Self::now_ms();
-            let record = MachineInventoryRecord {
+            let record = Arc::new(MachineInventoryRecord {
                 observed_at_ms: observed_at_ms.min(now),
                 received_at_ms: now,
-                snapshot_id: g.next_inventory_snapshot,
+                snapshot_id,
                 rows: pending.rows,
                 pages: pending.pages,
-            };
-            if let Some(previous) = g.machine_inventory.insert(key.clone(), record) {
-                g.previous_inventory.insert(key, previous);
-            }
+                index,
+            });
+            self.publish_inventory(key, generation, record)?;
+        }
+        Ok(())
+    }
+
+    fn publish_inventory(
+        &self, key: (String, String), generation: Option<u64>, record: Arc<MachineInventoryRecord>,
+    ) -> Result<(), ()> {
+        let mut g = self.inner.lock().map_err(|_| ())?;
+        if g.binding_generations.get(&key).copied() != generation
+            || g.inventory_reservations.get(&key) != Some(&record.snapshot_id)
+        {
+            return Err(());
+        }
+        if let Some(previous) = g.machine_inventory.insert(key.clone(), record) {
+            g.previous_inventory.insert(key, previous);
         }
         Ok(())
     }
@@ -826,8 +855,17 @@ impl NodeStreamHub {
         node_id: &str,
         cursor: Option<&str>,
     ) -> Result<Option<serde_json::Value>, E> {
+        self.get_inventory_page_for(tenant, node_id, cursor, None)
+    }
+
+    fn get_inventory_page_for(
+        &self, tenant: &str, node_id: &str, cursor: Option<&str>, binding: Option<&NodeBinding>,
+    ) -> Result<Option<serde_json::Value>, E> {
         let g = self.inner.lock().map_err(|_| E::Unavailable)?;
         let key = (tenant.to_owned(), node_id.to_owned());
+        if binding.is_some_and(|b| g.mirror_bindings.get(&key) != Some(&(b.principal.clone(), b.membership_id.clone()))) {
+            return if cursor.is_some() { Err(E::InventoryExpired) } else { Ok(None) };
+        }
         let current = g.machine_inventory.get(&key);
         let (record, index) = if let Some(cursor) = cursor {
             let (id, index) = cursor.split_once('.').ok_or(E::Invalid)?;
@@ -847,10 +885,13 @@ impl NodeStreamHub {
         } else {
             return Ok(None);
         };
+        let record = Arc::clone(record);
+        let online = g.online.contains(&key);
+        drop(g);
         let page = record.pages.get(index).ok_or(E::Invalid)?;
         let inventory = page.inventory.clone();
         let now = Self::now_ms();
-        let transport_stale = !g.online.contains(&key) || now.saturating_sub(record.received_at_ms.min(record.observed_at_ms))
+        let transport_stale = !online || now.saturating_sub(record.received_at_ms.min(record.observed_at_ms))
             >= MACHINE_MIRROR_STALE.as_millis() as i64;
         let transport_truncated = inventory.total_sessions.is_some();
         let mut response = serde_json::to_value(inventory).map_err(|_| E::Unavailable)?;
@@ -1319,6 +1360,10 @@ where S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static {
         .route(
             "/api/v1/tenants/{tenant}/nodes/{node_id}/capabilities",
             get(get_capabilities::<S, A>),
+        )
+        .route(
+            "/api/v1/tenants/{tenant}/nodes/{node_id}/sessions/{session_id}",
+            get(node_inventory::get_session::<S, A>),
         )
         .route(
             "/api/v1/tenants/{tenant}/nodes/{node_id}/sessions/{session_id}/status",
@@ -1953,12 +1998,6 @@ async fn handle_usage_stream<
     }
 }
 
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct InventoryQuery {
-    cursor: Option<String>,
-}
-
 async fn get_machine_inventory<
     S: SessionAuthenticator,
     A: MembershipAuthority + Send + Sync + 'static,
@@ -1966,7 +2005,7 @@ async fn get_machine_inventory<
     State(state): State<Arc<StreamState<S, A>>>,
     Path((tenant, node_id)): Path<(String, String)>,
     headers: HeaderMap,
-    Query(query): Query<InventoryQuery>,
+    Query(query): Query<node_inventory::InventoryQuery>,
 ) -> Response {
     let principal = match user_principal(&state, &headers, &tenant).await {
         Ok(p) => p,
@@ -1979,15 +2018,8 @@ async fn get_machine_inventory<
         Ok(binding) => binding,
         Err(e) => return error(e),
     };
-    let page = if state.hub.mirror_matches(&binding) {
-        state
-            .hub
-            .get_inventory_page(&tenant, &node_id, query.cursor.as_deref())
-    } else if query.cursor.is_some() {
-        Err(E::InventoryExpired)
-    } else {
-        Ok(None)
-    };
+    if let Err(e) = query.validate() { return error(e); }
+    let page = state.hub.read_inventory(&binding, &query);
     match page {
         Err(err) => error(err),
         Ok(Some(v)) => success(v),
@@ -2357,6 +2389,45 @@ mod tests {
         hub.upsert_machine_usage("t", "old", NodeStreamHub::now_ms() - 181_000, snapshot).unwrap();
         hub.mark_online("t", "old");
         assert_eq!(hub.get_machine_usage("t", "old").unwrap()["systemMetrics"]["observation"]["status"], "stale");
+    }
+
+    #[test]
+    fn inventory_publication_and_reads_remain_bound_across_rebinding() {
+        let hub = NodeStreamHub::new();
+        let binding = |owner: &str| NodeBinding {
+            tenant: "t".into(), node_id: "n".into(), local_node_id: "local".into(),
+            principal: owner.into(), membership_id: format!("{owner}-membership"),
+        };
+        let a = binding("a");
+        let b = binding("b");
+        let report = |id: &str| json!({"machineId":"local", "inventoryStale":false,
+            "sessions":[{"sessionId":id,"machineId":"local","agentType":"codex",
+                "workspacePath":"/work","title":id,"status":"idle",
+                "updatedAt":"2026-01-01T00:00:00Z","avatarSeed":id}]});
+        hub.bind_mirror(&a);
+        hub.upsert_machine_inventory("t", "n", 1, report("a-session")).unwrap();
+        let key = ("t".to_owned(), "n".to_owned());
+        let (old, generation) = {
+            let g = hub.inner.lock().unwrap();
+            (Arc::clone(g.machine_inventory.get(&key).unwrap()), g.binding_generations.get(&key).copied())
+        };
+        hub.bind_mirror(&b);
+        hub.upsert_machine_inventory("t", "n", 2, report("b-session")).unwrap();
+        let query: node_inventory::InventoryQuery = serde_json::from_value(json!({"limit":1})).unwrap();
+        assert!(hub.read_inventory(&a, &query).unwrap().is_none());
+        assert!(hub.inventory_session(&a, "b-session").unwrap().is_none());
+        // Even returning to the same identity cannot revive an earlier in-flight build.
+        hub.bind_mirror(&a);
+        {
+            let mut g = hub.inner.lock().unwrap();
+            g.inventory_reservations.insert(key.clone(), old.snapshot_id);
+        }
+        assert!(hub.publish_inventory(key.clone(), generation, old.clone()).is_err());
+        // A later reserved build must also prevent an older build publishing out of order.
+        let current_generation = hub.inner.lock().unwrap().binding_generations.get(&key).copied();
+        hub.inner.lock().unwrap().inventory_reservations.insert(key.clone(), old.snapshot_id + 1);
+        assert!(hub.publish_inventory(key.clone(), current_generation, old).is_err());
+        assert!(hub.inner.lock().unwrap().machine_inventory.get(&key).is_none());
     }
 
     #[test]
