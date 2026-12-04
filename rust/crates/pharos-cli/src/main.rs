@@ -18,6 +18,11 @@ mod pairing_commands;
 mod session_commands;
 mod tenant_commands;
 mod tui_console;
+mod tui_cloud_auth;
+mod tui_local_node;
+mod tui_local_view;
+mod tui_machine;
+mod tui_remote;
 mod update_commands;
 
 fn main() -> ExitCode {
