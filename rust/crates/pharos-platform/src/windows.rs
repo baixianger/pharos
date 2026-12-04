@@ -556,13 +556,14 @@ impl PrivateDirectory {
         Ok(())
     }
     pub fn rename_replace(&self, source: &PrivateFile<'_>, name: &str) -> io::Result<()> {
+        use windows_sys::{Wdk::Storage::FileSystem as nt, Win32::System::IO::IO_STATUS_BLOCK};
         self.check_source(source)?;
         verify(&source.file, false)?;
         let name = component(name)?;
-        let offset = std::mem::offset_of!(FILE_RENAME_INFO, FileName);
-        let size = offset + name.len() * 2;
+        let offset = std::mem::offset_of!(nt::FILE_RENAME_INFORMATION, FileName);
+        let size = (offset + name.len() * 2).max(size_of::<nt::FILE_RENAME_INFORMATION>());
         let mut buffer = vec![0usize; size.div_ceil(size_of::<usize>())];
-        let info = buffer.as_mut_ptr().cast::<FILE_RENAME_INFO>();
+        let info = buffer.as_mut_ptr().cast::<nt::FILE_RENAME_INFORMATION>();
         unsafe {
             (*info).Anonymous.ReplaceIfExists = true;
             (*info).RootDirectory = self.0.as_raw_handle();
@@ -572,14 +573,16 @@ impl PrivateDirectory {
                 ptr::addr_of_mut!((*info).FileName).cast::<u16>(),
                 name.len(),
             );
-            if SetFileInformationByHandle(
+            let mut ios = IO_STATUS_BLOCK::default();
+            let status = nt::NtSetInformationFile(
                 source.as_raw_handle(),
-                FileRenameInfo,
+                &mut ios,
                 info.cast(),
                 size as u32,
-            ) == 0
-            {
-                return Err(io::Error::last_os_error());
+                nt::FileRenameInformation,
+            );
+            if status < 0 {
+                return Err(nt_error(status));
             }
         }
         Ok(())
