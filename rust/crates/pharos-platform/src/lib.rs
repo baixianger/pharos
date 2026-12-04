@@ -15,6 +15,11 @@ use windows as imp;
 pub fn create_private_dir(path: &Path) -> io::Result<()> {
     imp::create_private_dir(path)
 }
+/// Atomically create one private directory. The caller must ensure its parent is private.
+/// Existing paths are never modified, including links and directories.
+pub fn create_new_private_dir(path: &Path) -> io::Result<()> {
+    imp::create_new_private_dir(path)
+}
 pub fn open_private_file(path: &Path) -> io::Result<File> {
     imp::open_private_file(path)
 }

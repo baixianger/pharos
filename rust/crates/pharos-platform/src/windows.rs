@@ -13,8 +13,8 @@ use std::{
 };
 use windows_sys::Win32::{
     Foundation::{
-        ERROR_ALREADY_EXISTS, ERROR_INSUFFICIENT_BUFFER, GENERIC_READ, GENERIC_WRITE,
-        INVALID_HANDLE_VALUE, LocalFree,
+        LocalFree, ERROR_ALREADY_EXISTS, ERROR_INSUFFICIENT_BUFFER, GENERIC_READ, GENERIC_WRITE,
+        INVALID_HANDLE_VALUE,
     },
     Security::{Authorization::*, *},
     Storage::FileSystem::*,
@@ -191,7 +191,7 @@ impl PrivateDescriptor {
     fn attributes(&self) -> SECURITY_ATTRIBUTES {
         SECURITY_ATTRIBUTES {
             nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-            lpSecurityDescriptor: self.0.0,
+            lpSecurityDescriptor: self.0 .0,
             bInheritHandle: 0,
         }
     }
@@ -286,6 +286,17 @@ pub(super) fn verify_private_dir(path: &Path) -> io::Result<()> {
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(&path)?;
     verify(&file, true)
+}
+pub(super) fn create_new_private_dir(path: &Path) -> io::Result<()> {
+    let path = state_path(path)?;
+    let descriptor = PrivateDescriptor::new()?;
+    let attributes = descriptor.attributes();
+    let name = wide(path.as_os_str())?;
+    // SAFETY: the name and descriptor remain live for the atomic creation call.
+    if unsafe { CreateDirectoryW(name.as_ptr(), &attributes) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    verify_private_dir(&path)
 }
 pub(super) fn create_private_dir(path: &Path) -> io::Result<()> {
     let path = state_path(path)?;

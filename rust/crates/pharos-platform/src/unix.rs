@@ -17,6 +17,10 @@ pub(super) fn create_private_dir(path: &Path) -> io::Result<()> {
         .create(path)?;
     verify_private_dir(path)
 }
+pub(super) fn create_new_private_dir(path: &Path) -> io::Result<()> {
+    fs::DirBuilder::new().mode(0o700).create(path)?;
+    verify_private_dir(path)
+}
 pub(super) fn verify_private_dir(path: &Path) -> io::Result<()> {
     let file = OpenOptions::new()
         .read(true)

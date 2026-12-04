@@ -5,6 +5,36 @@ use std::{
 };
 
 #[test]
+fn new_private_directory_refuses_existing_paths_without_modifying_them() {
+    let scratch = tempfile::tempdir().unwrap();
+    let parent = scratch.path().join("private");
+    create_private_dir(&parent).unwrap();
+    let directory = parent.join("export");
+    create_new_private_dir(&directory).unwrap();
+    verify_private_dir(&directory).unwrap();
+    let marker = directory.join("marker");
+    fs::write(&marker, b"preserve").unwrap();
+    #[cfg(unix)]
+    let mode = {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(&directory).unwrap().permissions().mode()
+    };
+    assert_eq!(
+        create_new_private_dir(&directory).unwrap_err().kind(),
+        io::ErrorKind::AlreadyExists
+    );
+    assert_eq!(fs::read(&marker).unwrap(), b"preserve");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(fs::metadata(&directory).unwrap().permissions().mode(), mode);
+    }
+    verify_private_dir(&directory).unwrap();
+    assert!(create_new_private_dir(&parent.join("missing").join("child")).is_err());
+    assert!(!parent.join("missing").exists());
+}
+
+#[test]
 fn private_state_preserves_content_and_refuses_overwrite_or_hard_links() {
     let scratch = tempfile::tempdir().unwrap();
     let root = scratch.path().join("private state 测试");
@@ -82,11 +112,18 @@ fn final_file_and_directory_symlinks_are_rejected() {
     std::os::unix::fs::symlink(&root, &alias).unwrap();
     assert!(verify_private_dir(&alias).is_err());
     assert!(create_private_dir(&alias).is_err());
+    assert!(create_new_private_dir(&alias).is_err());
+    assert!(fs::symlink_metadata(&alias)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    verify_private_dir(&root).unwrap();
 }
 
 #[cfg(windows)]
 #[test]
 fn directory_junction_and_device_names_are_rejected() {
+    use std::os::windows::fs::MetadataExt;
     let scratch = tempfile::tempdir().unwrap();
     let root = scratch.path().join("state");
     create_private_dir(&root).unwrap();
@@ -104,6 +141,12 @@ fn directory_junction_and_device_names_are_rejected() {
     );
     assert!(verify_private_dir(&alias).is_err());
     assert!(create_private_dir(&alias).is_err());
+    assert!(create_new_private_dir(&alias).is_err());
+    assert_ne!(
+        fs::symlink_metadata(&alias).unwrap().file_attributes() & 0x400,
+        0
+    );
+    verify_private_dir(&root).unwrap();
     assert!(open_private_file(Path::new(r"\\.\pipe\not-a-state-file")).is_err());
     assert!(create_private_file(&root.join("token:stream")).is_err());
     for name in [
