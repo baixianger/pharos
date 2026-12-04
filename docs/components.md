@@ -15,6 +15,8 @@ summary: Public client 2.0.2 remains macOS-only; the unpublished Rust TUI passes
 | 云端协作与故障隔离 | `tui_cloud_auth`、`tui_remote`、`tui_console` | **adopt now** 按需登录、既有授权/发送收据；Ratatui 0.30.2 / Crossterm 0.29.0；[依赖声明](../THIRD_PARTY_NOTICES.md) | 认证取消/提交边界单测、503 后本机继续操作、真实 Server Channel/Thread 回读 | **passed** [503 隔离](../internal/evidence/morning-implementation-20261204/tui-confirmed-503-acceptance.json)、[云目录与远端 Machine](../internal/evidence/morning-implementation-20261204/tui-confirmed-cloud-read-acceptance.json)、[测试 Server 收发](../internal/evidence/morning-implementation-20261204/tui-confirmed-loopback-reply.json)。远端 Session 新参数在线返回 400，完整链路 **unverified**；测试 Server 为固定旧源码 `aefe23f5` |
 | Windows 原生本地客户端 | 同一 Rust CLI / Node 包，Windows private-state adapter | **keep** 统一核心和版本、平台服务外围适配；不依赖 Node.js | Windows full-bin、device-session 发布/不覆盖、owned-child 回归 | **passed** `0b9141f8` 原生 CLI 100 项、子进程 2 项；[CI](https://github.com/baixianger/pharos/actions/runs/47428691978)、[原始产物](../internal/evidence/morning-implementation-20261204/ci-0b914-windows-artifact.zip)。交互式终端和公开发布 **unverified** |
 
+Super Agent 后续补齐版本 `8759cb16` 的默认 CLI bin 测试 **passed** 156 项、1 项按声明忽略；真实云端只读的对话、最近运行状态、上下文输入/窗口/百分比与 UTC 观测时间均匹配 API，未创建消息或模型运行。[验收回执](../internal/evidence/morning-implementation-20261204/tui-context-superagent-read.json)。Compaction 此次为空值，仅验证缺省展示。该补齐只修改 Super Agent 显示路径，上述本机和 Channel/Thread 结果保留其原始版本边界。
+
 CLI 精简构建的完整适用测试 177 项通过，1 项桌面权限检查按声明忽略；默认构建的 bin 测试 154 项通过，1 项忽略。整个项目不能据此称为全绿：额外执行的旧 mesh `pairing_live` 四项仍失败，已固定原测试二进制重现；另有一次 chat transport 测试偶发失败尚未定位。原失败日志保留于本轮 evidence，不以重复通过覆盖。
 
 ## 本地端交付（2026-12-03）
