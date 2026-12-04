@@ -113,10 +113,12 @@ fn final_file_and_directory_symlinks_are_rejected() {
     assert!(verify_private_dir(&alias).is_err());
     assert!(create_private_dir(&alias).is_err());
     assert!(create_new_private_dir(&alias).is_err());
-    assert!(fs::symlink_metadata(&alias)
-        .unwrap()
-        .file_type()
-        .is_symlink());
+    assert!(
+        fs::symlink_metadata(&alias)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
     verify_private_dir(&root).unwrap();
 }
 
@@ -196,4 +198,96 @@ fn atomic_replacement_keeps_open_reader_on_its_original_contents() {
         .read_to_string(&mut new)
         .unwrap();
     assert_eq!(new, "new");
+}
+
+#[cfg(windows)]
+#[test]
+fn private_directory_relative_operations_and_name_rejection() {
+    use std::io::{Read, Write};
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("private");
+    create_private_dir(&root).unwrap();
+    let dir = PrivateDirectory::open(&root).unwrap();
+    for name in [
+        "../escape",
+        "sub\\file",
+        ".",
+        "C:escape",
+        "NUL",
+        "item:stream",
+        "name.",
+    ] {
+        assert_eq!(
+            dir.create_file(name).unwrap_err().kind(),
+            std::io::ErrorKind::InvalidInput,
+            "{name}"
+        );
+    }
+    let other_path = tmp.path().join("other");
+    create_private_dir(&other_path).unwrap();
+    let other = PrivateDirectory::open(&other_path).unwrap();
+    let foreign = other.create_file("foreign").unwrap();
+    assert!(dir.rename_replace(&foreign, "record").is_err());
+    assert!(dir.remove_file(&foreign).is_err());
+    let lock = dir.lock_file(".lock").unwrap();
+    lock.lock().unwrap();
+    let competing_lock = dir.lock_file(".lock").unwrap();
+    assert!(competing_lock.try_lock().is_err());
+    lock.unlock().unwrap();
+    competing_lock.try_lock().unwrap();
+    competing_lock.unlock().unwrap();
+    let mut old = dir.create_file("record").unwrap();
+    old.write_all(b"old").unwrap();
+    drop(old);
+    let mut replacement = dir.create_file("temp").unwrap();
+    replacement.write_all(b"new").unwrap();
+    replacement.sync_all().unwrap();
+    dir.rename_replace(&replacement, "record").unwrap();
+    drop(replacement);
+    let mut contents = String::new();
+    dir.open_file("record", false)
+        .unwrap()
+        .read_to_string(&mut contents)
+        .unwrap();
+    assert_eq!(contents, "new");
+    let temporary = dir.create_file("delete-me").unwrap();
+    dir.remove_file(&temporary).unwrap();
+    drop(temporary);
+    assert_eq!(
+        dir.open_file("delete-me", false).unwrap_err().kind(),
+        std::io::ErrorKind::NotFound
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn private_directory_lock_child_probe() {
+    let Some(path) = std::env::var_os("PHAROS_TEST_PRIVATE_LOCK_DIR") else { return };
+    let dir = PrivateDirectory::open(std::path::Path::new(&path)).unwrap();
+    let lock = dir.lock_file(".lock").unwrap();
+    let acquired = lock.try_lock().is_ok();
+    assert_eq!(acquired, std::env::var_os("PHAROS_TEST_LOCK_EXPECT_FREE").is_some());
+}
+
+#[cfg(windows)]
+#[test]
+fn private_directory_lock_excludes_another_process() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("private");
+    create_private_dir(&root).unwrap();
+    let dir = PrivateDirectory::open(&root).unwrap();
+    let lock = dir.lock_file(".lock").unwrap();
+    lock.lock().unwrap();
+    let run = |free: bool| {
+        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+        cmd.args(["--exact", "tests::private_directory_lock_child_probe", "--nocapture"])
+            .env("PHAROS_TEST_PRIVATE_LOCK_DIR", &root);
+        if free { cmd.env("PHAROS_TEST_LOCK_EXPECT_FREE", "1"); }
+        let result = cmd.output().unwrap();
+        assert!(result.status.success(), "child probe failed: {}", String::from_utf8_lossy(&result.stderr));
+        assert!(String::from_utf8_lossy(&result.stdout).contains("1 passed"), "child probe did not run");
+    };
+    run(false);
+    lock.unlock().unwrap();
+    run(true);
 }

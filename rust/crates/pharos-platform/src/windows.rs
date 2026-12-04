@@ -13,8 +13,8 @@ use std::{
 };
 use windows_sys::Win32::{
     Foundation::{
-        LocalFree, ERROR_ALREADY_EXISTS, ERROR_INSUFFICIENT_BUFFER, GENERIC_READ, GENERIC_WRITE,
-        INVALID_HANDLE_VALUE,
+        ERROR_ALREADY_EXISTS, ERROR_INSUFFICIENT_BUFFER, GENERIC_READ, GENERIC_WRITE,
+        INVALID_HANDLE_VALUE, LocalFree,
     },
     Security::{Authorization::*, *},
     Storage::FileSystem::*,
@@ -191,7 +191,7 @@ impl PrivateDescriptor {
     fn attributes(&self) -> SECURITY_ATTRIBUTES {
         SECURITY_ATTRIBUTES {
             nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-            lpSecurityDescriptor: self.0 .0,
+            lpSecurityDescriptor: self.0.0,
             bInheritHandle: 0,
         }
     }
@@ -365,4 +365,263 @@ pub(super) fn create_private_file(path: &Path) -> io::Result<File> {
     let file = unsafe { File::from_raw_handle(raw) };
     verify(&file, false)?;
     Ok(file)
+}
+
+/// Held private state directory. Names are single components, never paths.
+/// Flushing a file before rename does not promise directory-entry durability
+/// across power loss on Windows.
+#[derive(Debug)]
+pub struct PrivateDirectory(File);
+
+/// A newly created file bound to its creating directory.
+#[derive(Debug)]
+pub struct PrivateFile<'a> {
+    file: File,
+    directory: &'a PrivateDirectory,
+}
+impl std::ops::Deref for PrivateFile<'_> {
+    type Target = File;
+    fn deref(&self) -> &File {
+        &self.file
+    }
+}
+impl std::io::Write for PrivateFile<'_> {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        std::io::Write::write(&mut self.file, data)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        std::io::Write::flush(&mut self.file)
+    }
+}
+
+impl PrivateDirectory {
+    pub fn open(path: &Path) -> io::Result<Self> {
+        use windows_sys::{
+            Wdk::{Foundation::OBJECT_ATTRIBUTES, Storage::FileSystem as nt},
+            Win32::{
+                Foundation::{OBJ_CASE_INSENSITIVE, UNICODE_STRING},
+                System::{IO::IO_STATUS_BLOCK, WindowsProgramming::RtlFreeUnicodeString},
+            },
+        };
+        let path = state_path(path)?;
+        let name = wide(path.as_os_str())?;
+        let mut nt_name = UNICODE_STRING::default();
+        let status = unsafe {
+            nt::RtlDosPathNameToNtPathName_U_WithStatus(
+                name.as_ptr(),
+                &mut nt_name,
+                ptr::null_mut(),
+                ptr::null(),
+            )
+        };
+        if status < 0 {
+            return Err(nt_error(status));
+        }
+        let attrs = OBJECT_ATTRIBUTES {
+            Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
+            RootDirectory: ptr::null_mut(),
+            ObjectName: &nt_name,
+            Attributes: OBJ_CASE_INSENSITIVE,
+            SecurityDescriptor: ptr::null(),
+            SecurityQualityOfService: ptr::null(),
+        };
+        let mut result = ptr::null_mut();
+        let mut ios = IO_STATUS_BLOCK::default();
+        let status = unsafe {
+            nt::NtCreateFile(
+                &mut result,
+                GENERIC_READ | GENERIC_WRITE | SYNCHRONIZE,
+                &attrs,
+                &mut ios,
+                ptr::null(),
+                0,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                nt::FILE_OPEN,
+                nt::FILE_DIRECTORY_FILE
+                    | nt::FILE_OPEN_REPARSE_POINT
+                    | nt::FILE_SYNCHRONOUS_IO_NONALERT,
+                ptr::null(),
+                0,
+            )
+        };
+        unsafe { RtlFreeUnicodeString(&mut nt_name) };
+        if status < 0 {
+            return Err(nt_error(status));
+        }
+        let file = unsafe { File::from_raw_handle(result) };
+        verify(&file, true)?;
+        Ok(Self(file))
+    }
+
+    fn open_relative(
+        &self,
+        name: &str,
+        writable: bool,
+        create: bool,
+        lock: bool,
+    ) -> io::Result<File> {
+        use windows_sys::{
+            Wdk::{Foundation::OBJECT_ATTRIBUTES, Storage::FileSystem as nt},
+            Win32::{
+                Foundation::{OBJ_CASE_INSENSITIVE, UNICODE_STRING},
+                System::IO::IO_STATUS_BLOCK,
+            },
+        };
+        let mut name = component(name)?;
+        let length = u16::try_from(name.len() * 2)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "name too long"))?;
+        let unicode = UNICODE_STRING {
+            Length: length,
+            MaximumLength: length,
+            Buffer: name.as_mut_ptr(),
+        };
+        let descriptor = if create {
+            Some(PrivateDescriptor::new()?)
+        } else {
+            None
+        };
+        let attrs = OBJECT_ATTRIBUTES {
+            Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
+            RootDirectory: self.0.as_raw_handle(),
+            ObjectName: &unicode,
+            Attributes: OBJ_CASE_INSENSITIVE,
+            SecurityDescriptor: descriptor.as_ref().map_or(ptr::null(), |d| d.0.0.cast()),
+            SecurityQualityOfService: ptr::null(),
+        };
+        let mut result = ptr::null_mut();
+        let mut ios = IO_STATUS_BLOCK::default();
+        let access = GENERIC_READ
+            | SYNCHRONIZE
+            | if writable { GENERIC_WRITE } else { 0 }
+            | if create && !lock { DELETE } else { 0 };
+        let share = FILE_SHARE_READ | FILE_SHARE_WRITE | if lock { 0 } else { FILE_SHARE_DELETE };
+        let status = unsafe {
+            nt::NtCreateFile(
+                &mut result,
+                access,
+                &attrs,
+                &mut ios,
+                ptr::null(),
+                FILE_ATTRIBUTE_NORMAL,
+                share,
+                if create {
+                    nt::FILE_CREATE
+                } else {
+                    nt::FILE_OPEN
+                },
+                nt::FILE_NON_DIRECTORY_FILE
+                    | nt::FILE_OPEN_REPARSE_POINT
+                    | nt::FILE_SYNCHRONOUS_IO_NONALERT,
+                ptr::null(),
+                0,
+            )
+        };
+        if status < 0 {
+            return Err(nt_error(status));
+        }
+        let file = unsafe { File::from_raw_handle(result) };
+        verify(&file, false)?;
+        Ok(file)
+    }
+    pub fn open_file(&self, name: &str, writable: bool) -> io::Result<File> {
+        self.open_relative(name, writable, false, false)
+    }
+    pub fn create_file(&self, name: &str) -> io::Result<PrivateFile<'_>> {
+        Ok(PrivateFile {
+            file: self.open_relative(name, true, true, false)?,
+            directory: self,
+        })
+    }
+    pub fn lock_file(&self, name: &str) -> io::Result<File> {
+        match self.open_relative(name, true, true, true) {
+            Ok(file) => Ok(file),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                self.open_relative(name, true, false, true)
+            }
+            Err(e) => Err(e),
+        }
+    }
+    fn check_source(&self, source: &PrivateFile<'_>) -> io::Result<()> {
+        if !std::ptr::eq(self, source.directory) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "file belongs to another directory",
+            ));
+        }
+        Ok(())
+    }
+    pub fn rename_replace(&self, source: &PrivateFile<'_>, name: &str) -> io::Result<()> {
+        self.check_source(source)?;
+        verify(&source.file, false)?;
+        let name = component(name)?;
+        let offset = std::mem::offset_of!(FILE_RENAME_INFO, FileName);
+        let size = offset + name.len() * 2;
+        let mut buffer = vec![0usize; size.div_ceil(size_of::<usize>())];
+        let info = buffer.as_mut_ptr().cast::<FILE_RENAME_INFO>();
+        unsafe {
+            (*info).Anonymous.ReplaceIfExists = true;
+            (*info).RootDirectory = self.0.as_raw_handle();
+            (*info).FileNameLength = (name.len() * 2) as u32;
+            ptr::copy_nonoverlapping(
+                name.as_ptr(),
+                ptr::addr_of_mut!((*info).FileName).cast::<u16>(),
+                name.len(),
+            );
+            if SetFileInformationByHandle(
+                source.as_raw_handle(),
+                FileRenameInfo,
+                info.cast(),
+                size as u32,
+            ) == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        Ok(())
+    }
+    pub fn remove_file(&self, source: &PrivateFile<'_>) -> io::Result<()> {
+        self.check_source(source)?;
+        verify(&source.file, false)?;
+        let info = FILE_DISPOSITION_INFO { DeleteFile: true };
+        if unsafe {
+            SetFileInformationByHandle(
+                source.as_raw_handle(),
+                FileDispositionInfo,
+                (&info as *const FILE_DISPOSITION_INFO).cast(),
+                size_of::<FILE_DISPOSITION_INFO>() as u32,
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+}
+fn nt_error(status: i32) -> io::Error {
+    io::Error::from_raw_os_error(unsafe {
+        windows_sys::Win32::Foundation::RtlNtStatusToDosError(status)
+    } as i32)
+}
+fn component(name: &str) -> io::Result<Vec<u16>> {
+    let path = Path::new(name);
+    let mut parts = path.components();
+    if !matches!(parts.next(), Some(Component::Normal(_)))
+        || parts.next().is_some()
+        || name.contains(['/', '\\'])
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected one file name",
+        ));
+    }
+    // Reuse the same Windows device, stream and ambiguity checks as state paths.
+    state_path(&Path::new("C:\\").join(name))?;
+    let units: Vec<u16> = OsStr::new(name).encode_wide().collect();
+    if units.is_empty() || units.len() > 255 || units.contains(&0) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid file name",
+        ));
+    }
+    Ok(units)
 }

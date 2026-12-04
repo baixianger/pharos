@@ -33,5 +33,8 @@ pub fn verify_private_dir(path: &Path) -> io::Result<()> {
     imp::verify_private_dir(path)
 }
 
+#[cfg(windows)]
+pub use windows::{PrivateDirectory, PrivateFile};
+
 #[cfg(test)]
 mod tests;
