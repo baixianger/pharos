@@ -790,7 +790,11 @@ impl LocalView {
             Paragraph::new(machine).block(
                 Block::default()
                     .borders(Borders::ALL)
-                    .title("Machine · local"),
+                    .title(if self.remote.is_some() {
+                        "Machine · server"
+                    } else {
+                        "Machine · local"
+                    }),
             ),
             left[0],
         );
@@ -798,10 +802,11 @@ impl LocalView {
             Paragraph::new(self.query.as_str()).block(
                 Block::default()
                     .borders(Borders::ALL)
-                    .title(if self.searching {
-                        "Search · Esc to finish"
-                    } else {
-                        "Search · /"
+                    .title(match (self.searching, self.remote.is_some()) {
+                        (true, true) => "Search loaded · Esc",
+                        (false, true) => "Search loaded · /",
+                        (true, false) => "Search · Esc to finish",
+                        (false, false) => "Search · /",
                     }),
             ),
             left[1],
