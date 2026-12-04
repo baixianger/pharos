@@ -59,6 +59,15 @@ impl Journal {
                 Err(_) => return Err("insecure journal sidecar"),
             }
         }
+        // SQLite uses default security attributes for sidecars. Create missing
+        // files with an explicit private owner before SQLite opens them.
+        for suffix in ["-wal", "-shm"] {
+            match directory.create_file(&format!("{name}{suffix}")) {
+                Ok(_) => (),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
+                Err(_) => return Err("journal sidecar unavailable"),
+            }
+        }
         let mut db = Connection::open(path.join(name)).map_err(|_| "journal unavailable")?;
         let reopened = directory.open_file(name, true).map_err(|_| "journal unavailable")?;
         if !pharos_platform::same_file_identity(&database, &reopened).map_err(|_| "journal unavailable")? { return Err("journal replaced"); }

@@ -774,7 +774,7 @@ pub(crate) fn execute_node(mut args: Vec<String>) -> Result<Value, String> {
         #[cfg(windows)]
         let device_name = device.file_name().and_then(|v| v.to_str()).ok_or("invalid device name")?;
         #[cfg(windows)]
-        let _out = parent_dir.create_file(device_name).map_err(|_| "cannot reserve private device file")?;
+        let mut reserved = Some(parent_dir.create_file(device_name).map_err(|_| "cannot reserve private device file")?);
         #[cfg(unix)]
         let _out = create_private(device).map_err(|_| "cannot reserve private device file")?;
         let mut receipt_name = device.as_os_str().to_os_string();
@@ -893,6 +893,9 @@ pub(crate) fn execute_node(mut args: Vec<String>) -> Result<Value, String> {
                 let temp_name = format!("{device_name}.enrollment-tmp");
                 let mut file = parent_dir.create_file(&temp_name).map_err(|_| "device save failed; binding may exist")?;
                 file.write_all(data.to_string().as_bytes()).and_then(|_| file.sync_all()).map_err(|_| "device save failed; binding may exist")?;
+                // Windows cannot replace an open destination, even when it shares delete.
+                // The reserved name remains present, fencing competing enrollments.
+                drop(reserved.take());
                 parent_dir.rename_replace(&file, device_name).map_err(|_| "device save failed; binding may exist")?;
                 let _ = parent_dir.remove_file(&receipt_file);
             }
@@ -902,7 +905,7 @@ pub(crate) fn execute_node(mut args: Vec<String>) -> Result<Value, String> {
             #[cfg(unix)]
             let _ = fs::remove_file(device);
             #[cfg(windows)]
-            let _ = parent_dir.remove_file(&_out);
+            if let Some(reserved) = reserved.as_ref() { let _ = parent_dir.remove_file(reserved); }
         }
         return result.map_err(|e| {
             format!(
@@ -1565,11 +1568,13 @@ mod windows_private_tests {
         let mut temp = dir.create_file("device.enrollment-tmp").unwrap();
         temp.write_all(b"credential").unwrap();
         temp.sync_all().unwrap();
+        // The destination stays reserved by name until publication, but Windows
+        // requires its handle closed before an atomic replacement.
+        drop(reserved);
         dir.rename_replace(&temp, "device").unwrap();
         dir.remove_file(&receipt).unwrap();
         drop(receipt);
         drop(temp);
-        drop(reserved);
         assert_eq!(private_read(&root.join("device"), true).unwrap(), b"credential");
         assert!(!root.join("device.enrollment-pending").exists());
     }

@@ -37,6 +37,20 @@ fn verify_sidecars(directory: &pharos_platform::PrivateDirectory) -> Result<(), 
     }
     Ok(())
 }
+#[cfg(windows)]
+fn prepare_sidecars(directory: &pharos_platform::PrivateDirectory) -> Result<(), String> {
+    // SQLite creates these with no security descriptor. On elevated Windows
+    // tokens that can make Administrators the owner, even in a private folder.
+    // Create missing files atomically with the same explicit owner as the DB.
+    for name in ["operations.sqlite3-wal", "operations.sqlite3-shm"] {
+        match directory.create_file(name) {
+            Ok(_) => (),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
+            Err(e) => return Err(format!("cannot prepare operation journal sidecar: {e}")),
+        }
+    }
+    verify_sidecars(directory)
+}
 #[cfg(unix)]
 fn sync_dir(path: &Path) -> Result<(), String> { fs::File::open(path).and_then(|d| d.sync_all()).map_err(|e| e.to_string()) }
 impl Journal {
@@ -99,6 +113,7 @@ impl Journal {
                 Err(e) => return Err(e.to_string()),
             }};
             verify_sidecars(&directory)?;
+            prepare_sidecars(&directory)?;
             (created, lock, directory, database_guard)
         };
         let path = dir.join("operations.sqlite3");

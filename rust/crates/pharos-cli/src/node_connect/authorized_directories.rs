@@ -375,6 +375,7 @@ mod windows {
         root: &Path,
         target: &Path,
         create: bool,
+        list: bool,
         hook: impl FnOnce(),
     ) -> io::Result<(File, bool)> {
         let relative_path = target.strip_prefix(root).map_err(|_| {
@@ -386,7 +387,7 @@ mod windows {
                 "root is not absolute",
             ));
         }
-        let mut components = root.components();
+        let mut components = root.components().peekable();
         let (Some(Component::Prefix(prefix)), Some(Component::RootDir)) =
             (components.next(), components.next())
         else {
@@ -394,62 +395,95 @@ mod windows {
         };
         let mut volume = PathBuf::from(prefix.as_os_str());
         volume.push("\\");
-        let mut dir = checked_dir(
-            OpenOptions::new()
-                .access_mode(FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE)
-                .share_mode(SHARE)
-                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-                .open(volume)?,
-        )?;
-        for part in components {
+        let target_empty = relative_path.components().next().is_none();
+        let access =
+            |last: bool| FILE_TRAVERSE | if list && last { FILE_LIST_DIRECTORY } else { 0 };
+        let open_volume = |access| {
+            checked_dir(
+                OpenOptions::new()
+                    .access_mode(access | FILE_READ_ATTRIBUTES | SYNCHRONIZE)
+                    .share_mode(SHARE)
+                    .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                    .open(&volume)?,
+            )
+        };
+        let mut dir = open_volume(if components.peek().is_none() {
+            access(target_empty)
+        } else {
+            FILE_TRAVERSE
+        })?;
+        // Retain the previous handle so a parent can be reopened with create
+        // rights only when a child is actually missing. Verify its identity
+        // before use, because its name could have been replaced meanwhile.
+        let mut previous: Option<(File, OsString)> = None;
+        while let Some(part) = components.next() {
             let Component::Normal(part) = part else {
                 return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid root"));
             };
-            dir = relative(&dir, part, FILE_TRAVERSE, FILE_OPEN)?;
+            let root_access = if components.peek().is_none() {
+                access(target_empty)
+            } else {
+                FILE_TRAVERSE
+            };
+            let next = relative(&dir, part, root_access, FILE_OPEN)?;
+            previous = Some((dir, part.to_os_string()));
+            dir = next;
         }
         hook();
         let mut created = false;
-        for component in relative_path.components() {
+        let mut remaining = relative_path.components().peekable();
+        while let Some(component) = remaining.next() {
             let Component::Normal(part) = component else {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     "invalid path component",
                 ));
             };
-            match relative(&dir, part, FILE_TRAVERSE, FILE_OPEN) {
-                Ok(next) => dir = next,
+            let child_access = access(remaining.peek().is_none());
+            let next = match relative(&dir, part, child_access, FILE_OPEN) {
+                Ok(next) => next,
                 Err(e) if create && e.kind() == io::ErrorKind::NotFound => {
-                    let writable = relative(
-                        &dir,
-                        OsStr::new("."),
-                        FILE_ADD_SUBDIRECTORY | FILE_TRAVERSE,
-                        FILE_OPEN,
-                    )?;
-                    match relative(&writable, part, FILE_TRAVERSE, FILE_CREATE) {
+                    let writable = match &previous {
+                        Some((parent, name)) => relative(
+                            parent,
+                            name,
+                            FILE_TRAVERSE | FILE_ADD_SUBDIRECTORY,
+                            FILE_OPEN,
+                        )?,
+                        None => open_volume(FILE_TRAVERSE | FILE_ADD_SUBDIRECTORY)?,
+                    };
+                    if !pharos_platform::same_file_identity(&dir, &writable)? {
+                        return Err(io::Error::new(
+                            io::ErrorKind::PermissionDenied,
+                            "directory replaced",
+                        ));
+                    }
+                    match relative(&writable, part, child_access, FILE_CREATE) {
                         Ok(next) => {
                             created = true;
-                            dir = next;
+                            next
                         }
                         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                            dir = relative(&dir, part, FILE_TRAVERSE, FILE_OPEN)?
+                            relative(&dir, part, child_access, FILE_OPEN)?
                         }
                         Err(e) => return Err(e),
                     }
                 }
                 Err(e) => return Err(e),
-            }
+            };
+            previous = Some((dir, part.to_os_string()));
+            dir = next;
         }
         Ok((dir, created))
     }
     pub(crate) fn create(root: &Path, target: &Path) -> io::Result<bool> {
-        walk(root, target, true, || {}).map(|(_, made)| made)
+        walk(root, target, true, false, || {}).map(|(_, made)| made)
     }
     pub(crate) fn browse(
         root: &Path,
         target: &Path,
     ) -> io::Result<Vec<(String, &'static str, String)>> {
-        let (anchor, _) = walk(root, target, false, || {})?;
-        let dir = relative(&anchor, OsStr::new("."), FILE_LIST_DIRECTORY, FILE_OPEN)?;
+        let (dir, _) = walk(root, target, false, true, || {})?;
         let mut result = Vec::new();
         // u64 backing ensures alignment for the Windows directory record.
         let mut storage = vec![0u64; 8192];
@@ -578,7 +612,7 @@ mod windows {
             std::fs::create_dir(&root).unwrap();
             std::fs::create_dir(&outside).unwrap();
             std::fs::create_dir(root.join("victim")).unwrap();
-            let result = walk(&root, &root.join("victim/new"), true, || {
+            let result = walk(&root, &root.join("victim/new"), true, false, || {
                 std::fs::rename(root.join("victim"), root.join("old")).unwrap();
                 let status = std::process::Command::new("cmd")
                     .args(["/C", "mklink", "/J"])

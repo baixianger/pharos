@@ -191,17 +191,19 @@ mod tests {
 
     #[test]
     fn reconnect_uses_authenticated_token_before_ready() {
-        let tmp = tempfile::tempdir().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let tmp = temp.path().join("private");
+        pharos_platform::create_private_dir(&tmp).unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let base = format!("http://{}/", listener.local_addr().unwrap());
         let device = json!({"base":base,"origin":base,"tenant":"tenant","nodeId":"node","credential":"old"});
-        let grant = json!({"base":base,"origin":base,"tenant":"tenant","nodeId":"node","grantId":"grant","channelId":"channel","sessionRef":"opaque","sessionId":"session","projectRef":null,"ownerBase":base,"ownerTokenFile":tmp.path().join("token"),"allowedOperations":["session.send"],"expiresAt":now()+3600,"revision":1,"enabled":true});
+        let grant = json!({"base":base,"origin":base,"tenant":"tenant","nodeId":"node","grantId":"grant","channelId":"channel","sessionRef":"opaque","sessionId":"session","projectRef":null,"ownerBase":base,"ownerTokenFile":tmp.join("token"),"allowedOperations":["session.send"],"expiresAt":now()+3600,"revision":1,"enabled":true});
         for (name, value) in [("device",device.to_string()),("grant",grant.to_string()),("token","owner".into())] {
-            let path=tmp.path().join(name); pharos_platform::create_private_file(&path).unwrap().write_all(value.as_bytes()).unwrap();
+            let path=tmp.join(name); pharos_platform::create_private_file(&path).unwrap().write_all(value.as_bytes()).unwrap();
         }
-        let dir=tmp.path().join("journal"); pharos_platform::create_private_dir(&dir).unwrap();
-        let policy=tmp.path().join("policy"); CapabilityPolicy::new(&[], [Capability::SessionChat]).unwrap().save_to_file(&policy).unwrap();
+        let dir=tmp.join("journal"); pharos_platform::create_private_dir(&dir).unwrap();
+        let policy=tmp.join("policy"); CapabilityPolicy::new(&[], [Capability::SessionChat]).unwrap().save_to_file(&policy).unwrap();
         let stop=Arc::new(AtomicBool::new(false)); let stopped=stop.clone();
         let server=thread::spawn(move || {
             while !stopped.load(Ordering::Acquire) {
@@ -220,7 +222,7 @@ mod tests {
                 }
             }
         });
-        let worker=StreamWorker::open(&tmp.path().join("device"),&tmp.path().join("grant"),&dir,&policy).unwrap();
+        let worker=StreamWorker::open(&tmp.join("device"),&tmp.join("grant"),&dir,&policy).unwrap();
         let (tx,rx)=mpsc::channel(); let old=worker.attach(tx,"node","old");
         assert!(rx.recv_timeout(Duration::from_millis(500)).is_err());
         drop(old);
