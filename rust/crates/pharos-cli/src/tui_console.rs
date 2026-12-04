@@ -280,7 +280,14 @@ impl Client {
     }
     fn directory(&self) -> Result<Vec<Entry>, String> {
         let mut entries = Vec::new();
-        let agents = self.get(&["superagents"], None)?;
+        // Self-hosted Servers without a worker do not mount this optional route.
+        // Only its explicit 404 means unavailable; auth, transport and parse errors
+        // must still fail rather than presenting a misleading empty directory.
+        let agents = match self.get(&["superagents"], None) {
+            Ok(value) => value,
+            Err(error) if error == "HTTP 404" => json!({"superagents": []}),
+            Err(error) => return Err(error),
+        };
         for a in agents["superagents"]
             .as_array()
             .ok_or("Invalid Super Agent list")?
@@ -1239,6 +1246,80 @@ mod tests {
                 }
             }
         }
+    }
+    fn directory_response(
+        responses: Vec<(&'static str, &'static str, &'static str)>,
+    ) -> Result<Vec<Entry>, String> {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            for (resource, status, body) in responses {
+                let (mut stream, _) = listener.accept().unwrap();
+                let request = read_request(&mut stream);
+                assert!(
+                    String::from_utf8_lossy(&request)
+                        .starts_with(&format!("GET /api/v1/tenants/tenant/{resource} "))
+                );
+                write!(stream, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let base = Url::parse(&format!("http://{address}/")).unwrap();
+        let result = Client {
+            base: base.clone(),
+            origin: base,
+            cookie: "synthetic".into(),
+            principal: "person".into(),
+            tenant: "tenant".into(),
+            agent: ureq::AgentBuilder::new()
+                .redirects(0)
+                .timeout(Duration::from_secs(3))
+                .build(),
+            pending: dir.path().join("pending"),
+        }
+        .directory();
+        server.join().unwrap();
+        result
+    }
+    #[test]
+    fn directory_without_superagent_still_lists_channels_and_nodes() {
+        let entries = directory_response(vec![
+            ("superagents", "404 Not Found", ""),
+            (
+                "channels",
+                "200 OK",
+                r#"{"channels":[{"id":"channel","name":"Local"}]}"#,
+            ),
+            (
+                "nodes",
+                "200 OK",
+                r#"{"nodes":[{"nodeId":"node","displayName":"Machine"}]}"#,
+            ),
+        ])
+        .unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].target, Target::Channel("channel".into()));
+        assert_eq!(entries[1].target, Target::Node("node".into()));
+    }
+    #[test]
+    fn directory_does_not_hide_auth_failures_or_missing_required_routes() {
+        for (status, body) in [
+            ("401 Unauthorized", ""),
+            ("403 Forbidden", ""),
+            ("500 Internal Server Error", ""),
+            ("200 OK", "broken json"),
+            ("200 OK", "{}"),
+        ] {
+            assert!(directory_response(vec![("superagents", status, body)]).is_err());
+        }
+        assert_eq!(
+            directory_response(vec![
+                ("superagents", "404 Not Found", ""),
+                ("channels", "404 Not Found", ""),
+            ])
+            .unwrap_err(),
+            "HTTP 404"
+        );
     }
     #[test]
     fn retry_reuses_request_key_and_rejects_different_message() {
