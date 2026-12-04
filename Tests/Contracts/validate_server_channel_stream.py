@@ -15,10 +15,14 @@ def check(name, value, valid):
     assert (not problems) == valid, (name, value, [p.message for p in problems])
 
 check("ServerChannelMainSend", {"body": "hello"}, True)
-check("ServerChannelMainSend", {"body": "hello", "replyToMessageId": "x"}, False)
+check("ServerChannelMainSend", {"body": "hello", "replyToMessageId": "x"}, True)
+check("ServerChannelMainSend", {"body": "hello", "unknown": 1}, False)
+check("ServerChannelMainSend", {"body": "hello", "replyToMessageId": 1}, False)
 check("ServerChannelMainSend", {"body": 3}, False)
 author = {"kind": "user", "actorId": "a", "ownerPrincipalId": "p", "sessionRef": None, "origin": "local", "homeTenantId": None}
-message = {"id": "m", "channelId": "c", "author": author, "body": "hello", "replyToMessageId": None}
+message = {"id": "m", "channelId": "c", "author": author, "body": "hello", "replyToMessageId": None, "createdAtMs": 1700000000000}
+check("ServerChannelMainMessage", {k: v for k, v in message.items() if k != "createdAtMs"}, False)
+check("ServerChannelMainMessage", {**message, "createdAtMs": "invalid"}, False)
 check("ServerChannelMainMessage", message, True)
 check("ServerChannelMainMessage", {**message, "replyToMessageId": "source"}, True)
 guest = {"kind": "agent", "actorId": "guest-agent", "ownerPrincipalId": "guest-owner", "sessionRef": None, "homeTenantId": "guest-tenant", "origin": "guest"}
@@ -29,7 +33,9 @@ check("ServerChannelMainMessage", {**message, "author": {**guest, "homeTenantId"
 check("ServerChannelMainMessage", {**message, "author": {**author, "homeTenantId": "other"}}, False)
 check("ServerChannelMainMessage", {**message, "author": {**guest, "sessionRef": "local-session"}}, False)
 check("ServerChannelMainMessage", {**message, "author": {k: v for k, v in author.items() if k != "origin"}}, False)
-thread_message = {"id": "m", "threadId": "t", "author": author, "body": "hello"}
+thread_message = {"id": "m", "threadId": "t", "author": author, "body": "hello", "replyToMessageId": None, "createdAtMs": 1700000000000}
+check("HostedMessage", {k: v for k, v in thread_message.items() if k != "createdAtMs"}, False)
+check("HostedMessage", {**thread_message, "createdAtMs": "invalid"}, False)
 check("HostedMessage", thread_message, True)
 check("HostedMessage", {**thread_message, "author": guest}, True)
 check("HostedMessage", {**thread_message, "author": {**guest, "homeTenantId": None}}, False)

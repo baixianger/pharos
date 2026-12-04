@@ -15,7 +15,7 @@ pub(super) fn install(doc: &mut Value) {
     schemas.insert("ServerChannelMainError".into(),json!({"type":"object","required":["error"],"properties":{"error":{"type":"object","required":["code"],"properties":{"code":{"enum":["unauthorized","invalidRequest","forbidden","notFound","conflict","unavailable"]}}}}}));
     let base = "/api/v1/tenants/{tenantId}/channels/{channelId}/messages";
     let key =
-        json!({"type":"string","pattern":"^[A-Za-z0-9._~-]{1,128}$","not":{"enum":[".",".."]}});
+        json!({"type":"string","pattern":"^(?!\\.{1,2}$)[A-Za-z0-9._~-]{1,128}$"});
     for (path, method, id, response) in [
         (
             base.to_string(),
