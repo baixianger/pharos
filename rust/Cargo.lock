@@ -4629,6 +4629,7 @@ dependencies = [
  "tempfile",
  "time",
  "tokio",
+ "tracing-subscriber",
  "tungstenite 0.26.2",
  "ureq",
  "url",

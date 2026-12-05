@@ -53,7 +53,22 @@ fn safe_cli_error(stderr: &[u8]) -> &'static str {
         let line = line.strip_prefix("error: ").or_else(|| line.strip_prefix("pharos: ")).unwrap_or(line);
         for (prefix, class) in [("HTTP 401:", "http_401"), ("HTTP 403:", "http_403"), ("HTTP 404:", "http_404"), ("HTTP 409:", "http_409"), ("HTTP 500:", "http_500"), ("HTTP 503:", "http_503")] { if line.starts_with(prefix) { return class; } }
         if line.starts_with("HTTP ") && line.as_bytes().get(5..8).is_some_and(|s| s.iter().all(u8::is_ascii_digit)) { return "http_other"; }
-        if line.starts_with("HTTP transport failed (") { return "http_transport"; }
+        if let Some(detail) = line.strip_prefix("HTTP transport failed (").and_then(|s| s.split_once(')').map(|(detail, _)| detail)) {
+            let mut pieces=detail.split('/');
+            return match (pieces.next(),pieces.next()) {
+                (Some("ConnectionFailed"),Some("ConnectionRefused")) => "transport_connection_refused",
+                (Some("ConnectionFailed"),Some("TimedOut")) => "transport_connection_timeout",
+                (Some("ConnectionFailed"),_) => "transport_connection_failed",
+                (Some("Io"),Some("ConnectionReset")) => "transport_io_reset",
+                (Some("Io"),Some("UnexpectedEof")) => "transport_io_eof",
+                (Some("Io"),Some("TimedOut")) => "transport_io_timeout",
+                (Some("Io"),Some("BrokenPipe")) => "transport_io_broken_pipe",
+                (Some("Io"),_) => "transport_io_other",
+                (Some("BadStatus"),_) | (Some("BadHeader"),_) => "transport_http_framing",
+                (Some("Dns"),_) => "transport_dns",
+                _ => "http_transport_other",
+            };
+        }
         if line == "invalid API response; inspect owner state before retrying an action" { return "invalid_response"; }
     }
     "unknown"
@@ -66,6 +81,8 @@ fn safe_diagnostic_excludes_untrusted_data() {
     assert_eq!(safe_activation_error(br#"{"error":{"message":"private-token /private/path"}}"#), "unknown");
     assert_eq!(safe_activation_error(br#"{"error":{"message":"machine mesh activation unavailable; inspect runtime status before retrying"}}"#), "mesh_runtime_unavailable");
     assert_eq!(safe_cli_error(b"error: HTTP 503: unavailable"), "http_503");
+    assert_eq!(safe_cli_error(b"error: HTTP transport failed (ConnectionFailed/ConnectionRefused/os:61); action outcome is unknown."), "transport_connection_refused");
+    assert_eq!(safe_cli_error(b"error: HTTP transport failed (secret-token); action outcome is unknown."), "http_transport_other");
 }
 async fn cli(base: &str, token: &Path, home: &Path, args: &[&str]) -> Output {
     let base = base.to_owned();
@@ -818,6 +835,11 @@ async fn durable_join_survives_failed_activation_and_replayed_contact_cannot_res
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ordinary_bonjour_discovery_does_not_enroll_or_select_routes() {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::new("off,pharos_lan_probe=debug"))
+        .with_ansi(false)
+        .without_time()
+        .try_init();
     let root = tempfile::tempdir().unwrap();
     let a = root.path().join("a");
     let b = root.path().join("b");

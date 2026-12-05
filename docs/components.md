@@ -47,6 +47,12 @@ CLI 精简构建的完整适用测试此前 177 项通过，1 项桌面权限检
 
 共享 Session 创建候选使用 0.7.0 合同，本地 Node 提供目录、Agent 和 worktree 准备读取，worktree 创建真实 Git 工作树。OpenAPI gate、共享 DTO 3 项、真实 worktree 1 项和 Node 准备路由 1 项通过；CLI 169 项通过、2 项忽略，后续 TUI 定向 6 项通过。新 Node 与 TUI 的真实进程创建验收及 Super Agent 创建工具接线仍未完成；先升级 Node，再升级 Server，旧 2.0.2 不支持新合同。[验收日志](../internal/evidence/lan-routing-20261205/session-creation-openapi-gate.log)。
 
+`e8cef6ab` 的三平台原生客户端 CI 与 OpenAPI CI 已通过。Windows 产物绑定到包含该 head 的精确 PR merge：CLI 112 项、owned-child 2 项、真实 worktree 1 项、Node 准备读取 1 项和 TLS 2 项通过（[产物审计](../internal/evidence/lan-routing-20261205/ci-e8-windows-audit.json)）。Mac/Linux 的相同 worktree、准备读取及 TLS 检查也实际通过；Linux 真实 systemd 验收确认登记、心跳、setup 退出后存活、连接器恢复和保留身份卸载，物理重启未测（[审计](../internal/evidence/lan-routing-20261205/ci-e8-unix-native-audit.json)）。首次 Windows 库测试入口在执行前遇到既有 Unix-only 测试编译错误；独立入口直接测试同一生产模块，完整客户端编译仍保留。
+
+固定 `a96d3c04` 候选已在旧 Node 2.0.2 上通过真实 PTY 的准备接口失败显示、阻止创建、Machine 继续可用和终端恢复，云请求及消息为零（[回执](../internal/evidence/lan-routing-20261205/session-create-legacy-pty-03.json)）。当前工具两次 `launchctl bootout` 在改动服务前返回 I/O 错误，旧 PID 99889 和身份文件未变（[回执](../internal/evidence/lan-routing-20261205/session-create-live-04.json)）。完整的新 Node/TUI 创建验收待普通终端运行。
+
+完整 typed Node 链本机已通过；`a96d3c04` 的 GitHub macOS typed 也实际 1/1 通过，但整体 job 随新 head 取消，不能算该 job 全绿（[逐步审计](../internal/evidence/lan-routing-20261205/ci-a96-macos-audit.json)）。同轮 Bonjour 首次激活发生 HTTP transport 错误；独立重跑公告成功、窗口结束但候选为零，根因未知。下一轮仅增加固定的传输类别及发现/解析/接受/过滤日志，保持原窗口、断言和授权；另补三个准备接口对缺失/错误凭据的 401 回归，本机通过，三平台执行待当前 head CI。
+
 ORCA 参考选择为 [stablyai/orca](https://github.com/stablyai/orca)，依据功能匹配，用户未给出明确仓库。保留逐设备授权与 runtime 持有会话的原则；其 [LAN 无云登录配对](https://orca.dev/docs/mobile)不满足 Pharos 本次同账户约束，不直接照搬。三路独立研究见 [内部报告](../internal/reviews/2026-12-05_orca-lan-research.md)。
 
 ## 本地端交付（2026-12-03）
@@ -148,4 +154,3 @@ These are existing integrations, not new technology selections. Exact transitive
 
 Raw run outputs and dated requirement audits stay under ignored `internal/`. Regression source remains with its existing Cargo crate/private-module boundaries; the registry and runner provide central discovery rather than moving private tests or duplicating their complete case list here.
 
-统一创建候选 `a96d3c04` 的 OpenAPI CI 已通过。本机完整 typed Node 正向链 1 项通过（[源码/二进制固定日志](../internal/evidence/lan-routing-20261205/typed-diagnostic-full-final.log)），不证明 GitHub macOS 原失败已修复。新 Windows worktree 检查首次在执行前失败：库测试编译包含 27 处既有 Unix 专属接口；现改用三平台共用的独立入口，直接测试同一生产 worktree 模块，完整产品编译检查保留。候选 Node 真正启动前，当前工具两次 `launchctl bootout` 返回 I/O 错误；原 Homebrew Node PID 99889 和身份文件未变（[回执](../internal/evidence/lan-routing-20261205/session-create-live-04.json)）。真实 Node/TUI 创建验收待普通终端运行，不作为产品功能失败或已通过。

@@ -352,12 +352,19 @@ impl LanDiscovery {
             match tokio::time::timeout_at(deadline, receiver.recv_async()).await {
                 Err(_) => break,
                 Ok(Err(_)) => return Err(LanDiscoveryError::Closed),
+                Ok(Ok(ServiceEvent::ServiceFound(_, _))) => {
+                    tracing::debug!(target: "pharos_lan_probe", "service_found");
+                }
                 Ok(Ok(ServiceEvent::ServiceResolved(service))) => {
+                    tracing::debug!(target: "pharos_lan_probe", "service_resolved");
                     if let Some(row) = candidate_for(&service, self.service_type, self.wire) {
+                        tracing::debug!(target: "pharos_lan_probe", "candidate_accepted");
                         seen.insert(row.service_name.clone(), row);
                         if seen.len() > 128 {
                             return Err(LanDiscoveryError::Limit);
                         }
+                    } else {
+                        tracing::debug!(target: "pharos_lan_probe", "candidate_rejected");
                     }
                 }
                 Ok(Ok(ServiceEvent::ServiceRemoved(_, name))) => {
