@@ -30,17 +30,20 @@ impl OwnerProxy {
         Self::start_matching(upstream, target_path, Some("answer"))
     }
     pub fn start_held_request(upstream: SocketAddr, target_path: String) -> std::io::Result<Self> {
-        Self::start_mode(upstream, target_path, Some("answer"), true, false)
+        Self::start_mode(upstream, target_path, Some("answer"), true, false, false)
     }
     pub fn start_drop_response(upstream: SocketAddr, target_path: String) -> std::io::Result<Self> {
-        Self::start_mode(upstream, target_path, Some("answer"), false, true)
+        Self::start_mode(upstream, target_path, Some("answer"), false, true, false)
+    }
+    pub fn start_observed(upstream: SocketAddr) -> std::io::Result<Self> {
+        Self::start_mode(upstream, String::new(), None, false, false, true)
     }
     fn start_matching(
         upstream: SocketAddr,
         target_path: String,
         action: Option<&'static str>,
     ) -> std::io::Result<Self> {
-        Self::start_mode(upstream, target_path, action, false, false)
+        Self::start_mode(upstream, target_path, action, false, false, false)
     }
     fn start_mode(
         upstream: SocketAddr,
@@ -48,6 +51,7 @@ impl OwnerProxy {
         action: Option<&'static str>,
         hold_request: bool,
         drop_response: bool,
+        observe: bool,
     ) -> std::io::Result<Self> {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         listener.set_nonblocking(true)?;
@@ -71,12 +75,17 @@ impl OwnerProxy {
                 client.set_read_timeout(Some(Duration::from_secs(5))).ok();
                 client.set_write_timeout(Some(Duration::from_secs(5))).ok();
                 let Some(request) = read_request(&mut client) else {
+                    if observe { eprintln!("fixture_owner_transport=request_read_failed"); }
                     continue;
                 };
                 let Some(first_end) = request.windows(2).position(|w| w == b"\r\n") else {
                     continue;
                 };
                 let first = &request[..first_end];
+                let endpoint = match first.split(|b| *b == b' ').nth(1) {
+                    Some(b"/api/v1/node/hitl/bridge") => "owner_bridge",
+                    _ => "other",
+                };
                 let body_matches = action.is_none_or(|expected| {
                     request
                         .windows(4)
@@ -105,6 +114,7 @@ impl OwnerProxy {
                 }
                 let Ok(mut remote) = TcpStream::connect_timeout(&upstream, Duration::from_secs(5))
                 else {
+                    if observe { eprintln!("fixture_owner_transport=upstream_connect_failed"); }
                     continue;
                 };
                 remote.set_read_timeout(Some(Duration::from_secs(5))).ok();
@@ -112,12 +122,18 @@ impl OwnerProxy {
                 // Request was reconstructed with Connection: close, so a complete
                 // response is obtained at EOF. Bodies are never printed or saved.
                 if remote.write_all(&request).is_err() {
+                    if observe { eprintln!("fixture_owner_transport=upstream_write_failed"); }
                     continue;
                 }
                 let mut response = Vec::new();
                 if remote.take(65537).read_to_end(&mut response).is_err() || response.len() > 65536
                 {
+                    if observe { eprintln!("fixture_owner_transport=upstream_read_failed"); }
                     continue;
+                }
+                if observe {
+                    let code = framed_response(&response).map(|(code, _)| code).unwrap_or(0);
+                    eprintln!("fixture_owner_http endpoint={endpoint} status={code}");
                 }
                 if should_hold {
                     let code = if drop_response {
@@ -140,7 +156,7 @@ impl OwnerProxy {
                         break;
                     }
                 }
-                let _ = client.write_all(&response);
+                if client.write_all(&response).is_err() && observe { eprintln!("fixture_owner_transport=client_write_failed"); }
             }
         });
         Ok(Self {
@@ -380,6 +396,25 @@ mod tests {
         let mut result = Vec::new();
         selected.read_to_end(&mut result).unwrap();
         assert!(result.ends_with(b"{}"));
+        server.join().unwrap();
+    }
+    #[test]
+    fn observed_proxy_forwards_error_without_holding() {
+        let upstream=TcpListener::bind("127.0.0.1:0").unwrap();
+        let address=upstream.local_addr().unwrap();
+        let server=thread::spawn(move || {
+            let (mut stream,_)=upstream.accept().unwrap();
+            let request=read_request(&mut stream).unwrap();
+            assert!(request.starts_with(b"POST /api/v1/node/hitl/bridge "));
+            stream.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}").unwrap();
+        });
+        let proxy=OwnerProxy::start_observed(address).unwrap();
+        let addr=proxy.base.trim_start_matches("http://").trim_end_matches('/');
+        let mut client=TcpStream::connect(addr).unwrap();
+        client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        client.write_all(b"POST /api/v1/node/hitl/bridge HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n").unwrap();
+        let mut result=Vec::new();client.read_to_end(&mut result).unwrap();
+        assert_eq!(framed_response(&result).unwrap().0,403);
         server.join().unwrap();
     }
     #[test]

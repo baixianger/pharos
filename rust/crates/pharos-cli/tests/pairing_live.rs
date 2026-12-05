@@ -22,13 +22,59 @@ fn private_file(path: &Path, body: &[u8]) {
     file.write_all(body).unwrap();
     file.sync_all().unwrap();
 }
+fn safe_activation_error(body: &[u8]) -> &'static str {
+    let Ok(value)=serde_json::from_slice::<Value>(body) else { return "unknown" };
+    match value.pointer("/error/message").and_then(Value::as_str) {
+        Some("machine mesh activation unavailable; inspect runtime status before retrying") => "mesh_runtime_unavailable",
+        Some("machine mesh identity unavailable") => "identity_unavailable",
+        Some("paired machine records unavailable") => "peer_records_unavailable",
+        Some("machine mesh controller is closed") => "controller_closed",
+        Some("mesh activation outcome unverified; inspect status") => "activation_task_unverified",
+        Some("machine identity changed during activation") | Some("paired machines changed during activation") | Some("machine configuration changed during activation; reconcile explicitly") => "configuration_changed",
+        _ => "unknown",
+    }
+}
+fn safe_cli_phase(args: &[String]) -> &'static str {
+    match (args.first().map(String::as_str), args.get(1).map(String::as_str)) {
+        (Some("pairing"), Some("activate")) => "pairing_activate",
+        (Some("pairing"), Some("invite")) => "pairing_invite",
+        (Some("pairing"), Some("join")) => "pairing_join",
+        (Some("pairing"), Some("publish")) => "pairing_publish",
+        (Some("pairing"), Some("route")) => "pairing_route",
+        (Some("machine"), Some("discover")) => "machine_discover",
+        (Some("session"), Some("get")) => "session_get",
+        (Some("session"), Some("send")) => "session_send",
+        _ => "other",
+    }
+}
+fn safe_cli_error(stderr: &[u8]) -> &'static str {
+    let Ok(stderr) = std::str::from_utf8(stderr) else { return "unknown" };
+    for line in stderr.lines() {
+        let line = line.strip_prefix("error: ").or_else(|| line.strip_prefix("pharos: ")).unwrap_or(line);
+        for (prefix, class) in [("HTTP 401:", "http_401"), ("HTTP 403:", "http_403"), ("HTTP 404:", "http_404"), ("HTTP 409:", "http_409"), ("HTTP 500:", "http_500"), ("HTTP 503:", "http_503")] { if line.starts_with(prefix) { return class; } }
+        if line.starts_with("HTTP ") && line.as_bytes().get(5..8).is_some_and(|s| s.iter().all(u8::is_ascii_digit)) { return "http_other"; }
+        if line.starts_with("HTTP transport failed (") { return "http_transport"; }
+        if line == "invalid API response; inspect owner state before retrying an action" { return "invalid_response"; }
+    }
+    "unknown"
+}
+#[test]
+fn safe_diagnostic_excludes_untrusted_data() {
+    assert_eq!(safe_cli_phase(&["pairing".into(), "activate".into(), "secret".into()]), "pairing_activate");
+    assert_eq!(safe_cli_phase(&["private-token".into()]), "other");
+    assert_eq!(safe_cli_error(b"private-token /private/path"), "unknown");
+    assert_eq!(safe_activation_error(br#"{"error":{"message":"private-token /private/path"}}"#), "unknown");
+    assert_eq!(safe_activation_error(br#"{"error":{"message":"machine mesh activation unavailable; inspect runtime status before retrying"}}"#), "mesh_runtime_unavailable");
+    assert_eq!(safe_cli_error(b"error: HTTP 503: unavailable"), "http_503");
+}
 async fn cli(base: &str, token: &Path, home: &Path, args: &[&str]) -> Output {
     let base = base.to_owned();
     let token = token.to_owned();
     let home = home.to_owned();
     let args: Vec<_> = args.iter().map(|s| s.to_string()).collect();
     tokio::task::spawn_blocking(move || {
-        Command::new(env!("CARGO_BIN_EXE_pharos"))
+        let phase = safe_cli_phase(&args);
+        let output = Command::new(env!("CARGO_BIN_EXE_pharos"))
             .env_clear()
             .env("HOME", home)
             .args(args)
@@ -39,7 +85,11 @@ async fn cli(base: &str, token: &Path, home: &Path, args: &[&str]) -> Output {
                 token.to_str().unwrap(),
             ])
             .output()
-            .unwrap()
+            .unwrap();
+        if !output.status.success() {
+            eprintln!("pairing_cli_failure phase={phase} exit={:?} class={}", output.status.code(), safe_cli_error(&output.stderr));
+        }
+        output
     })
     .await
     .unwrap()
@@ -66,7 +116,22 @@ async fn server(
     let app = pharos_daemon::api_router_with_token(
         state.clone(),
         Some(pharos_daemon::AuthToken::new(TOKEN).unwrap()),
-    );
+    ).layer(axum::middleware::from_fn(|request: axum::extract::Request, next: axum::middleware::Next| async move {
+        let observe=request.uri().path()=="/api/v1/pairing/activate";
+        let response=next.run(request).await;
+        if !observe || response.status().is_success() {return response;}
+        let (parts,body)=response.into_parts();
+        match axum::body::to_bytes(body,65536).await {
+            Ok(bytes) => {
+                eprintln!("fixture_pairing_activation status={} class={}",parts.status.as_u16(),safe_activation_error(&bytes));
+                axum::response::Response::from_parts(parts,axum::body::Body::from(bytes))
+            },
+            Err(_) => {
+                eprintln!("fixture_pairing_activation status={} class=unreadable",parts.status.as_u16());
+                axum::response::Response::from_parts(parts,axum::body::Body::empty())
+            },
+        }
+    }));
     let (stop, stopped) = tokio::sync::oneshot::channel();
     let handle = tokio::spawn(async move {
         axum::serve(listener, app)

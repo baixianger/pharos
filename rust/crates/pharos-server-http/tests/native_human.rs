@@ -4064,6 +4064,20 @@ async fn ephemeral_approval_disconnect_persists_unknown_and_never_replays() {
 mod native_structured_owner_proxy;
 #[path = "native_structured_private_scan.rs"]
 mod native_structured_private_scan;
+fn diagnostic_node_route(path: &str) -> &'static str {
+    if path.ends_with("/nodes/me/hitl/read/claim") { "node_read_claim" }
+    else if path.contains("/nodes/me/hitl/read/") && path.ends_with("/response") { "node_read_response" }
+    else if path.contains("/nodes/me/hitl-grants/") { "node_grant" }
+    else if path.ends_with("/nodes/me/hitl-cards") { "node_cards" }
+    else if path.ends_with("/nodes/me/hitl/claim") { "node_command_claim" }
+    else if path.contains("/nodes/me/hitl/") { "node_command" }
+    else { "other" }
+}
+#[test]
+fn diagnostic_node_route_never_returns_input() {
+    assert_eq!(diagnostic_node_route("/sensitive-token"), "other");
+    assert_eq!(diagnostic_node_route("/tenant/secret/nodes/me/hitl/read/claim"), "node_read_claim");
+}
 // Append to server-http/tests/native_human.rs. Staged candidate: uncompiled.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires pinned PHAROS_TEST_STRUCTURED_NODE_EXAMPLE, PHAROS_TEST_STRUCTURED_CLI, PHAROS_TEST_STRUCTURED_SOURCE_ROOT and PHAROS_TEST_STRUCTURED_EVIDENCE_PARENT"]
@@ -4280,6 +4294,7 @@ async fn native_structured_durable_typed_node_extended() {
             Some("worker-repeat-false.log") => "answer_repeat",
             _ => "unknown",
         };
+        eprintln!("fixture_worker_phase={phase}");
         let mut child = spawn_worker(cli, device, grant, owner, token, journal, log);
         let status = wait(&mut child, 45);
         if !status.success() {
@@ -4413,7 +4428,12 @@ async fn native_structured_durable_typed_node_extended() {
                 Arc::new(pharos_server::native_human_read::Relay::default()),
                 Some(service),
                 false,
-            ),
+            ).layer(axum::middleware::from_fn(|request: axum::extract::Request, next: axum::middleware::Next| async move {
+                let class=diagnostic_node_route(request.uri().path());
+                let response=next.run(request).await;
+                if class != "other" { eprintln!("fixture_server_http endpoint={class} status={}", response.status().as_u16()); }
+                response
+            })),
         )
         .await
         .unwrap()
@@ -4467,6 +4487,9 @@ async fn native_structured_durable_typed_node_extended() {
     reader.join().unwrap();
     let info: serde_json::Value = serde_json::from_str(&line).unwrap();
     let owner = info["base"].as_str().unwrap();
+    let owner_address: std::net::SocketAddr = owner.strip_prefix("http://").and_then(|v| v.strip_suffix('/')).expect("loopback owner base").parse().expect("loopback owner address");
+    assert!(owner_address.ip().is_loopback());
+    let observed_owner = native_structured_owner_proxy::OwnerProxy::start_observed(owner_address).expect("owner diagnostic proxy");
     let binding = serde_json::json!({"grantId":"g1","revision":1,"tenant":tenant.as_str(),"channel":ch,"nodeId":node,"sessionRef":"shared","ownerPrincipal":"alice"});
     let client = reqwest::Client::builder()
         .no_proxy()
@@ -4568,7 +4591,7 @@ async fn native_structured_durable_typed_node_extended() {
             &cli,
             &device,
             &grant,
-            owner,
+            &observed_owner.base,
             &token,
             &journal,
             &root.as_path().join(format!("worker-read-{label}.log")),
