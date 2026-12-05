@@ -1,4 +1,6 @@
 //! Local Session browser, independent of Server authentication.
+#[path = "tui_session_create.rs"]
+mod tui_session_create;
 use crate::tui_local_node::{LocalInventory, LocalNode, SessionRow};
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
 use ratatui::{
@@ -6,6 +8,7 @@ use ratatui::{
     widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap},
 };
 use std::{sync::mpsc, thread};
+pub(crate) use tui_session_create::RemoteCreateAction;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum MachineRoute {
@@ -148,6 +151,8 @@ mod tests {
             work,
             replies,
             inventory: None,
+            local_machine_id: None,
+            reopen_create: false,
             selected: 0,
             query: String::new(),
             searching: false,
@@ -176,6 +181,9 @@ mod tests {
             node_rect: Rect::default(),
             remote_cursor: None,
             remote_loading: false,
+            create: tui_session_create::SessionCreate::new(),
+            create_rect: Rect::default(),
+            created_session: None,
             load_more_rect: Rect::default(),
             action: None,
         };
@@ -378,12 +386,15 @@ pub(crate) enum LocalAction {
     Inventory(String, Option<String>, u64),
     History(String, String, u64),
     Usage(String, bool, u64),
+    Create(RemoteCreateAction),
 }
 /// State for embedding local views in the shared terminal event loop.
 pub(crate) struct LocalView {
     work: mpsc::Sender<Command>,
     replies: mpsc::Receiver<Reply>,
     inventory: Option<LocalInventory>,
+    local_machine_id: Option<String>,
+    reopen_create: bool,
     selected: usize,
     query: String,
     searching: bool,
@@ -412,6 +423,9 @@ pub(crate) struct LocalView {
     node_rect: Rect,
     remote_cursor: Option<String>,
     remote_loading: bool,
+    create: tui_session_create::SessionCreate,
+    create_rect: Rect,
+    created_session: Option<String>,
     load_more_rect: Rect,
     action: Option<LocalAction>,
 }
@@ -480,6 +494,8 @@ impl LocalView {
             work,
             replies,
             inventory: None,
+            local_machine_id: None,
+            reopen_create: false,
             selected: 0,
             query: String::new(),
             searching: false,
@@ -508,12 +524,24 @@ impl LocalView {
             node_rect: Rect::default(),
             remote_cursor: None,
             remote_loading: false,
+            create: tui_session_create::SessionCreate::new(),
+            create_rect: Rect::default(),
+            created_session: None,
             load_more_rect: Rect::default(),
             action: None,
         }
     }
     pub(crate) fn take_action(&mut self) -> Option<LocalAction> {
-        self.action.take()
+        self.action
+            .take()
+            .or_else(|| self.create.take_remote().map(LocalAction::Create))
+    }
+    pub(crate) fn create_reply(
+        &mut self,
+        action: RemoteCreateAction,
+        result: Result<serde_json::Value, String>,
+    ) {
+        self.create.remote_reply(action, result);
     }
     pub(crate) fn set_nodes(&mut self, nodes: Vec<(String, String)>) {
         self.nodes_loaded = true;
@@ -610,6 +638,18 @@ impl LocalView {
                         status.push("Transport is stale");
                     }
                     self.body = status.join("\n");
+                    if let Some(id) = self.created_session.take() {
+                        if let Some(index) = self
+                            .inventory
+                            .as_ref()
+                            .and_then(|v| v.rows.iter().position(|row| row.id == id))
+                        {
+                            self.selected = index;
+                            self.open_selected();
+                        } else {
+                            self.body = "Created Session not yet in inventory · refresh".into();
+                        }
+                    }
                 }
                 Err(e) => self.body = safe(&e),
             },
@@ -651,6 +691,26 @@ impl LocalView {
             };
         }
     }
+    fn open_create(&mut self) {
+        let local = self.route == MachineRoute::Local;
+        let host = if local {
+            self.local_machine_id
+                .clone()
+                .or_else(|| self.inventory.as_ref().map(|v| v.machine_id.clone()))
+        } else {
+            None
+        };
+        let label = match &self.route {
+            MachineRoute::Local => "Local".into(),
+            MachineRoute::Lan(id) => format!("LAN {}", single_line(id)),
+            MachineRoute::Server(id) => format!("Server {}", single_line(id)),
+        };
+        let remote = match &self.route {
+            MachineRoute::Server(id) => Some(id.clone()),
+            _ => None,
+        };
+        self.create.open(host, label, local, remote);
+    }
     fn pick(&mut self, index: usize) {
         let server_start = 1 + self.lan_peers.len();
         if index >= server_start + self.nodes.len() {
@@ -661,6 +721,7 @@ impl LocalView {
             return;
         }
         self.picker = false;
+        self.create.invalidate();
         self.generation += 1;
         self.remote_cursor = None;
         self.remote_loading = false;
@@ -700,6 +761,9 @@ impl LocalView {
             } else {
                 LocalAction::Inventory(id, None, self.generation)
             });
+        }
+        if std::mem::take(&mut self.reopen_create) {
+            self.open_create();
         }
     }
     pub(crate) fn select_machine(&mut self) {
@@ -761,6 +825,27 @@ impl LocalView {
         }
     }
     pub(crate) fn update(&mut self) {
+        if let Some((id, remote)) = self.create.poll() {
+            let expected = remote
+                .clone()
+                .map(MachineRoute::Server)
+                .unwrap_or(MachineRoute::Local);
+            if self.route == expected {
+                self.created_session = Some(id);
+                self.machine = false;
+                self.generation += 1;
+                self.query.clear();
+                self.body = "Loading created Session…".into();
+                if let Some(node) = remote {
+                    self.remote_loading = true;
+                    self.action = Some(LocalAction::Inventory(node, None, self.generation));
+                } else {
+                    let _ = self.work.send(Command::Inventory(self.generation));
+                }
+            } else {
+                self.body = "Session created on previous Machine".into();
+            }
+        }
         while let Ok(reply) = self.lan_rx.try_recv() {
             match reply {
                 LanReply::Peers(Ok(ids)) => {
@@ -851,8 +936,21 @@ impl LocalView {
                         "Select a Session"
                     }
                     .into();
+                    self.local_machine_id = Some(v.machine_id.clone());
                     self.inventory = Some(v);
                     self.selected = 0;
+                    if let Some(id) = self.created_session.take() {
+                        if let Some(index) = self
+                            .inventory
+                            .as_ref()
+                            .and_then(|v| v.rows.iter().position(|row| row.id == id))
+                        {
+                            self.selected = index;
+                            self.open_selected();
+                        } else {
+                            self.body = "Created Session not yet in inventory · refresh".into();
+                        }
+                    }
                 }
                 Reply::Inventory(g, Err(e))
                     if self.route == MachineRoute::Local && self.generation == g =>
@@ -889,6 +987,27 @@ impl LocalView {
         }
     }
     pub(crate) fn handle(&mut self, event: &Event) {
+        if self.create.visible {
+            self.create.handle(event);
+            if self.create.take_choose_machine() {
+                self.reopen_create = true;
+                self.open_picker();
+            }
+            return;
+        }
+        let create_click = if let Event::Mouse(mouse) = event {
+            mouse.kind == MouseEventKind::Down(MouseButton::Left)
+                && self
+                    .create_rect
+                    .contains(Position::new(mouse.column, mouse.row))
+        } else {
+            false
+        };
+        let create_key = matches!(event, Event::Key(k) if k.kind == KeyEventKind::Press && k.code == KeyCode::Char('c') && !self.searching && !self.picker);
+        if create_click || create_key {
+            self.open_create();
+            return;
+        }
         if let Event::Mouse(mouse) = event {
             let pos = Position::new(mouse.column, mouse.row);
             match mouse.kind {
@@ -1098,8 +1217,14 @@ impl LocalView {
     pub(crate) fn draw(&mut self, frame: &mut ratatui::Frame<'_>, area: Rect) {
         if self.machine {
             let parts = Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).split(area);
-            let header = Layout::horizontal([Constraint::Percentage(70), Constraint::Min(10)])
-                .split(parts[0]);
+            let header = Layout::horizontal([
+                Constraint::Percentage(65),
+                Constraint::Length(12),
+                Constraint::Min(8),
+            ])
+            .split(parts[0]);
+            self.create_rect = header[2];
+            frame.render_widget(Paragraph::new("[Create]"), self.create_rect);
             self.node_rect = header[0];
             self.refresh_rect = header[1];
             self.history_rect = parts[1];
@@ -1137,6 +1262,7 @@ impl LocalView {
             if self.picker {
                 self.draw_picker(frame, area);
             }
+            self.create.draw(frame, area);
             return;
         }
         let panes =
@@ -1149,6 +1275,12 @@ impl LocalView {
         .split(panes[0]);
         self.rects.copy_from_slice(&left);
         self.node_rect = left[0];
+        self.create_rect = Rect::new(
+            left[0].right().saturating_sub(9),
+            left[0].y,
+            8.min(left[0].width),
+            1,
+        );
         let history_parts = if self.remote_cursor.is_some() {
             Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).split(panes[1])
         } else {
@@ -1174,6 +1306,7 @@ impl LocalView {
             )),
             left[0],
         );
+        frame.render_widget(Paragraph::new("[Create]"), self.create_rect);
         frame.render_widget(
             Paragraph::new(self.query.as_str()).block(
                 Block::default().borders(Borders::ALL).title(
@@ -1226,6 +1359,7 @@ impl LocalView {
         if self.picker {
             self.draw_picker(frame, area);
         }
+        self.create.draw(frame, area);
     }
     fn draw_picker(&mut self, frame: &mut ratatui::Frame<'_>, area: Rect) {
         self.picker_rect = Rect::new(

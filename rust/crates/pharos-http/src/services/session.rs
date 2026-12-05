@@ -2,7 +2,7 @@
 
 use async_trait::async_trait;
 use pharos_api::{
-    AdapterKind, CanonicalTurn, HostDescriptor, HostInventorySnapshot, NewSessionTarget,
+    CanonicalTurn, HostDescriptor, HostInventorySnapshot,
     PharosApiError, ProjectSummary, ProviderHitlCapabilities, ResolveApprovalRequest,
     SendSessionMessageRequest, SessionActivityItem, SessionActivityStatus, SessionLifecycleRequest,
     SessionLifecycleResponse as WireSessionLifecycleResponse, SessionProgress, SessionSummary,
@@ -263,67 +263,7 @@ pub struct PatchSessionQueueItemRequest {
     pub action: Option<String>,
 }
 
-/// `POST /api/v1/sessions` body — start a live vendor session.
-///
-/// Only usable when the server was started with a live session adapter
-/// (`--session-adapter codex`); otherwise the service returns an explicit
-/// unavailable error.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CreateSessionRequest {
-    #[serde(default)]
-    pub workspace_path: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mode: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub host_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub provider: Option<AdapterKind>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub provider_instance_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub agent_preset: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub permission_preset: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub target: Option<NewSessionTarget>,
-}
-
-impl CreateSessionRequest {
-    /// Resolve the effective workspace path from either legacy `workspacePath`
-    /// or `NewSessionTarget` (P9).
-    pub fn resolved_workspace_path(&self) -> Result<String, PharosApiError> {
-        let trimmed = self.workspace_path.trim();
-        if !trimmed.is_empty() {
-            return Ok(trimmed.to_owned());
-        }
-        match &self.target {
-            Some(NewSessionTarget::Directory { path }) if !path.trim().is_empty() => {
-                Ok(path.trim().to_owned())
-            }
-            Some(NewSessionTarget::Worktree { repo, .. }) => {
-                let candidate = repo.trim();
-                if candidate.is_empty() {
-                    Err(PharosApiError::InvalidRequest {
-                        message: "worktree repo path must not be empty".into(),
-                    })
-                } else {
-                    Ok(candidate.to_owned())
-                }
-            }
-            _ => Err(PharosApiError::InvalidRequest {
-                message: "workspacePath or target directory must be provided".into(),
-            }),
-        }
-    }
-
-    /// Resolve effective mode (`mode` overrides, else `permissionPreset`).
-    pub fn resolved_mode(&self) -> Option<String> {
-        self.mode.clone().or_else(|| self.permission_preset.clone())
-    }
-}
+pub use pharos_api::CreateSessionRequest;
 
 /// S2 session + inventory + projects surface used by HTTP handlers.
 #[async_trait]

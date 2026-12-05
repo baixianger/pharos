@@ -1301,7 +1301,7 @@ fn validate_absolute_no_parent_traversal(raw: &str) -> Result<PathBuf, ApiError>
     Ok(expanded)
 }
 
-fn resolve_existing_directory(raw: &str) -> Result<PathBuf, ApiError> {
+pub(crate) fn resolve_existing_directory(raw: &str) -> Result<PathBuf, ApiError> {
     let candidate = validate_absolute_no_parent_traversal(raw)?;
     if !candidate.is_dir() {
         return Err(ApiError::directory_unreadable(

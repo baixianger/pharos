@@ -1,6 +1,6 @@
-//! Read-only Server access for the TUI. Credentials stay in the session file.
+//! Server access for the TUI. Credentials stay in the session file.
 use serde_json::Value;
-use std::{io::Read, path::PathBuf, time::Duration};
+use std::{io::Read, path::PathBuf, time::{Duration, Instant}};
 use url::Url;
 
 pub(crate) struct RemoteClient {
@@ -142,11 +142,157 @@ impl RemoteClient {
                 }
             })
     }
+
+    pub(crate) fn capabilities(&self, node: &str) -> Result<Value, String> {
+        segment(node)?;
+        self.get(&["nodes", node, "capabilities"], &[])
+    }
+
+    /// Submit once, then use only the durable receipt endpoint. A timeout,
+    /// lost response, or malformed receipt cannot justify another POST.
+    fn operation(&self, node: &str, kind: &str, body: Value, unknown: &str) -> Result<Value, String> {
+        segment(node)?;
+        let key = uuid::Uuid::new_v4().to_string();
+        let mut path = vec!["api", "v1", "tenants", &self.tenant, "nodes", node];
+        match kind {
+            "browse" => path.extend_from_slice(&["fs", "list"]),
+            "session" => path.push("sessions"),
+            _ => return Err("Invalid operation".into()),
+        }
+        let url = crate::tenant_commands::endpoint(&self.base, &path)?;
+        let session = crate::tenant_commands::read_session(&self.session_file, &self.base, &self.origin)?;
+        let response = crate::tenant_commands::request(&self.agent, "POST", url, &self.origin, Some(&session), Some(body), Some(&key));
+        // Even a lost POST response can be recovered by looking up its key.
+        // Do not infer completion from HTTP 202 or retry the mutation.
+        let mut view = match response {
+            Ok(response) => {
+                let mut bytes = Vec::new();
+                if response.into_reader().take(8 * 1024 * 1024 + 1).read_to_end(&mut bytes).is_err()
+                    || bytes.len() > 8 * 1024 * 1024 { None }
+                else { serde_json::from_slice::<Value>(&bytes).ok() }
+            }
+            Err(_) => None,
+        };
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            if let Some(value) = view.take() {
+                if value.get("operationId").and_then(Value::as_str) != Some(key.as_str()) { return Err(unknown.into()); }
+                match value.get("status").and_then(Value::as_str) {
+                    Some("completed") => {
+                        let receipt = value.get("receipt").ok_or(unknown)?;
+                        if receipt.get("type").and_then(Value::as_str) != Some("operationReceipt")
+                            || receipt.get("ok").and_then(Value::as_bool) != Some(true) { return Err(unknown.into()); }
+                        return receipt.get("result").filter(|v| v.is_object()).cloned().ok_or_else(|| unknown.into());
+                    }
+                    Some("failed") => {
+                        let receipt = value.get("receipt").ok_or(unknown)?;
+                        if receipt.get("type").and_then(Value::as_str) != Some("operationReceipt")
+                            || receipt.get("ok").and_then(Value::as_bool) != Some(false) { return Err(unknown.into()); }
+                        return Err("Node rejected the operation".into());
+                    }
+                    Some("outcomeUnknown") => return Err(unknown.into()),
+                    Some("pending") => {},
+                    _ => return Err(unknown.into()),
+                }
+            }
+            if Instant::now() >= deadline { return Err(unknown.into()); }
+            std::thread::sleep(Duration::from_millis(500));
+            view = self.get(&["nodes", node, "operations", &key], &[]).ok();
+        }
+    }
+
+    pub(crate) fn browse(&self, node: &str, path: &str) -> Result<Value, String> {
+        if path.is_empty() || path.len() > 4096 || path.chars().any(char::is_control) { return Err("Invalid directory".into()); }
+        let value = self.operation(node, "browse", serde_json::json!({"path":path}), "Directory request outcome unknown")?;
+        if value.get("path").and_then(Value::as_str).is_none() || value.get("entries").and_then(Value::as_array).is_none() {
+            return Err("Invalid directory response".into());
+        }
+        Ok(value)
+    }
+
+    pub(crate) fn create_session(&self, node: &str, request: &pharos_api::CreateSessionRequest) -> Result<Value, String> {
+        const UNKNOWN: &str = "Session creation outcome unknown; check the original Node before retrying";
+        let body = serde_json::to_value(request).map_err(|_| "Invalid session request")?;
+        let value = self.operation(node, "session", body, UNKNOWN)?;
+        let id = value.get("sessionId").and_then(Value::as_str).ok_or(UNKNOWN)?;
+        segment(id).map_err(|_| UNKNOWN.to_owned())?;
+        Ok(value)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    #[test]
+    fn durable_browse_posts_once_and_waits_for_receipt() {
+        use std::{io::{Read, Write}, net::TcpListener, os::unix::fs::PermissionsExt, thread};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("session");
+        std::fs::write(&file, serde_json::json!({"base":base.as_str(),"origin":base.as_str(),"cookie":"test=private"}).to_string()).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let worker = thread::spawn(move || {
+            let mut key = String::new();
+            for index in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                let mut input = Vec::new(); let mut chunk = [0; 4096];
+                while !input.windows(4).any(|w| w == b"\r\n\r\n") {
+                    let n = stream.read(&mut chunk).unwrap(); assert!(n > 0); input.extend_from_slice(&chunk[..n]);
+                }
+                let request = String::from_utf8_lossy(&input);
+                let body = if index == 0 {
+                    assert!(request.starts_with("POST ") && request.contains("/fs/list "));
+                    key = request.lines().find_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        name.eq_ignore_ascii_case("idempotency-key").then(|| value.trim().to_owned())
+                    }).unwrap();
+                    serde_json::json!({"operationId":key,"status":"pending","receipt":null})
+                } else {
+                    assert!(request.starts_with("GET ") && request.contains(&format!("/operations/{key} ")));
+                    serde_json::json!({"operationId":key,"status":"completed","receipt":{"type":"operationReceipt","operationId":"wire","ok":true,"result":{"path":"/tmp","entries":[],"truncated":false}}})
+                }.to_string();
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
+            }
+        });
+        let client = RemoteClient::new(base.clone(), base, file, "tenant".into()).unwrap();
+        let value = client.browse("node", "/tmp").unwrap();
+        assert_eq!(value["path"], "/tmp");
+        worker.join().unwrap();
+    }
+    #[cfg(unix)]
+    #[test]
+    fn unknown_session_receipt_never_counts_as_success() {
+        use std::{io::{Read, Write}, net::TcpListener, os::unix::fs::PermissionsExt, thread};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("session");
+        std::fs::write(&file, serde_json::json!({"base":base.as_str(),"origin":base.as_str(),"cookie":"test=private"}).to_string()).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let worker = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            let mut input = Vec::new(); let mut chunk = [0; 4096];
+            while !input.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = stream.read(&mut chunk).unwrap(); assert!(n > 0); input.extend_from_slice(&chunk[..n]);
+            }
+            let request = String::from_utf8_lossy(&input);
+            assert!(request.starts_with("POST ") && request.contains("/sessions "));
+            let key = request.lines().find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("idempotency-key").then(|| value.trim().to_owned())
+            }).unwrap();
+            let body = serde_json::json!({"operationId":key,"status":"outcomeUnknown","receipt":null}).to_string();
+            write!(stream, "HTTP/1.1 202 Accepted\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
+        });
+        let client = RemoteClient::new(base.clone(), base, file, "tenant".into()).unwrap();
+        let result = client.create_session("node", &pharos_api::CreateSessionRequest::default());
+        assert_eq!(result.unwrap_err(), "Session creation outcome unknown; check the original Node before retrying");
+        worker.join().unwrap();
+    }
     #[test]
     fn identifiers_do_not_change_path_structure() {
         for id in ["", ".", "..", "a/b", "a\\b", "a\nb"] {

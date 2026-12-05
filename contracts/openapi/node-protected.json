@@ -794,6 +794,143 @@
         ],
         "type": "object"
       },
+      "CreateSessionRequest": {
+        "additionalProperties": false,
+        "description": "workspacePath and projectPath are aliases; provider and agentType are aliases. Supplying both names of an alias is rejected. When workspacePath and target are both present, their paths must match. Node accepts only its local host ID or local. Server-routed creation accepts omitted hostId or local.",
+        "properties": {
+          "agentPreset": {
+            "nullable": true,
+            "type": "string"
+          },
+          "agentType": {
+            "enum": [
+              "codex",
+              "dsh",
+              "agy",
+              "gemini",
+              "antigravity",
+              "gemini-cli",
+              "cursor",
+              "cursor-acp",
+              "acp",
+              "grokbot",
+              "claude",
+              "opencode",
+              null
+            ],
+            "nullable": true,
+            "type": "string"
+          },
+          "hostId": {
+            "nullable": true,
+            "type": "string"
+          },
+          "mode": {
+            "nullable": true,
+            "type": "string"
+          },
+          "model": {
+            "nullable": true,
+            "type": "string"
+          },
+          "permissionPreset": {
+            "nullable": true,
+            "type": "string"
+          },
+          "projectPath": {
+            "deprecated": true,
+            "type": "string"
+          },
+          "provider": {
+            "enum": [
+              "codex",
+              "dsh",
+              "agy",
+              "gemini",
+              "antigravity",
+              "gemini-cli",
+              "cursor",
+              "cursor-acp",
+              "acp",
+              "grokbot",
+              "claude",
+              "opencode",
+              null
+            ],
+            "nullable": true,
+            "type": "string"
+          },
+          "providerInstanceId": {
+            "nullable": true,
+            "type": "string"
+          },
+          "target": {
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "directory"
+                    ],
+                    "type": "string"
+                  },
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "path"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "baseBranch": {
+                    "nullable": true,
+                    "type": "string"
+                  },
+                  "branchName": {
+                    "nullable": true,
+                    "type": "string"
+                  },
+                  "kind": {
+                    "enum": [
+                      "worktree"
+                    ],
+                    "type": "string"
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "repo": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "repo",
+                  "path"
+                ],
+                "type": "object"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true,
+                "type": "object"
+              }
+            ]
+          },
+          "workspacePath": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "CreateThreadRequest": {
         "properties": {
           "idempotencyKey": {
@@ -2370,7 +2507,7 @@
   "info": {
     "description": "Partial current HTTP contract; coverage metadata identifies operations that still need payload schemas. Not a complete SDK-generation input.",
     "title": "Pharos Backend API",
-    "version": "0.6.0"
+    "version": "0.7.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -6291,6 +6428,7 @@
     },
     "/api/v1/hosts/{hostId}/agents": {
       "get": {
+        "description": "On a Node, only the local owner is available; owner authentication is required. Agent presence does not establish provider login.",
         "operationId": "listHostAgents",
         "parameters": [
           {
@@ -6318,6 +6456,7 @@
     },
     "/api/v1/hosts/{hostId}/fs": {
       "get": {
+        "description": "On a Node, only the local owner is available; owner authentication is required. Agent presence does not establish provider login.",
         "operationId": "listHostFs",
         "parameters": [
           {
@@ -6381,6 +6520,7 @@
     },
     "/api/v1/hosts/{hostId}/worktrees": {
       "get": {
+        "description": "On a Node, only the local owner is available; owner authentication is required. Agent presence does not establish provider login.",
         "operationId": "listHostWorktrees",
         "parameters": [
           {
@@ -7829,6 +7969,16 @@
       "post": {
         "operationId": "createSession",
         "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateSessionRequest"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "content": {
@@ -10179,7 +10329,7 @@
     }
   },
   "x-pharos-contract-source": "rust/crates/pharos-api/src/openapi.rs",
-  "x-pharos-contracts-version": "0.6.0",
+  "x-pharos-contracts-version": "0.7.0",
   "x-pharos-coverage": "partial",
   "x-pharos-openapi-auth-profile": "protected",
   "x-pharos-session-surface-version": 1,

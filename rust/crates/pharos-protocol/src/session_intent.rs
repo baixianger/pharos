@@ -89,7 +89,7 @@ pub struct GitWorktree {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum NewSessionTarget {
     Directory {
         path: String,
@@ -97,6 +97,7 @@ pub enum NewSessionTarget {
     #[serde(rename_all = "camelCase")]
     Worktree {
         repo: String,
+        path: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         base_branch: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]

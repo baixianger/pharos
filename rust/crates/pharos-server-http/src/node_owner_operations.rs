@@ -15,15 +15,6 @@ pub(super) struct ProjectBody {
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct SessionBody {
-    agent_type: String,
-    project_path: String,
-    title: Option<String>,
-    mode: Option<String>,
-    model: Option<String>,
-}
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct ShellBody {
     cwd: String,
     command: String,
@@ -189,25 +180,55 @@ handler!(
     |b: &ProjectBody| path(&b.path),
     |b: ProjectBody| json!({"path":b.path})
 );
-handler!(
-    session,
-    SessionBody,
-    SessionCreate,
-    |b: &SessionBody| path(&b.project_path)
-        && field(&b.agent_type)
-        && optional(&b.title)
-        && optional(&b.mode)
-        && optional(&b.model),
-    |b: SessionBody| {
-        let mut v = json!({"agentType":b.agent_type,"projectPath":b.project_path});
-        for (k, x) in [("title", b.title), ("mode", b.mode), ("model", b.model)] {
-            if let Some(x) = x {
-                v[k] = json!(x);
-            }
+fn session_body(mut raw: serde_json::Value) -> Option<pharos_api::CreateSessionRequest> {
+    let fields = raw.as_object_mut()?;
+    for (old, new) in [("projectPath", "workspacePath"), ("agentType", "provider")] {
+        if let Some(value) = fields.remove(old) {
+            if fields.insert(new.to_owned(), value).is_some() { return None; }
         }
-        v
     }
-);
+    if fields.keys().any(|key| !["workspacePath", "provider", "hostId", "providerInstanceId", "agentPreset", "permissionPreset", "mode", "model", "target"].contains(&key.as_str())) { return None; }
+    if let Some(target) = fields.get("target").filter(|v| !v.is_null()) {
+        let target = target.as_object()?;
+        let allowed: &[&str] = match target.get("kind")?.as_str()? {
+            "directory" => &["kind", "path"],
+            "worktree" => &["kind", "path", "repo", "baseBranch", "branchName"],
+            _ => return None,
+        };
+        if target.keys().any(|key| !allowed.contains(&key.as_str())) { return None; }
+    }
+    let body: pharos_api::CreateSessionRequest = serde_json::from_value(raw).ok()?;
+    let workspace = body.resolved_workspace_path().ok()?;
+    if !path(&workspace) || body.provider.is_none()
+        || body.host_id.as_deref().is_some_and(|host| host != "local")
+        || !optional(&body.mode) || !optional(&body.model) || !optional(&body.provider_instance_id)
+        || !optional(&body.agent_preset) || !optional(&body.permission_preset) { return None; }
+    if let Some(target) = &body.target {
+        let (target_path, repo) = match target {
+            pharos_api::NewSessionTarget::Directory { path } => (path, None),
+            pharos_api::NewSessionTarget::Worktree { path, repo, base_branch, branch_name } => {
+                if !optional(base_branch) || !optional(branch_name) { return None; }
+                (path, Some(repo))
+            }
+        };
+        if !path(target_path) || repo.is_some_and(|r| !path(r))
+            || (!body.workspace_path.trim().is_empty() && body.workspace_path.trim() != target_path.trim()) { return None; }
+    }
+    Some(body)
+}
+
+pub(super) async fn session<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static>(
+    State(s): State<Arc<StreamState<S, A>>>, Path((tenant, node)): Path<(String, String)>,
+    h: HeaderMap, Query(query): Query<std::collections::HashMap<String, String>>,
+    Json(original_payload): Json<serde_json::Value>,
+) -> Response {
+    let Some(body) = session_body(original_payload.clone()) else { return error(E::Invalid) };
+    if !query.is_empty() { return error(E::Invalid); }
+    // Deploy the Node update before the Server: older Nodes expect the legacy
+    // wire fields and reject this canonical payload rather than creating a session.
+    let Ok(payload) = serde_json::to_value(body) else { return error(E::Invalid) };
+    run(s, h, tenant, node, NodeOperationKind::SessionCreate, payload, original_payload).await
+}
 handler!(
     shell,
     ShellBody,
@@ -311,5 +332,20 @@ mod tests {
             serde_json::from_value::<ShellBody>(json!({"cwd":"/tmp","command":"pwd","args":"bad"}))
                 .is_err()
         );
+    }
+    #[test]
+    fn session_request_keeps_canonical_options_and_rejects_conflicts() {
+        let body = session_body(json!({"projectPath":"/tmp/work", "agentType":"codex",
+            "providerInstanceId":"instance", "agentPreset":"agent", "permissionPreset":"safe",
+            "target":{"kind":"worktree", "repo":"/tmp/repo", "path":"/tmp/work", "baseBranch":"main"}})).unwrap();
+        let value = serde_json::to_value(body).unwrap();
+        assert_eq!(value["workspacePath"], "/tmp/work");
+        assert_eq!(value["provider"], "codex");
+        assert_eq!(value["target"]["repo"], "/tmp/repo");
+        assert_eq!(value["providerInstanceId"], "instance");
+        assert!(session_body(json!({"workspacePath":"/tmp/a","provider":"codex", "target":{"kind":"directory","path":"/tmp/b"}})).is_none());
+        assert!(session_body(json!({"projectPath":"/tmp/a","workspacePath":"/tmp/a","provider":"codex"})).is_none());
+        assert!(session_body(json!({"workspacePath":"/tmp/a","provider":"codex","title":"unsupported"})).is_none());
+        assert!(session_body(json!({"provider":"codex","target":{"kind":"worktree","path":"/tmp/a","repo":"/tmp/../secret"}})).is_none());
     }
 }

@@ -277,21 +277,6 @@ pub(super) fn install(doc: &mut Value) {
         }),
     );
     schemas.insert(
-        "NodeSessionCreateRequest".into(),
-        json!({
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["agentType", "projectPath"],
-            "properties": {
-                "agentType": {"type": "string", "minLength": 1},
-                "projectPath": {"type": "string", "minLength": 1},
-                "title": {"type": "string"},
-                "mode": {"type": "string"},
-                "model": {"type": "string"}
-            }
-        }),
-    );
-    schemas.insert(
         "NodeSessionMessageRequest".into(),
         json!({
             "type": "object",

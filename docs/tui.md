@@ -67,15 +67,13 @@ In Session or Machine, click the machine selector or press `n` to open the route
 
 The local Session view reads the installed Node directly. The Machine view reads its cached local metrics; use Refresh to request new measurements. The Machine selector also lists Server Nodes after sign-in. Remote Sessions are paged; select Load more for the next page. Remote search filters the loaded pages. Remote usage is read through the Server, and its freshness and source observations are shown when provided. Session history is requested only on selection; an unsupported or failed history remains an error. Native Windows terminal acceptance, and display of detailed Super Agent tool events remain open.
 
-## Shared Session creation (planned)
+## Shared Session creation
 
-The confirmed selection order is **Machine → working directory → Agent → create Session** (2026-12-05). Web, TUI, the future desktop client and Super Agent should reuse one creation capability. Changing the Machine invalidates the previously selected directory and Agent. Offer only capabilities observed on that Node; directory listing and final filesystem checks belong to the selected Machine.
+Create a Session in the order **Machine → working directory → Agent → create**. Changing the Machine clears the selected directory and Agent. The owner Node supplies directory, worktree and Agent observations; an Agent's presence does not establish that it is signed in. Existing directories are the default. A worktree target requires an explicit destination path and creates a real Git worktree; it is not a security sandbox.
 
-Use an existing directory by default. For a Git repository, offer an explicit isolated worktree option with a branch and owned lifecycle. A worktree separates working copies; it is not a security sandbox. Creation and resuming an existing Session remain separate actions.
+Local creation uses the owner Node. Server-routed creation uses one POST and checks its receipt with GET; an unknown outcome prevents resubmission within the same TUI process. Recovery of an unknown creation across a TUI restart is not established. LAN read access does not grant creation. The Super Agent Session creation tool is not connected to this shared flow yet.
 
-The owner Node executes creation. A local client uses the local owner route without cloud login; a remote or Super Agent request retains its existing scoped Server dispatch and Node policy. The first LAN read grant in this document does not authorize creation, directory writes or execution. Save an operation ID before submitting; unknown results must be reconciled before another creation attempt.
-
-Current code has local `CreateSessionRequest` and remote `session.create` dispatch, but their options differ. The local Worktree target currently resolves only the repository path; it does not create an isolated worktree. The remote Server previously checked paths with its own operating-system semantics, rejecting Windows drive/UNC paths on Linux before the Windows Node could validate them. The follow-up fix accepts portable absolute-path syntax while preserving final Node authorization; native Windows validation is pending CI. These changes do not complete the shared creation capability. Unifying the request shape, exposing target-Node directory/Agent discovery, and verifying actual worktree creation are follow-up work; no new API is specified by this section.
+The shared Node and Server contract is version 0.7.0. Upgrade the Node before the Server: installed 2.0.2 does not support this contract. The new Node and TUI creation flow have not yet passed real-process/PTY acceptance.
 
 ## Validation boundary
 

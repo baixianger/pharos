@@ -63,6 +63,34 @@ impl LocalNode {
         let path = parts.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         crate::owner_api::request("GET", &path, json!({}), &self.options).map_err(|(_, e)| e)
     }
+    pub(crate) fn create_browse(&self, host: &str, path: Option<&str>) -> Result<Value, String> {
+        let parts = ["hosts", host, "fs"].map(str::to_string);
+        let query = path.map(|p| vec![("path", p)]).unwrap_or_default();
+        crate::owner_api::request_with_query("GET", &parts, json!({}), &self.options, &query)
+            .map_err(|(_, e)| e)
+    }
+    pub(crate) fn create_worktrees(&self, host: &str, repo: &str) -> Result<Value, String> {
+        let parts = ["hosts", host, "worktrees"].map(str::to_string);
+        crate::owner_api::request_with_query(
+            "GET",
+            &parts,
+            json!({}),
+            &self.options,
+            &[("repoPath", repo)],
+        )
+        .map_err(|(_, e)| e)
+    }
+    pub(crate) fn create_agents(&self, host: &str) -> Result<Value, String> {
+        self.get(&["hosts", host, "agents"])
+    }
+    pub(crate) fn create_session(
+        &self,
+        request: &pharos_api::CreateSessionRequest,
+    ) -> Result<Value, String> {
+        let body = serde_json::to_value(request).map_err(|_| "Invalid creation request")?;
+        crate::owner_api::request("POST", &["sessions".into()], body, &self.options)
+            .map_err(|(_, e)| e)
+    }
     pub(crate) fn lan_discover(&self) -> Result<Value, String> {
         let path = ["node", "lan", "discovery"].map(str::to_string);
         crate::owner_api::request("POST", &path, json!({"waitMs": 1000}), &self.options)

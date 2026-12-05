@@ -2,7 +2,7 @@
 use crate::{
     error::{ApiError, ApiResult},
     hosts::{
-        AgentsQuery, MachineReadState, OwnerInventoryQuery, read_machine_projects, read_machine_sessions,
+        AgentsQuery, FsListQuery, WorktreesQuery, MachineReadState, OwnerInventoryQuery, browse_local_directory, list_git_worktrees, resolve_existing_directory, read_machine_projects, read_machine_sessions,
         read_machine_usage, read_owner_inventory_page,
     },
     state::NodeState,
@@ -13,7 +13,7 @@ use axum::{
     routing::{get, post},
 };
 use pharos_api::{
-    HostDescriptor, MachineProjectsSnapshot, MachineSessionsResponse, MachineUsageSnapshot,
+    DirectoryListing, HostDescriptor, MachineProjectsSnapshot, MachineSessionsResponse, MachineUsageSnapshot,
 };
 use serde_json::{Value, json};
 
@@ -22,6 +22,9 @@ pub fn routes() -> Router<NodeState> {
         .route("/api/v1/machines/discovery", post(discovery_unsupported))
         .route("/api/v1/hosts", get(list_hosts))
         .route("/api/v1/hosts/{hostId}", get(get_host))
+        .route("/api/v1/hosts/{hostId}/agents", get(list_host_agents))
+        .route("/api/v1/hosts/{hostId}/fs", get(list_host_fs))
+        .route("/api/v1/hosts/{hostId}/worktrees", get(list_host_worktrees))
         .route(
             "/api/v1/machines/{hostId}/sessions",
             get(list_machine_sessions),
@@ -59,6 +62,33 @@ async fn get_host(
     Path(id): Path<String>,
 ) -> ApiResult<Json<HostDescriptor>> {
     Ok(Json(local_owner(&state, &id)?))
+}
+async fn list_host_agents(
+    State(state): State<NodeState>, Path(id): Path<String>, Query(query): Query<AgentsQuery>,
+) -> ApiResult<Json<Value>> {
+    local_owner(&state, &id)?;
+    let refresh = matches!(query.refresh.as_deref(), Some("1" | "true" | "yes"));
+    let agents = tokio::task::spawn_blocking(move || state.hosts.host_agents(&id, refresh))
+        .await.map_err(|error| ApiError::backend_error(format!("agent probe worker panicked: {error}")))??;
+    Ok(Json(json!({"agents": agents})))
+}
+async fn list_host_fs(
+    State(state): State<NodeState>, Path(id): Path<String>, Query(query): Query<FsListQuery>,
+) -> ApiResult<Json<DirectoryListing>> {
+    local_owner(&state, &id)?;
+    let hidden = matches!(query.include_hidden.as_deref(), Some("1" | "true" | "yes"));
+    let listing = tokio::task::spawn_blocking(move || browse_local_directory(query.path.as_deref(), hidden))
+        .await.map_err(|error| ApiError::backend_error(format!("fs worker panicked: {error}")))??;
+    Ok(Json(listing))
+}
+async fn list_host_worktrees(
+    State(state): State<NodeState>, Path(id): Path<String>, Query(query): Query<WorktreesQuery>,
+) -> ApiResult<Json<Value>> {
+    local_owner(&state, &id)?;
+    let repo = resolve_existing_directory(query.repo_path.as_deref().unwrap_or_default())?;
+    let worktrees = tokio::task::spawn_blocking(move || list_git_worktrees(&repo))
+        .await.map_err(|error| ApiError::backend_error(format!("worktree worker panicked: {error}")))??;
+    Ok(Json(json!({"worktrees": worktrees})))
 }
 async fn list_machine_sessions(
     State(state): State<NodeState>,

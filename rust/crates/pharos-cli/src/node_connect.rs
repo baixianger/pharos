@@ -32,6 +32,7 @@ mod operation_journal;
 mod session_relay;
 mod session_events;
 mod connection_status;
+mod worktree_authority;
 
 const WS_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
@@ -1541,31 +1542,6 @@ fn handle_project_create(
     )
 }
 
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct NodeSessionCreate {
-    project_path: String,
-    agent_type: pharos_protocol::AdapterKind,
-    #[serde(default)]
-    title: Option<String>,
-    #[serde(default)]
-    mode: Option<String>,
-    #[serde(default)]
-    model: Option<String>,
-}
-
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-struct OwnerCreateSessionRequest {
-    workspace_path: String,
-    host_id: &'static str,
-    provider: pharos_protocol::AdapterKind,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    mode: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    model: Option<String>,
-}
-
 fn handle_session_create(
     policy: &CapabilityPolicy,
     audit: &AuditLog,
@@ -1573,19 +1549,75 @@ fn handle_session_create(
     operation_id: &str,
     payload: &Value,
 ) -> NodeStreamClientFrame {
-    let request: NodeSessionCreate = match serde_json::from_value(payload.clone()) {
+    let mut payload = payload.clone();
+    let Some(fields) = payload.as_object_mut() else {
+        return error_receipt(operation_id, NodeStreamErrorCode::InvalidRequest, "invalid session creation request");
+    };
+    for (old, new) in [("projectPath", "workspacePath"), ("agentType", "provider")] {
+        if let Some(value) = fields.remove(old) {
+            if fields.insert(new.to_owned(), value).is_some() {
+                return error_receipt(operation_id, NodeStreamErrorCode::InvalidRequest, "conflicting session fields");
+            }
+        }
+    }
+    if fields.keys().any(|key| !["workspacePath", "provider", "hostId", "providerInstanceId", "agentPreset", "permissionPreset", "mode", "model", "target"].contains(&key.as_str())) {
+        return error_receipt(operation_id, NodeStreamErrorCode::InvalidRequest, "unknown session creation field");
+    }
+    if let Some(target) = fields.get("target").filter(|v| !v.is_null()) {
+        let valid = target.as_object().is_some_and(|target| {
+            let allowed: &[&str] = match target.get("kind").and_then(Value::as_str) {
+                Some("directory") => &["kind", "path"],
+                Some("worktree") => &["kind", "path", "repo", "baseBranch", "branchName"],
+                _ => return false,
+            };
+            target.keys().all(|key| allowed.contains(&key.as_str()))
+        });
+        if !valid { return error_receipt(operation_id, NodeStreamErrorCode::InvalidRequest, "invalid session target"); }
+    }
+    let mut request: pharos_api::CreateSessionRequest = match serde_json::from_value(payload) {
         Ok(request) => request,
         Err(_) => return error_receipt(operation_id, NodeStreamErrorCode::InvalidRequest, "invalid session creation request"),
     };
-    if request.title.is_some() {
-        return error_receipt(operation_id, NodeStreamErrorCode::InvalidRequest, "session title is not supported on creation");
+    if request.provider.is_none() || request.host_id.as_deref().is_some_and(|host| host != "local") {
+        return error_receipt(operation_id, NodeStreamErrorCode::InvalidRequest, "invalid session provider or host");
     }
-    let cwd = &request.project_path;
+    let cwd = match request.resolved_workspace_path() {
+        Ok(path) => path,
+        Err(_) => return error_receipt(operation_id, NodeStreamErrorCode::InvalidRequest, "invalid session workspace"),
+    };
     let canonical =
-        match authorize_and_audit(policy, audit, operation_id, Capability::SessionCreate, cwd) {
+        match authorize_and_audit(policy, audit, operation_id, Capability::SessionCreate, &cwd) {
             Ok(p) => p,
             Err(receipt) => return receipt,
         };
+    if let Some(target) = &mut request.target {
+        let (target_path, repo) = match target {
+            pharos_api::NewSessionTarget::Directory { path } => (path, None),
+            pharos_api::NewSessionTarget::Worktree { path, repo, .. } => (path, Some(repo)),
+        };
+        let target_canonical = match authorize_and_audit(policy, audit, operation_id, Capability::SessionCreate, target_path) {
+            Ok(path) => path,
+            Err(receipt) => return receipt,
+        };
+        if target_canonical != canonical {
+            return error_receipt(operation_id, NodeStreamErrorCode::InvalidRequest, "workspace and target differ");
+        }
+        *target_path = target_canonical.to_string_lossy().into_owned();
+        if let Some(repo) = repo {
+            let repo_canonical = match authorize_and_audit(policy, audit, operation_id, Capability::SessionCreate, repo) {
+                Ok(path) => path,
+                Err(receipt) => return receipt,
+            };
+            let common_dir = match worktree_authority::common_dir(&repo_canonical) {
+                Ok(path) => path,
+                Err(_) => return error_receipt(operation_id, NodeStreamErrorCode::InvalidRequest, "cannot resolve Git common directory"),
+            };
+            if let Err(receipt) = authorize_and_audit(policy, audit, operation_id, Capability::SessionCreate, &common_dir.to_string_lossy()) {
+                return receipt;
+            }
+            *repo = repo_canonical.to_string_lossy().into_owned();
+        }
+    }
     let Some(owner) = owner else {
         return error_receipt(
             operation_id,
@@ -1593,14 +1625,9 @@ fn handle_session_create(
             "node daemon not configured (--owner-base / --owner-token-file)",
         );
     };
-    let forward = OwnerCreateSessionRequest {
-        workspace_path: canonical.to_string_lossy().into_owned(),
-        host_id: "local",
-        provider: request.agent_type,
-        mode: request.mode,
-        model: request.model,
-    };
-    let forward = serde_json::to_value(forward).expect("session request serializes");
+    request.workspace_path = canonical.to_string_lossy().into_owned();
+    request.host_id = Some("local".into());
+    let forward = serde_json::to_value(request).expect("session request serializes");
     match call_owner_json(owner, "POST", &["api", "v1", "sessions"], Some(forward)) {
         Ok(val) => ok_receipt(operation_id, val),
         // The owner may have created the session before a response was lost.
@@ -2929,6 +2956,7 @@ mod tests {
         use std::net::TcpListener;
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
+        assert!(Command::new("git").args(["init", "-q"]).arg(&root).status().unwrap().success());
         let policy = CapabilityPolicy::new(&[root.clone()], [Capability::SessionCreate]).unwrap();
         let audit = AuditLog::open(&root.join("audit")).unwrap();
         let token = root.join("token");
@@ -2964,16 +2992,56 @@ mod tests {
         });
         let owner = OwnerEndpoint { base: Url::parse(&format!("http://{address}")).unwrap(), token_file: token };
         let result = handle_session_create(&policy, &audit, Some(&owner), "op", &json!({
-            "projectPath": root, "agentType": "codex", "mode": "read-only", "model": "model-x", "unexpected": "do not forward"
+            "projectPath": root.join("new"), "agentType": "codex", "mode": "read-only", "model": "model-x",
+            "providerInstanceId": "instance", "agentPreset": "preset", "permissionPreset": "safe",
+            "target": {"kind":"worktree", "repo":root, "path":root.join("new"), "baseBranch":"main"}
         }));
         assert!(matches!(result, NodeStreamClientFrame::OperationReceipt { ok: true, .. }));
         assert_eq!(server.join().unwrap(), json!({
-            "workspacePath": root, "hostId": "local", "provider": "codex", "mode": "read-only", "model": "model-x"
+            "workspacePath": root.join("new"), "hostId": "local", "provider": "codex", "mode": "read-only", "model": "model-x",
+            "providerInstanceId": "instance", "agentPreset": "preset", "permissionPreset": "safe",
+            "target": {"kind":"worktree", "repo":root, "path":root.join("new"), "baseBranch":"main"}
         }));
         let rejected = handle_session_create(&policy, &audit, Some(&owner), "op2", &json!({
             "projectPath": root, "agentType": "codex", "title": "unsupported"
         }));
         assert!(matches!(rejected, NodeStreamClientFrame::OperationReceipt { ok: false, error_code: Some(NodeStreamErrorCode::InvalidRequest), .. }));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn session_create_worktree_requires_both_repo_and_destination_under_authorized_roots() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let outside = outside.path().canonicalize().unwrap();
+        assert!(Command::new("git").args(["init", "-q"]).arg(&root).status().unwrap().success());
+        let policy = CapabilityPolicy::new(&[root.clone()], [Capability::SessionCreate]).unwrap();
+        let audit = AuditLog::open(&root.join("audit")).unwrap();
+        let call = |repo: &Path, destination: &Path| handle_session_create(&policy, &audit, None, "worktree", &json!({
+            "provider":"codex", "target":{"kind":"worktree", "repo":repo, "path":destination}
+        }));
+        assert!(matches!(call(&outside, &root.join("new")), NodeStreamClientFrame::OperationReceipt { ok:false, error_code:Some(NodeStreamErrorCode::OutsideAuthorizedRoots), .. }));
+        assert!(matches!(call(&root, &outside.join("new")), NodeStreamClientFrame::OperationReceipt { ok:false, error_code:Some(NodeStreamErrorCode::OutsideAuthorizedRoots), .. }));
+        assert!(matches!(call(&root, &root.join("new")), NodeStreamClientFrame::OperationReceipt { ok:false, error_code:Some(NodeStreamErrorCode::ExecutionFailed), .. }));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn session_create_rejects_git_common_dir_outside_authorized_root() {
+        let allowed = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let allowed = allowed.path().canonicalize().unwrap();
+        let outside = outside.path().canonicalize().unwrap();
+        assert!(Command::new("git").args(["init", "-q"]).arg(&outside).status().unwrap().success());
+        assert!(Command::new("git").arg("-C").arg(&outside).args(["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-qm", "fixture"]).status().unwrap().success());
+        let linked = allowed.join("checkout");
+        assert!(Command::new("git").arg("-C").arg(&outside).args(["worktree", "add", "-q", "-b", "fixture-linked"]).arg(&linked).status().unwrap().success());
+        let policy = CapabilityPolicy::new(&[allowed.clone()], [Capability::SessionCreate]).unwrap();
+        let audit = AuditLog::open(&allowed.join("audit")).unwrap();
+        let result = handle_session_create(&policy, &audit, None, "linked", &json!({"provider":"codex",
+            "target":{"kind":"worktree", "repo":linked, "path":allowed.join("new")}}));
+        assert!(matches!(result, NodeStreamClientFrame::OperationReceipt { ok:false, error_code:Some(NodeStreamErrorCode::OutsideAuthorizedRoots), .. }));
     }
 
     #[test]
