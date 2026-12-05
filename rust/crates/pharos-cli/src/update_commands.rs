@@ -274,6 +274,12 @@ fn execute(args: &[String]) -> Result<Value, String> {
     // Stage downloads before stopping the Node. Package installation later is
     // bounded; failure still restores the original running/stopped state.
     let prepared = tempfile::Builder::new().prefix("pharos-package-").tempdir().map_err(|_| "Cannot stage update package")?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(prepared.path(), fs::Permissions::from_mode(0o700))
+            .map_err(|_| "Cannot make update staging directory private; Node was not stopped")?;
+    }
     if state.manager == Manager::Shell {
         let mut prepare = state.manager.upgrade(&state.root);
         let (base, bin) = shell_locations(&state)?;
