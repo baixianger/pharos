@@ -53,6 +53,7 @@ EXPLICIT_OUTSIDE_SRC = {
     'rust/crates/pharos-http/examples/server_identity_loopback.rs',
     'rust/crates/pharos-cli/examples/chat_cli_acceptance.rs',
     'rust/crates/pharos-cli/tests/headless_daemon.rs',
+    'rust/crates/pharos-cli/tests/node_client.rs',
     'rust/crates/pharos-cli/tests/pairing_live.rs',
     'rust/crates/pharos-cli/tests/chat_commands.rs',
 }
