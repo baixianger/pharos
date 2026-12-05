@@ -153,4 +153,3 @@ These are existing integrations, not new technology selections. Exact transitive
 - Magpie community plugins commit **62645eceb78daf84e95e41acb1ddaf02b403daae**, MIT: selected Cursor/AGY native quota parsers, not an installed Magpie gateway. [Provenance](../Tools/MagpieQuotaJS/provenance.json), [license](../Tools/MagpieQuotaJS/LICENSE.magpie-community).
 
 Raw run outputs and dated requirement audits stay under ignored `internal/`. Regression source remains with its existing Cargo crate/private-module boundaries; the registry and runner provide central discovery rather than moving private tests or duplicating their complete case list here.
-
