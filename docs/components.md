@@ -5,6 +5,13 @@ summary: macOS client 2.0.4 adds the TUI and installer-owned updates; local crea
 # CLI / API / Core components
 
 
+## Managed client upgrade（2026-12-05 source candidate）
+
+| 组件 | 实现方 | 参考与决策 | 回归检查 | 状态与证据 |
+|---|---|---|---|---|
+| 任务与升级互斥 | `pharos-platform::client_update`、Session core、Node HTTP、connector/worker | **adopt now** 非阻塞共享任务租约与独占升级租约；[ADR §9](adr/0023-desktop-client-and-local-first-data-routing.md#9-三平台发布与非阻断升级提示2026-12-03-已接受2026-12-05-补充托管升级) | 隔离真实子进程锁、provider 调用生命周期、持久非终态 blocker、owner auth | **passed** 目标单测与身份接口认证；[lock](../internal/evidence/client-update-20261205/platform-lock-tests.log)、[Session](../internal/evidence/client-update-20261205/session-update-final-test.log)、[HTTP](../internal/evidence/client-update-20261205/http-node-update-tests.log)、[auth](../internal/evidence/client-update-20261205/daemon-update-auth-test.log)。跨平台真实升级 **unverified** |
+| 原渠道、原位置与后台恢复 | CLI `update_commands` / `update_service`、`pharos-node`、shell installer | **adopt now** 下载验包在停机前；原 manager 与服务负责实际安装/停起；保留身份，旧协议拒绝自动接管 | helper/安装器隔离检查、CLI 更新回归、有界子进程、真实 launchd/Homebrew 升级 | **passed** 本地 targeted/CLI 与 shell helper 回归；[CLI](../internal/evidence/client-update-20261205/cli-update-suite.log)、[installer/helper](../internal/evidence/client-update-20261205/installer-service-tests.log)。真实后台替换、签名产物及公开发布 **unverified**；公开2.0.4尚不具此能力 |
+
 ## macOS 2.0.4 release acceptance（2026-12-05）
 
 The optimized Apple Silicon CLI at production source `be82a00a` is Developer ID signed and Apple notarization Accepted. Its exact signed SHA-256 is `d4c63834cd69e7bb270e2ec9377d6f0396dece206761b654b68944d3714c9362`. Real production-cloud read-only TUI acceptance matched conversation, run and context data, restored the terminal and revoked the owned login; it sent no messages or model requests ([receipt](../internal/evidence/client-release-20261205/runtime/release-cloud-tui-read.json)).

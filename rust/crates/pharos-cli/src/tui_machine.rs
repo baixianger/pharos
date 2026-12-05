@@ -24,17 +24,14 @@ fn safe(value: &str) -> String {
 fn optional(value: Option<&str>) -> String {
     value.map(safe).unwrap_or_else(|| "—".into())
 }
-fn percent(value: Option<f64>) -> String {
-    value
-        .filter(|v| v.is_finite() && (0.0..=100.0).contains(v))
-        .map(|v| format!("{v:.1}%"))
-        .unwrap_or_else(|| "—".into())
-}
-fn quota_percent(value: Option<f64>) -> String {
-    value
-        .filter(|v| v.is_finite() && *v >= 0.0)
-        .map(|v| format!("{v:.1}%"))
-        .unwrap_or_else(|| "—".into())
+fn bar(value: Option<f64>, quota: bool) -> String {
+    match value.filter(|v| v.is_finite() && *v >= 0.0 && (quota || *v <= 100.0)) {
+        None => "—".into(),
+        Some(v) => {
+            let filled = ((v.min(100.0) / 10.0).round() as usize).min(10);
+            format!("[{}{}] {v:.1}%", "█".repeat(filled), "░".repeat(10 - filled))
+        }
+    }
 }
 fn number(value: Option<f64>) -> String {
     value
@@ -109,28 +106,18 @@ pub(crate) fn usage_lines(machine_name: &str, value: &Value) -> Result<Vec<Strin
         ) {
             lines.push(format!("Hardware source: {source}"));
         }
-        lines.push(format!(
-            "CPU {} (window {}) · GPU {}",
-            percent(m.cpu_percent),
-            m.cpu_sample_window_ms
-                .filter(|ms| (1..=60_000).contains(ms))
-                .map(|ms| format!("{ms} ms"))
-                .unwrap_or_else(|| "—".into()),
-            percent(m.gpu_percent)
-        ));
-        lines.push(format!(
-            "RAM {} / {} ({}) · Disk {} / {} ({})",
-            bytes(m.memory_used_bytes),
-            bytes(m.memory_total_bytes),
-            percent(m.memory_percent),
-            bytes(m.disk_used_bytes),
-            bytes(m.disk_total_bytes),
-            percent(m.disk_percent)
-        ));
+        lines.push(format!("CPU {} · window {}", bar(m.cpu_percent, false),
+            m.cpu_sample_window_ms.filter(|ms| (1..=60_000).contains(ms))
+                .map(|ms| format!("{ms} ms")).unwrap_or_else(|| "—".into())));
+        lines.push(format!("GPU {}", bar(m.gpu_percent, false)));
+        lines.push(format!("RAM {} · {} / {}", bar(m.memory_percent, false), bytes(m.memory_used_bytes), bytes(m.memory_total_bytes)));
+        lines.push(format!("Disk {} · {} / {}", bar(m.disk_percent, false), bytes(m.disk_used_bytes), bytes(m.disk_total_bytes)));
     } else {
         lines.push("Hardware: unknown · sampled —".into());
-        lines.push("CPU — (window —) · GPU —".into());
-        lines.push("RAM — / — (—) · Disk — / — (—)".into());
+        lines.push("CPU — · window —".into());
+        lines.push("GPU —".into());
+        lines.push("RAM — · — / —".into());
+        lines.push("Disk — · — / —".into());
     }
     for provider in &snapshot.providers {
         lines.push(format!(
@@ -143,7 +130,7 @@ pub(crate) fn usage_lines(machine_name: &str, value: &Value) -> Result<Vec<Strin
             let usage = if window.unlimited == Some(true) {
                 "unlimited".into()
             } else {
-                quota_percent(window.used_percent)
+                bar(window.used_percent, true)
             };
             let mut line = format!("  {}: {}", safe(&window.label), usage);
             if window.used_amount.is_some() || window.limit_amount.is_some() {
@@ -173,7 +160,8 @@ mod tests {
     #[test]
     fn absent_metrics_are_not_zero() {
         let lines = usage_lines("Laptop", &snapshot()).unwrap().join("\n");
-        assert!(lines.contains("CPU — (window —) · GPU —"));
+        assert!(lines.contains("CPU — · window —"));
+        assert!(lines.contains("GPU —"));
         assert!(!lines.contains("0.0%"));
     }
     #[test]
@@ -193,8 +181,9 @@ mod tests {
         v["systemMetrics"] =
             json!({"cpuPercent":101.0,"gpuPercent":0.0,"memoryPercent":-1.0,"diskPercent":100.0});
         let lines = usage_lines("Laptop", &v).unwrap().join("\n");
-        assert!(lines.contains("CPU — (window —) · GPU 0.0%"));
-        assert!(lines.contains("Disk — / — (100.0%)"));
+        assert!(lines.contains("CPU — · window —"));
+        assert!(lines.contains("GPU [░░░░░░░░░░] 0.0%"));
+        assert!(lines.contains("Disk [██████████] 100.0%"));
     }
     #[test]
     fn quota_overage_and_cpu_window_remain_visible() {
@@ -202,8 +191,20 @@ mod tests {
         v["systemMetrics"] = json!({"cpuPercent":42.0,"cpuSampleWindowMs":1200});
         v["providers"] = json!([{"id":"p","name":"Provider","installed":true,"status":"connected","windows":[{"label":"Month","usedPercent":125.0}]}]);
         let lines = usage_lines("Laptop", &v).unwrap().join("\n");
-        assert!(lines.contains("CPU 42.0% (window 1200 ms)"));
-        assert!(lines.contains("Month: 125.0%"));
+        assert!(lines.contains("42.0% · window 1200 ms"));
+        assert!(lines.contains("Month: [██████████] 125.0%"));
+    }
+    #[test]
+    fn unknown_invalid_and_unlimited_do_not_draw_false_bars() {
+        assert_eq!(bar(Some(f64::NAN), true), "—");
+        assert_eq!(bar(Some(f64::INFINITY), false), "—");
+        assert_eq!(bar(Some(-1.0), true), "—");
+        assert_eq!(bar(Some(101.0), false), "—");
+        let mut v = snapshot();
+        v["providers"] = json!([{"id":"p","name":"Provider","installed":true,"status":"connected","windows":[{"label":"No limit","unlimited":true,"usedPercent":0.0}]}]);
+        let lines = usage_lines("Laptop", &v).unwrap().join("\n");
+        assert!(lines.contains("No limit: unlimited"));
+        assert!(!lines.contains("No limit: ["));
     }
     #[test]
     fn provider_text_cannot_inject_terminal_controls() {

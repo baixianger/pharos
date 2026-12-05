@@ -4,9 +4,9 @@ summary: The Rust TUI reads its local Node without cloud login; same-account LAN
 
 # Terminal client
 
-Status: first version under validation. Start it with `pharos tui`; the default Server is `https://pharos.constpi.com`.
+Status: macOS Apple Silicon client 2.0.4 includes the first TUI. The source changes for login popups, metric bars and recent Sessions described below are not in that published package yet. Start with `pharos tui`; the default Server is `https://pharos.constpi.com`.
 
-Four top tabs provide Super Agent, Channel, Session and Machine views. Session opens on the local machine. Super Agent and Channel provide conversation and operations controls; Machine shows observed quota and resource data.
+Four top tabs provide Super Agent, Channel, Session and Machine views. Session opens on the local machine with its 20 most recently updated loaded Sessions. Machine → Sessions provides the full list and explicit remote pagination. Sidebar titles occupy one terminal line, truncate to the available columns with an ellipsis, and carry an Agent glyph; selection retains the original title and provider in the detail view. Super Agent and Channel provide conversation and operations controls; Machine shows observed quota and resource data.
 
 The TUI is a Rust foreground client delivered and upgraded in the same package and version as the CLI and Node. It does not require Node.js or npm at runtime. The Node remains a background service. Closing the TUI does not stop that service. The TUI reuses existing Node and Server interfaces and does not create another background runtime or business database.
 
@@ -33,7 +33,7 @@ The data route follows the selected machine, independently of screen layout:
 | Remote Session and Machine | Server's owner-scoped Node APIs | User session and current workspace membership |
 | Super Agent, Channel and Thread | Server collaboration APIs | User session and existing action permissions |
 
-Local metrics are cached observations. Refresh is explicit; display missing values as `—` and keep source timestamps and stale state. The Server currently has no forced remote usage refresh endpoint. A cloud timeout or sign-in failure must leave local views usable.
+Local metrics are cached observations. CPU, GPU, RAM, Disk and bounded provider quota windows show ten-cell bars alongside their observed values. Missing or invalid values stay `—`; unlimited quotas have no percentage bar, and an over-quota value remains visible even though its bar fills at 100%. Refresh is explicit; keep source timestamps and stale state. The Server currently has no forced remote usage refresh endpoint. A cloud timeout or sign-in failure must leave local views usable.
 
 LAN discovery supplies address hints, never authorization. The dedicated listener authenticates the existing enrollment key and accepts only Session inventory/history and Machine usage. Each request requires live Server authorization for the exact same origin, tenant and principal; foreign-account Nodes, revoked enrollments, ambiguous identities and changed bindings are refused. This first version has no offline cross-machine grant. A failed LAN authorization does not silently select the Server route. The user can explicitly select a Server source through its normal user-session permissions. See [ADR-0023 §10](adr/0023-desktop-client-and-local-first-data-routing.md#10-同账户的局域网只读直连2026-12-05-已接受实现验收中).
 
@@ -45,7 +45,7 @@ Ratatui with its Crossterm backend handles rendering and input. Use the existing
 
 ## Running the terminal client
 
-Run `pharos tui` in an interactive terminal. The Session view starts with the local Node; it does not require a cloud login. Selecting Super Agent or Channel starts device sign-in if there is no saved user session. The session is private, separate from the Node credential, and scoped to the Server and origin. One accessible workspace is selected automatically; when there are several, click one or use the arrow keys and Enter.
+Run `pharos tui` in an interactive terminal. The Session view starts with the local Node; it does not require a cloud login. Selecting Super Agent, Channel or a Server-machine action without an accepted user session opens a login popup over the current view. Device sign-in starts in the background; Open browser explicitly launches its validated URL. Escape or Cancel closes the popup and preserves the local view. Successful sign-in restores the requested cloud tab or machine picker; it does not automatically replay a create operation. The session is private, separate from the Node credential, and scoped to the Server and origin. One accessible workspace is selected automatically; when there are several, click one or use the arrow keys and Enter.
 
 For another Server, account session file or workspace, use the advanced options:
 
@@ -65,7 +65,7 @@ For Super Agent, the latest available run status and last-request context input/
 
 In Session or Machine, click the machine selector or press `n` to open the route picker. Local, LAN and Server entries identify their source explicitly. Opening the picker runs a bounded LAN discovery through the local Node; it does not start human cloud sign-in. An older Node without this API shows `LAN unsupported` while keeping the local views available. LAN reads use a separate bounded worker, and changing routes discards old replies.
 
-The local Session view reads the installed Node directly. The Machine view reads its cached local metrics; use Refresh to request new measurements. The Machine selector also lists Server Nodes after sign-in. Remote Sessions are paged; select Load more for the next page. Remote search filters the loaded pages. Remote usage is read through the Server, and its freshness and source observations are shown when provided. Session history is requested only on selection; an unsupported or failed history remains an error. Native Windows terminal acceptance, and display of detailed Super Agent tool events remain open.
+The local Session view reads the installed Node directly. The Machine view reads its cached local metrics; use Refresh to request new measurements. The Machine selector also lists Server Nodes after sign-in. Recent Sessions only searches its newest 20 loaded records. Select All Sessions (or press `a`) to open Machine → Sessions; Machine Overview also offers Sessions (`s`), and Overview (`o`) returns to metrics. Remote Sessions are paged there; select Load more for the next page. Full-list remote search filters the loaded pages. Remote usage is read through the Server, and its freshness and source observations are shown when provided. Session history is requested only on selection; an unsupported or failed history remains an error. Native Windows terminal acceptance, and display of detailed Super Agent tool events remain open.
 
 ## Shared Session creation
 
@@ -73,7 +73,7 @@ Create a Session in the order **Machine → working directory → Agent → crea
 
 Local creation uses the owner Node. Server-routed creation uses one POST and checks its receipt with GET; an unknown outcome prevents resubmission within the same TUI process. Recovery of an unknown creation across a TUI restart is not established. LAN read access does not grant creation. The Super Agent Session creation tool is not connected to this shared flow yet.
 
-The shared Node and Server contract is version 0.7.0. Upgrade the Node before the Server: installed 2.0.2 does not support this contract. The new Node and TUI creation flow have not yet passed real-process/PTY acceptance.
+The shared Node and Server contract is version 0.7.0. Upgrade the Node before the Server: installed 2.0.2 does not support this contract. The candidate `69871547` passed real macOS VM Node/PTY acceptance for an empty Codex Session and real Git worktree, including cleanup and terminal restoration. This does not establish Windows terminal acceptance or cross-restart creation recovery.
 
 ## Validation boundary
 
@@ -85,7 +85,7 @@ The `72939fc6` candidate also displayed a complete real Pharos-managed Codex ans
 
 The sampled direct local history request returned HTTP 502 and an explicit error on screen; that does not verify readable history. A generic 502 alone never establishes that history is unsupported. The updated connector's observed 501 `historyUnsupported` is an explicit capability result. See the [Server-route receipt](../internal/evidence/morning-implementation-20261204/tui-remote-live-acceptance.json).
 
-Windows native compilation, CLI tests and device-session publication checks have passed; an interactive Windows terminal session has not. Detailed Super Agent tool-event presentation and history pagination remain separate follow-up work. Public client `2.0.2` does not contain this TUI.
+Windows native compilation, CLI tests and device-session publication checks have passed; an interactive Windows terminal session has not. Detailed Super Agent tool-event presentation and history pagination remain separate follow-up work. Public client `2.0.2` does not contain this TUI; macOS Apple Silicon `2.0.4` does. Public Windows/Linux packages remain unfinished.
 
 The subsequent `8759cb16` candidate passed a real cloud read-only check of Super Agent conversation, latest available run, input/window/percentage and UTC observation time. No production message or model run was created. See the [context acceptance receipt](../internal/evidence/morning-implementation-20261204/tui-context-superagent-read.json).
 

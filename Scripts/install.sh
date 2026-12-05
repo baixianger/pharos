@@ -17,9 +17,40 @@ if [ "$platform" != darwin-arm64 ]; then
   for tool in python3 gpg gpgv sha256sum systemctl; do command -v "$tool" >/dev/null || fail "$tool is required for Linux installation"; done
   getconf GNU_LIBC_VERSION >/dev/null 2>&1 || fail 'A glibc Linux distribution is required; Alpine/musl is not supported'
 fi
-base="$HOME/.local/share/pharos"
-bin="$HOME/.local/bin"
-[ ! -L "$base" ] || fail 'Install directory must not be a symlink'
+base=${PHAROS_INSTALL_ROOT:-"$HOME/.local/share/pharos"}
+bin=${PHAROS_INSTALL_BIN_DIR:-"$HOME/.local/bin"}
+validate_directory() {
+  path=$1
+  case $path in /*) ;; *) fail 'Install paths must be absolute';; esac
+  case $path/ in */./*|*/../*|*//* ) fail 'Install paths must be normalized';; esac
+  if LC_ALL=C printf '%s' "$path" | LC_ALL=C grep -q '[[:cntrl:]]'; then fail 'Install paths must not contain control characters'; fi
+  [ ! -L "$path" ] || fail 'Install path must not be a symlink'
+  if [ -e "$path" ]; then
+    [ -d "$path" ] && [ -O "$path" ] || fail 'Install path must be an owned directory'
+  fi
+}
+prepare=${PHAROS_INSTALL_PREPARE_DIR:-}
+prepared=${PHAROS_INSTALL_PREPARED_PACKAGE:-}
+[ -z "$prepare" ] || [ -z "$prepared" ] || fail 'Prepare and apply modes are mutually exclusive'
+private_dir() {
+  validate_directory "$1"
+  [ -d "$1" ] || fail 'Private directory must already exist'
+  if [ "$(uname -s)" = Darwin ]; then mode=$(stat -f %Lp "$1"); else mode=$(stat -c %a "$1"); fi
+  [ "$mode" = 700 ] || fail 'Private directory must have mode 700'
+}
+if [ -n "$prepare" ]; then
+  private_dir "$prepare"
+  [ ! -e "$prepare/package" ] && [ ! -L "$prepare/package" ] || fail 'Prepared package already exists'
+fi
+if [ -n "$prepared" ]; then
+  validate_directory "$prepared"
+  [ -d "$prepared" ] || fail 'Prepared package must exist'
+  [ "$(basename "$prepared")" = package ] || fail 'Invalid prepared package path'
+  private_dir "$(dirname "$prepared")"
+  [ "${PHAROS_INSTALL_ONLY:-0}" = 1 ] || fail 'Prepared apply requires install-only mode'
+fi
+validate_directory "$base"
+validate_directory "$bin"
 if [ -e "$base/current" ] && [ "${PHAROS_INSTALL_ONLY:-0}" != 1 ]; then
   fail 'Existing installation: use pharos update. For manual recovery, stop Node and rerun with PHAROS_INSTALL_ONLY=1; do not interrupt active work.'
 fi
@@ -30,6 +61,7 @@ for name in pharos pharos-node; do
 done
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/pharos-install.XXXXXXXX")
 trap 'rm -rf "$scratch"' EXIT HUP INT TERM
+if [ -z "$prepared" ]; then
 url=https://github.com/baixianger/pharos/releases/latest/download
 if [ -n "${PHAROS_INSTALL_VERSION:-}" ]; then
   case $PHAROS_INSTALL_VERSION in *[!0-9.]*|.*|*..*|*.) fail 'Invalid requested stable version';; esac
@@ -59,11 +91,16 @@ tar -xzf "$scratch/$archive" -C "$scratch"
 set -- "$scratch"/pharos-core-*
 [ "$#" -eq 1 ] && [ -d "$1" ] || fail 'Invalid package root'
 package=$1
+else
+  package=$prepared
+  [ -z "$(find "$package" ! -type d ! -type f -print -quit)" ] || fail 'Prepared package contains links or special files'
+fi
 if [ "$platform" = darwin-arm64 ]; then
   (cd "$package" && shasum -a 256 -c SHA256SUMS >/dev/null)
   for name in pharos pharos-magpie-reader; do
     codesign --verify --strict -R='anchor apple generic and certificate leaf[subject.OU] = "TN7ZDD72P2" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists' "$package/bin/$name"
   done
+  [ "$(plutil -extract platform raw -o - "$package/MANIFEST.json")" = "$platform" ] || fail 'Package platform differs from host'
   version=$(plutil -extract release raw -o - "$package/MANIFEST.json")
 else
   (cd "$package" && sha256sum -c SHA256SUMS >/dev/null)
@@ -74,7 +111,18 @@ else
 fi
 case $version in ''|*[!a-zA-Z0-9._+-]*) fail 'Invalid package version';; esac
 [ -z "${PHAROS_INSTALL_VERSION:-}" ] || [ "$version" = "$PHAROS_INSTALL_VERSION" ] || fail 'Downloaded version differs from request'
-mkdir -p "$base/releases" "$bin"
+if [ -n "$prepare" ]; then
+  mv "$package" "$prepare/package"
+  echo "Prepared Pharos $version in $prepare/package"
+  exit 0
+fi
+mkdir -p "$base" "$bin"
+validate_directory "$base"
+validate_directory "$bin"
+[ ! -L "$base/releases" ] || fail 'Releases directory must not be a symlink'
+mkdir -p "$base/releases"
+[ -d "$base/releases" ] && [ -O "$base/releases" ] || fail 'Releases directory must be owned'
+
 if [ -e "$base/releases/$version" ]; then
   cmp "$package/MANIFEST.json" "$base/releases/$version/MANIFEST.json" >/dev/null || fail 'Different package already installed under this version'
 else
@@ -90,9 +138,11 @@ if [ "$platform" = darwin-arm64 ]; then
   plutil -insert schemaVersion -integer 1 "$receipt_tmp"
   plutil -insert manager -string shell "$receipt_tmp"
   plutil -insert entrypoint -string "$base/current/bin/pharos" "$receipt_tmp"
+  plutil -insert installRoot -string "$base" "$receipt_tmp"
+  plutil -insert binDir -string "$bin" "$receipt_tmp"
   plutil -convert json "$receipt_tmp"
 else
-  python3 -c 'import json,sys; f=open(sys.argv[1],"x"); json.dump({"schemaVersion":1,"manager":"shell","entrypoint":sys.argv[2]},f); f.close()' "$receipt_tmp" "$base/current/bin/pharos"
+  python3 -c 'import json,sys; f=open(sys.argv[1],"x"); json.dump({"schemaVersion":1,"manager":"shell","entrypoint":sys.argv[2],"installRoot":sys.argv[3],"binDir":sys.argv[4]},f); f.close()' "$receipt_tmp" "$base/current/bin/pharos" "$base" "$bin"
 fi
 mv -f "$receipt_tmp" "$receipt"
 [ ! -e "$base/current" ] || [ -L "$base/current" ] || fail 'Current install path is not a symlink'

@@ -45,11 +45,13 @@ class GateTests(unittest.TestCase):
             def id(self): return self.value
             def __call__(self, result): pass
         linux = runner.LINUX_INSTALLER_CLASS + '.test_signed_package_installs_and_records_the_shell_owner'
+        mac = runner.MAC_INSTALLER_CLASS + '.test_receipt_and_activation_in_special_character_home'
         other = 'test_other.Other.test_required'
-        suite = unittest.TestSuite([Fake(linux), Fake(other)])
-        self.assertEqual([other], [t.id() for t in runner.flatten(runner.select_tests(suite, 'deployment', 'Darwin'))])
+        suite = unittest.TestSuite([Fake(linux), Fake(mac), Fake(other)])
+        self.assertEqual([mac, other], [t.id() for t in runner.flatten(runner.select_tests(suite, 'deployment', 'Darwin'))])
         self.assertEqual([linux, other], [t.id() for t in runner.flatten(runner.select_tests(suite, 'deployment', 'Linux'))])
-        self.assertEqual([linux, other], [t.id() for t in runner.flatten(runner.select_tests(suite, 'other', 'Darwin'))])
+        self.assertEqual([linux, mac, other], [t.id() for t in runner.flatten(runner.select_tests(suite, 'other', 'Darwin'))])
+        self.assertEqual([linux, mac, other], [t.id() for t in runner.flatten(runner.select_tests(suite, 'deployment', 'Other'))])
 
     def test_skip_is_not_pass(self):
         report = self.report(['a'], ['a']); report['skipped'] = ['a']

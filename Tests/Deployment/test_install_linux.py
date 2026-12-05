@@ -81,7 +81,7 @@ shutil.copyfile(Path(os.environ['FIXTURE_ASSETS'])/sys.argv[-3].rsplit('/',1)[1]
         self.assertEqual(p.returncode, 0, p.stderr)
         current = self.home / ".local/share/pharos/current"
         receipt = json.loads((current / "INSTALLATION.json").read_text())
-        self.assertEqual(receipt, {"schemaVersion": 1, "manager": "shell", "entrypoint": str(current / "bin/pharos")})
+        self.assertEqual(receipt, {"schemaVersion": 1, "manager": "shell", "entrypoint": str(current / "bin/pharos"), "installRoot": str(self.home / ".local/share/pharos"), "binDir": str(self.home / ".local/bin")})
         entry = self.home / ".local/bin/pharos"
         self.assertTrue(entry.is_symlink())
         self.assertEqual(subprocess.check_output([str(entry), "--version"], text=True).strip(), "pharos 2.0.3")

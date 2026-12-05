@@ -3,6 +3,8 @@
 use axum::extract::{Path, Query, State};
 use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
+use axum::http::{Method, StatusCode};
+use axum::response::{IntoResponse, Response};
 use pharos_api::{HealthResponse, PharosApiError, SteerSessionRequest, routes};
 
 use crate::approvals::{APPROVALS_ROUTE, list_approvals};
@@ -32,6 +34,7 @@ pub fn node_router(state: NodeState) -> Router {
         .route(QUESTIONS_ROUTE, get(list_questions))
         .route("/api/v1/sessions", get(list_sessions).post(create_session))
         .route("/api/v1/agent-instances", get(list_agent_instances))
+        .route("/api/v1/node/update-status", get(node_update_status))
         .route("/api/v1/inventory/sessions", get(inventory))
         .route(
             "/api/v1/sessions/{id}",
@@ -160,7 +163,51 @@ pub fn node_router(state: NodeState) -> Router {
         .layer(axum::extract::DefaultBodyLimit::max(
             web_routes::MAX_ENCODED_BODY_BYTES,
         ))
+        .layer(axum::middleware::from_fn(node_update_admission))
         .with_state(state)
+}
+
+/// Auth is applied by the embedding Node host outside this router. Keep GETs,
+/// in particular the updater's status probe, available during maintenance.
+pub async fn node_update_admission(request: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    #[cfg(unix)]
+    { node_update_admission_with(request, next, || pharos_platform::ClientActivityLease::acquire().map(|lease| Box::new(lease) as Box<dyn Send>)).await }
+    #[cfg(not(unix))]
+    { next.run(request).await }
+}
+
+async fn node_update_admission_with(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+    acquire: impl FnOnce() -> std::io::Result<Box<dyn Send>> + Send,
+) -> Response {
+    if matches!(*request.method(), Method::GET | Method::HEAD | Method::OPTIONS) {
+        return next.run(request).await;
+    }
+    let _activity = match acquire() {
+        Ok(guard) => guard,
+        Err(_) => return (StatusCode::SERVICE_UNAVAILABLE, Json(serde_json::json!({"error":{"code":"clientUpdateInProgress"}}))).into_response(),
+    };
+    next.run(request).await
+}
+
+/// Only an owner who already holds the exclusive update lease can use this
+/// count as an idle proof; this response alone is merely a snapshot.
+async fn node_update_status(State(state): State<NodeState>) -> Response {
+    let blockers = match state.native_sessions.as_ref().and_then(|sessions| sessions.client_update_blockers().ok()) {
+        Some(count) => count,
+        None => return (StatusCode::SERVICE_UNAVAILABLE, Json(serde_json::json!({"error":{"code":"clientUpdateUnsupported"}}))).into_response(),
+    };
+    let (approvals, questions, host) = match (
+        state.approvals.list_pending(None).await,
+        state.questions.list_pending(None).await,
+        state.hosts.get_host("local"),
+    ) {
+        (Ok(approvals), Ok(questions), Ok(host)) => (approvals.len(), questions.len(), host),
+        _ => return (StatusCode::SERVICE_UNAVAILABLE, Json(serde_json::json!({"error":{"code":"clientUpdateUnavailable"}}))).into_response(),
+    };
+    ([(axum::http::header::CACHE_CONTROL, "no-store")], Json(serde_json::json!({"protocol":"host-activity-v1", "processId":std::process::id(),
+        "blockers":blockers.saturating_add(approvals).saturating_add(questions), "hostId":host.host_id}))).into_response()
 }
 
 /// Build the HTTP/WS API router without the unauthenticated GitHub webhook route
@@ -1213,6 +1260,31 @@ mod tests {
         assert_eq!(json["ok"], true);
         assert_eq!(json["contractsVersion"], pharos_api::CONTRACTS_VERSION);
         assert_eq!(json["service"], "pharos-meshd");
+    }
+
+    #[tokio::test]
+    async fn combined_api_does_not_expose_node_update_status() {
+        let response = test_app().oneshot(Request::builder()
+            .uri("/api/v1/node/update-status").body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn node_update_admission_blocks_write_before_handler_and_keeps_reads() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let writes = Arc::new(AtomicUsize::new(0));
+        let counter = writes.clone();
+        let app = Router::new().route("/test", axum::routing::get(|| async { StatusCode::OK }).post(move || {
+            let counter = counter.clone();
+            async move { counter.fetch_add(1, Ordering::SeqCst); StatusCode::OK }
+        })).layer(axum::middleware::from_fn(|request, next| async {
+            node_update_admission_with(request, next, || Err(std::io::Error::other("locked"))).await
+        }));
+        let post = app.clone().oneshot(Request::builder().method("POST").uri("/test").body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(post.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(writes.load(Ordering::SeqCst), 0);
+        let get = app.oneshot(Request::builder().uri("/test").body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(get.status(), StatusCode::OK);
     }
 
     #[tokio::test]

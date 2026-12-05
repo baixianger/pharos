@@ -90,6 +90,7 @@ pub struct RealSessionService {
     /// honestly instead of inventing data.
     surfaces: Option<Arc<SurfaceHub>>,
     lifecycle: Option<Arc<LifecycleStore>>,
+    client_update_enabled: std::sync::atomic::AtomicBool,
     /// Per-session async submission gate shared across normal `send_message`,
     /// `drain_session_queue`, and Thread direct deliveries (never held by
     /// `steer` or approval/question resolution).
@@ -185,6 +186,33 @@ fn map_native_frame(
 }
 
 impl RealSessionService {
+    /// Enable host-wide update admission only for the standalone Node runtime.
+    pub(crate) fn enable_client_update_admission(&self) {
+        #[cfg(unix)]
+        if let Some(live) = &self.live {
+            live.enable_client_update_admission();
+        }
+        #[cfg(unix)]
+        self.client_update_enabled.store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    /// The caller must hold the exclusive client-update lease while reading.
+    pub(crate) fn client_update_blockers(&self) -> Result<usize, ()> {
+        #[cfg(unix)]
+        {
+            if !self.client_update_enabled.load(std::sync::atomic::Ordering::Acquire) {
+                return Err(());
+            }
+            let pending = self.native_pending.lock().map_err(|_| ())?.len();
+            let count = match &self.live {
+                Some(live) => live.client_update_blockers().map_err(|_| ())?,
+                None => self.lifecycle.as_ref().ok_or(())?.client_update_blockers().map_err(|_| ())?,
+            };
+            return count.checked_add(pending).ok_or(());
+        }
+        #[cfg(not(unix))]
+        Err(())
+    }
     async fn dispatch_fenced_approval(
         &self,
         session_id: &str,
@@ -305,6 +333,7 @@ impl RealSessionService {
             modes: Mutex::new(HashMap::new()),
             surfaces: None,
             lifecycle: None,
+            client_update_enabled: std::sync::atomic::AtomicBool::new(false),
             submission_gates: Mutex::new(HashMap::new()),
         }
     }
@@ -349,6 +378,7 @@ impl RealSessionService {
             modes: Mutex::new(HashMap::new()),
             surfaces: None,
             lifecycle: Some(lifecycle),
+            client_update_enabled: std::sync::atomic::AtomicBool::new(false),
             submission_gates: Mutex::new(HashMap::new()),
         }
     }

@@ -117,7 +117,129 @@ status() {
   echo "Node online · Server authenticated · heartbeat current"
 }
 xml() { printf '%s' "$1" | sed -e 's/\&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g'; }
+stable_entrypoint() {
+  python3 -c '
+import os, sys
+path, expected = map(os.path.abspath, sys.argv[1:])
+seen = set()
+while path != expected and os.path.islink(path) and path not in seen:
+    seen.add(path)
+    target = os.readlink(path)
+    path = os.path.abspath(os.path.join(os.path.dirname(path), target))
+sys.exit(0 if path == expected and os.path.samefile(sys.argv[1], expected) else 1)
+' "$1" "$2" 2>/dev/null
+}
+update_inspect() {
+  command -v python3 >/dev/null || die "Python 3 is required to inspect service configuration"
+  [[ -d $root && ! -L $root && -O $root ]] || die "Unsafe Node directory"
+  local expected=${PHAROS_SERVICE_HELPER_EXPECTED_PATH:-"$(cd "$(dirname "$0")" && pwd)/pharos-node"}
+  [[ $expected == /* && -f $expected && -O $expected ]] || die "Unknown service helper"
+  if [[ $platform == Linux ]]; then
+    [[ -f $plist && ! -L $plist && -O $plist ]] || die "Unknown service configuration"
+    local properties
+    properties=$(systemctl --user show pharos-node.service -p LoadState -p ActiveState -p FragmentPath -p ExecStart -p Environment) || die "Service manager unavailable"
+    printf '%s\n' "$properties" | python3 -c '
+import json, os, shlex, socket, sys
+path, helper, binary, root = sys.argv[1:]
+def fail(): raise SystemExit("pharos-node: Unknown service configuration or state")
+def quote(s, command=False):
+    if any(ord(c)<32 for c in s): fail()
+    if command: s=s.replace("$", "$$")
+    return "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"").replace("%", "%%") + "\""
+try:
+    lines=open(path).read().splitlines()
+    props=dict(line.split("=", 1) for line in sys.stdin.read().splitlines() if "=" in line)
+    required=["# Pharos Node home: "+root, "ExecStart="+quote(helper, True)+" run",
+              "Environment="+quote("PHAROS_NODE_HOME="+root), "Environment="+quote("PHAROS_BINARY="+binary)]
+    if any(lines.count(line)!=1 for line in required): fail()
+    if sum(line.startswith("ExecStart") for line in lines)!=1: fail()
+    if any(line.startswith("EnvironmentFile=") for line in lines): fail()
+    if sum(line.startswith("Environment=") and "PHAROS_NODE_HOME=" in line for line in lines)!=1: fail()
+    if sum(line.startswith("Environment=") and "PHAROS_BINARY=" in line for line in lines)!=1: fail()
+    if props.get("LoadState")!="loaded" or props.get("FragmentPath")!=path: fail()
+    state=props.get("ActiveState")
+    if state not in ("active", "inactive", "failed"): fail()
+    if state=="active" and ("path="+helper+" ; argv[]="+helper+" run ;") not in props.get("ExecStart", ""): fail()
+    if state=="active":
+        live_env=shlex.split(props.get("Environment", ""))
+        if "PHAROS_NODE_HOME="+root not in live_env or "PHAROS_BINARY="+binary not in live_env: fail()
+    if state!="active":
+        sock=socket.socket(); sock.settimeout(1)
+        try:
+            if sock.connect_ex(("127.0.0.1", 18790))==0: fail()
+        finally: sock.close()
+    print(json.dumps(dict(configured=True, running=state=="active", manager="systemd", nodeHome=root, serviceId="pharos-node.service")))
+except (OSError, ValueError): fail()
+' "$plist" "$expected" "$binary" "$root"
+    return
+  fi
+  launchctl print "$domain" >/dev/null 2>&1 || die "Service manager unavailable"
+  local manager=launchd service=$label service_file=$plist live= stopped=1 candidate prefix
+  for candidate in sh.brew.pharos homebrew.mxcl.pharos; do
+    if launchctl print "$domain/$candidate" >/dev/null 2>&1 || [[ -e "$HOME/Library/LaunchAgents/$candidate.plist" ]]; then
+      [[ $manager == launchd && $service == "$label" ]] || die "Multiple Node services found"
+      manager=homebrew; service=$candidate; service_file="$HOME/Library/LaunchAgents/$candidate.plist"
+    fi
+  done
+  if [[ $manager == homebrew ]]; then
+    launchctl print "$domain/$label" >/dev/null 2>&1 && die "Multiple Node services found"
+    prefix=$(brew --prefix baixianger/pharos/pharos 2>/dev/null) || die "Unknown Homebrew installation"
+    [[ $expected == "$prefix/bin/pharos-node" && $binary == "$prefix/libexec/bin/pharos" && $root == "$default_root" ]] || die "Homebrew installation does not match Node"
+  fi
+  [[ -f $service_file && ! -L $service_file && -O $service_file ]] || die "Unknown service configuration"
+  if live=$(launchctl print "$domain/$service" 2>/dev/null); then
+    stopped=0
+    local live_program live_binary
+    live_program=$(printf '%s\n' "$live" | sed -n 's/^[[:space:]]*program = //p')
+    if [[ $manager == launchd ]]; then
+      stable_entrypoint "$live_program" "$expected" || die "Running service does not match installation"
+    else
+      [[ $live_program == "$expected" ]] || die "Running service does not match installation"
+    fi
+    printf '%s\n' "$live" | sed 's/^[[:space:]]*//' | grep -Fx 'state = running' >/dev/null || die "Service is loaded but not running"
+    if [[ $manager == launchd ]]; then
+      printf '%s\n' "$live" | sed 's/^[[:space:]]*//' | grep -Fx "PHAROS_NODE_HOME => $root" >/dev/null || die "Running service environment does not match Node"
+      live_binary=$(printf '%s\n' "$live" | sed -n 's/^[[:space:]]*PHAROS_BINARY => //p')
+      stable_entrypoint "$live_binary" "$binary" || die "Running service environment does not match installation"
+    else
+      # The Homebrew formula intentionally uses helper defaults. Reject any
+      # loaded overrides whose effective values cannot be established here.
+      printf '%s\n' "$live" | grep -Eq 'PHAROS_(NODE_HOME|BINARY)[[:space:]]*=>' && die "Unknown Homebrew service environment"
+    fi
+  fi
+  if (( stopped )) && /usr/bin/nc -z 127.0.0.1 18790 >/dev/null 2>&1; then
+    die "Node port is in use by an unknown service"
+  fi
+  python3 - "$service_file" "$service" "$expected" "$binary" "$root" "$manager" "$stopped" <<'PYINSPECT'
+import json, os, plistlib, sys
+path, label, helper, binary, root, manager, stopped = sys.argv[1:]
+def stable(path, expected):
+    path, expected = os.path.abspath(path), os.path.abspath(expected)
+    seen = set()
+    while path != expected and os.path.islink(path) and path not in seen:
+        seen.add(path)
+        target = os.readlink(path)
+        path = os.path.abspath(os.path.join(os.path.dirname(path), target))
+    return path == expected and os.path.samefile(path, expected)
+try:
+    with open(path, 'rb') as f: data = plistlib.load(f)
+    args = data.get('ProgramArguments')
+    if data.get('Label') != label or not isinstance(args, list) or len(args) != 2 or args[1] != 'run':
+        raise ValueError()
+    if not (stable(args[0], helper) if manager == 'launchd' else args[0] == helper):
+        raise ValueError()
+    env = data.get('EnvironmentVariables', {})
+    if manager == 'launchd' and (env.get('PHAROS_NODE_HOME') != root or not stable(env.get('PHAROS_BINARY', ''), binary)):
+        raise ValueError()
+    if manager == 'homebrew' and (env.get('PHAROS_NODE_HOME', root) != root or env.get('PHAROS_BINARY', binary) != binary):
+        raise ValueError()
+except (OSError, ValueError, TypeError, plistlib.InvalidFileException):
+    raise SystemExit('pharos-node: Unknown service configuration')
+print(json.dumps(dict(configured=True, running=stopped == '0', manager=manager, nodeHome=root, serviceId=label)))
+PYINSPECT
+}
 case ${1:-help} in
+  update-inspect) update_inspect ;;
   setup)
     shift
     [[ -t 0 ]] || die "Run pharos-node setup in an interactive terminal"

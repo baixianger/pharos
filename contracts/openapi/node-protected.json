@@ -1852,6 +1852,57 @@
         ],
         "type": "object"
       },
+      "NodeUpdateStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "blockers": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "hostId": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "processId": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "protocol": {
+            "const": "host-activity-v1",
+            "type": "string"
+          }
+        },
+        "required": [
+          "protocol",
+          "processId",
+          "hostId",
+          "blockers"
+        ],
+        "type": "object"
+      },
+      "NodeUpdateUnavailable": {
+        "properties": {
+          "error": {
+            "properties": {
+              "code": {
+                "enum": [
+                  "clientUpdateUnsupported",
+                  "clientUpdateUnavailable"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "error"
+        ],
+        "type": "object"
+      },
       "OutboundAgentStatusItem": {
         "properties": {
           "contextPercent": {
@@ -7791,6 +7842,82 @@
                 }
               }
             }
+          }
+        },
+        "security": [
+          {
+            "PharosOwnerBearer": []
+          }
+        ],
+        "x-pharos-role": "node",
+        "x-pharos-schema-status": "complete"
+      }
+    },
+    "/api/v1/node/update-status": {
+      "get": {
+        "description": "Owner-only snapshot. An idle count proves quiescence only while the caller holds the host-wide exclusive update lease.",
+        "operationId": "getNodeUpdateStatus",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeUpdateStatus"
+                }
+              }
+            },
+            "description": "Activity snapshot",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "properties": {
+                        "code": {
+                          "const": "unauthorized",
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Owner bearer rejected"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeUpdateUnavailable"
+                }
+              }
+            },
+            "description": "Status unavailable"
           }
         },
         "security": [

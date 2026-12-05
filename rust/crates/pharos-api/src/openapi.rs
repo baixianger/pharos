@@ -5,6 +5,7 @@ mod node_directory_resolve_schema;
 mod node_ios_priority_openapi;
 mod node_lan_schema;
 mod node_receipt_schema;
+mod node_update_schema;
 mod server_agent_schema;
 mod server_channel_stream_schema;
 mod server_collaboration_schema;
@@ -98,6 +99,7 @@ pub fn openapi_json_for_profile(profile: OpenApiAuthProfile) -> serde_json::Valu
     node_receipt_schema::install(&mut doc);
     node_ios_priority_openapi::install(&mut doc);
     node_lan_schema::install(&mut doc);
+    node_update_schema::install(&mut doc);
     session_creation_schema::install(&mut doc, false);
     finalize(&mut doc);
     doc
