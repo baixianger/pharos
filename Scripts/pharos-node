@@ -117,6 +117,18 @@ status() {
   echo "Node online · Server authenticated · heartbeat current"
 }
 xml() { printf '%s' "$1" | sed -e 's/\&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g'; }
+stable_entrypoint() {
+  python3 -c '
+import os, sys
+path, expected = map(os.path.abspath, sys.argv[1:])
+seen = set()
+while path != expected and os.path.islink(path) and path not in seen:
+    seen.add(path)
+    target = os.readlink(path)
+    path = os.path.abspath(os.path.join(os.path.dirname(path), target))
+sys.exit(0 if path == expected and os.path.samefile(sys.argv[1], expected) else 1)
+' "$1" "$2" 2>/dev/null
+}
 update_inspect() {
   command -v python3 >/dev/null || die "Python 3 is required to inspect service configuration"
   [[ -d $root && ! -L $root && -O $root ]] || die "Unsafe Node directory"
@@ -180,7 +192,7 @@ except (OSError, ValueError): fail()
     local live_program live_binary
     live_program=$(printf '%s\n' "$live" | sed -n 's/^[[:space:]]*program = //p')
     if [[ $manager == launchd ]]; then
-      python3 -c 'import os,sys; sys.exit(0 if os.path.samefile(sys.argv[1],sys.argv[2]) else 1)' "$live_program" "$expected" 2>/dev/null || die "Running service does not match installation"
+      stable_entrypoint "$live_program" "$expected" || die "Running service does not match installation"
     else
       [[ $live_program == "$expected" ]] || die "Running service does not match installation"
     fi
@@ -188,7 +200,7 @@ except (OSError, ValueError): fail()
     if [[ $manager == launchd ]]; then
       printf '%s\n' "$live" | sed 's/^[[:space:]]*//' | grep -Fx "PHAROS_NODE_HOME => $root" >/dev/null || die "Running service environment does not match Node"
       live_binary=$(printf '%s\n' "$live" | sed -n 's/^[[:space:]]*PHAROS_BINARY => //p')
-      python3 -c 'import os,sys; sys.exit(0 if os.path.samefile(sys.argv[1],sys.argv[2]) else 1)' "$live_binary" "$binary" 2>/dev/null || die "Running service environment does not match installation"
+      stable_entrypoint "$live_binary" "$binary" || die "Running service environment does not match installation"
     else
       # The Homebrew formula intentionally uses helper defaults. Reject any
       # loaded overrides whose effective values cannot be established here.
@@ -201,15 +213,23 @@ except (OSError, ValueError): fail()
   python3 - "$service_file" "$service" "$expected" "$binary" "$root" "$manager" "$stopped" <<'PYINSPECT'
 import json, os, plistlib, sys
 path, label, helper, binary, root, manager, stopped = sys.argv[1:]
+def stable(path, expected):
+    path, expected = os.path.abspath(path), os.path.abspath(expected)
+    seen = set()
+    while path != expected and os.path.islink(path) and path not in seen:
+        seen.add(path)
+        target = os.readlink(path)
+        path = os.path.abspath(os.path.join(os.path.dirname(path), target))
+    return path == expected and os.path.samefile(path, expected)
 try:
     with open(path, 'rb') as f: data = plistlib.load(f)
     args = data.get('ProgramArguments')
     if data.get('Label') != label or not isinstance(args, list) or len(args) != 2 or args[1] != 'run':
         raise ValueError()
-    if not (os.path.samefile(args[0], helper) if manager == 'launchd' else args[0] == helper):
+    if not (stable(args[0], helper) if manager == 'launchd' else args[0] == helper):
         raise ValueError()
     env = data.get('EnvironmentVariables', {})
-    if manager == 'launchd' and (env.get('PHAROS_NODE_HOME') != root or not os.path.samefile(env.get('PHAROS_BINARY', ''), binary)):
+    if manager == 'launchd' and (env.get('PHAROS_NODE_HOME') != root or not stable(env.get('PHAROS_BINARY', ''), binary)):
         raise ValueError()
     if manager == 'homebrew' and (env.get('PHAROS_NODE_HOME', root) != root or env.get('PHAROS_BINARY', binary) != binary):
         raise ValueError()

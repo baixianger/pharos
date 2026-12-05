@@ -63,10 +63,10 @@ impl Handoff {
             let prefix = state.entrypoint.parent().and_then(Path::parent).filter(|p| p.file_name().is_some_and(|s| s == "libexec"))
                 .and_then(Path::parent).ok_or("Homebrew service location unavailable")?;
             prefix.join("bin/pharos-node")
-        } else { super::update_commands::shell_locations(state)?.1.join("pharos-node") };
+        } else { super::update_commands::shell_locations(state)?.0.join("current/bin/pharos-node") };
         let home = std::env::var_os("PHAROS_NODE_HOME").map(PathBuf::from).unwrap_or_else(||
             PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("Library/Application Support/PharosNode"));
-        let mut this = Self { _scratch: scratch, helper, expected_helper, binary: if state.manager == Manager::Shell { super::update_commands::shell_locations(state)?.1.join("pharos") } else { state.entrypoint.clone() }, home,
+        let mut this = Self { _scratch: scratch, helper, expected_helper, binary: state.entrypoint.clone(), home,
             manager: state.manager, host: String::new(), identity: Vec::new(), stopped: false };
         let output = bounded(this.command("update-inspect"), Duration::from_secs(10))?;
         if !output.status.success() { return Err("Service ownership could not be verified; continue current work and inspect pharos-node status".into()); }

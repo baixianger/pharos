@@ -55,9 +55,14 @@ class NodeServiceEnvironmentTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as scratch:
             root = Path(scratch)
             self.simulate_macos(root)
-            helper = root / 'pharos-node'
-            helper.write_bytes(source.read_bytes())
-            helper.chmod(0o700)
+            release_bin = root / 'releases/2.0.4/bin'
+            release_bin.mkdir(parents=True)
+            (release_bin / 'pharos-node').write_bytes(source.read_bytes())
+            (release_bin / 'pharos-node').chmod(0o700)
+            (release_bin / 'pharos').symlink_to(sys.executable)
+            (root / 'current').symlink_to(release_bin.parent, target_is_directory=True)
+            helper = root / 'current/bin/pharos-node'
+            binary = root / 'current/bin/pharos'
             node = root / 'node'
             node.mkdir()
             agents = root / 'Library/LaunchAgents'
@@ -68,11 +73,11 @@ class NodeServiceEnvironmentTests(unittest.TestCase):
             launchctl.chmod(0o700)
             env = os.environ.copy()
             env.update(HOME=str(root), PATH=str(root) + ':' + env.get('PATH', ''),
-                       PHAROS_BINARY=sys.executable, PHAROS_NODE_HOME=str(node),
+                       PHAROS_BINARY=str(binary), PHAROS_NODE_HOME=str(node),
                        PHAROS_SERVICE_HELPER_EXPECTED_PATH=str(helper), PHAROS_TEST_PROGRAM=str(helper),
-                       PHAROS_TEST_BINARY=sys.executable)
+                       PHAROS_TEST_BINARY=str(binary))
             data = {'Label': 'me.pai.pharos.node', 'ProgramArguments': [str(helper), 'run'],
-                    'EnvironmentVariables': {'PHAROS_NODE_HOME': str(node), 'PHAROS_BINARY': sys.executable}}
+                    'EnvironmentVariables': {'PHAROS_NODE_HOME': str(node), 'PHAROS_BINARY': str(binary)}}
             service.write_bytes(plistlib.dumps(data))
             def inspect():
                 return subprocess.run(['bash', str(helper), 'update-inspect'], env=env,
@@ -84,7 +89,7 @@ class NodeServiceEnvironmentTests(unittest.TestCase):
             linked_helper = root / 'path-helper'
             linked_binary = root / 'path-binary'
             linked_helper.symlink_to(helper)
-            linked_binary.symlink_to(sys.executable)
+            linked_binary.symlink_to(binary)
             data['ProgramArguments'][0] = str(linked_helper)
             data['EnvironmentVariables']['PHAROS_BINARY'] = str(linked_binary)
             service.write_bytes(plistlib.dumps(data))
@@ -92,11 +97,21 @@ class NodeServiceEnvironmentTests(unittest.TestCase):
             env['PHAROS_TEST_BINARY'] = str(linked_binary)
             result = inspect()
             self.assertEqual(result.returncode, 0, result.stderr)
+            data['ProgramArguments'][0] = str(release_bin / 'pharos-node')
+            env['PHAROS_TEST_PROGRAM'] = str(release_bin / 'pharos-node')
+            service.write_bytes(plistlib.dumps(data))
+            self.assertNotEqual(inspect().returncode, 0)
+            data['ProgramArguments'][0] = str(helper)
+            env['PHAROS_TEST_PROGRAM'] = str(helper)
+            data['EnvironmentVariables']['PHAROS_BINARY'] = str(release_bin / 'pharos')
+            env['PHAROS_TEST_BINARY'] = str(release_bin / 'pharos')
+            service.write_bytes(plistlib.dumps(data))
+            self.assertNotEqual(inspect().returncode, 0)
             data['ProgramArguments'][0] = '/unrelated/helper'
             service.write_bytes(plistlib.dumps(data))
             self.assertNotEqual(inspect().returncode, 0)
             data['ProgramArguments'][0] = str(helper)
-            data['EnvironmentVariables']['PHAROS_BINARY'] = sys.executable
+            data['EnvironmentVariables']['PHAROS_BINARY'] = str(binary)
             service.write_bytes(plistlib.dumps(data))
             env['PHAROS_TEST_PROGRAM'] = str(helper) + '-other'
             self.assertNotEqual(inspect().returncode, 0)
