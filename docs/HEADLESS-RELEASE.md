@@ -10,7 +10,7 @@ Supported build targets here are macOS Apple Silicon (`darwin-arm64`) and Linux 
 
 ## Cross-platform distribution plan
 
-One package contains the CLI, local Node and TUI. The macOS Apple Silicon 2.0.4 package introduces the TUI and update command. Linux native CI has exercised the user systemd service, but a public signed package and its release verification key are not yet available. Windows native compilation and tests have run in CI; a public package and installer are not yet available.
+One package contains the CLI, local Node and TUI. The macOS Apple Silicon 2.0.8 package includes the TUI and managed update command. Linux native CI has exercised the user systemd service, but a public signed package and its release verification key are not yet available. Windows native compilation and tests have run in CI; a public package and installer are not yet available.
 
 | Platform | Installation direction | Default background manager |
 | --- | --- | --- |
@@ -24,7 +24,7 @@ Package installation must work without interactive account login. The explicit `
 
 Ordinary branch pushes run checks. `.github/workflows/client-release.yml` runs native preflight checks; tag-triggered client packaging and publication are not connected yet. For now, macOS release binaries are signed and notarized locally using the credential registry, then packaged and published. A GitHub artifact is a build result; GitHub Release publication and Homebrew/WinGet index updates are separate outcomes. Do not overwrite released version assets.
 
-The public 2.0.4 updater uses recorded installation ownership and requires a stopped Node. Current source adds a confirmed macOS managed-service handoff: stage and verify first, fence new tasks, defer active/unknown work, replace through the original channel and locations, and restore only the service that was already running. Unknown ownership, unsupported old Nodes and foreign services are refused. `--check` remains read-only; notices do not interrupt work. Publication and real service acceptance remain separate checks. See [Node installation](node-installation.md#upgrade) and [ADR-0023 §9](adr/0023-desktop-client-and-local-first-data-routing.md).
+Older 2.0.4 updaters require a one-time stopped-service transition. Version 2.0.8 provides an approved macOS managed-service handoff: stage and verify first, fence new tasks, defer active/unknown work, replace through the original channel and locations, and restore only the service that was already running. Unknown ownership, unsupported old Nodes and foreign services are refused. `--check` remains read-only; notices do not interrupt work. The signed/notarized 2.0.8 artifacts passed real shell launchd and Homebrew service replacement; shell installation failure restored the original service. Public Windows/Linux packaging and full transport acceptance remain separate. See [Node installation](node-installation.md#upgrade) and [ADR-0023 §9](adr/0023-desktop-client-and-local-first-data-routing.md).
 
 Official references checked 2026-12-03:
 

@@ -1,16 +1,18 @@
 ---
-summary: macOS client 2.0.4 adds the TUI and installer-owned updates; local creation and cloud read-only acceptance passed, while Bonjour discovery, other public platforms and new remote APIs remain limited.
+summary: macOS2.0.8 is published with real shell and Homebrew managed-upgrade acceptance; identity and service configuration persist, while full transport and other public platforms remain limited.
 ---
 
 # CLI / API / Core components
 
 
-## Managed client upgrade（2026-12-05 source candidate）
+## Managed client upgrade（macOS2.0.8，2026-12-05）
 
 | 组件 | 实现方 | 参考与决策 | 回归检查 | 状态与证据 |
 |---|---|---|---|---|
 | 任务与升级互斥 | `pharos-platform::client_update`、Session core、Node HTTP、connector/worker | **adopt now** 非阻塞共享任务租约与独占升级租约；[ADR §9](adr/0023-desktop-client-and-local-first-data-routing.md#9-三平台发布与非阻断升级提示2026-12-03-已接受2026-12-05-补充托管升级) | 隔离真实子进程锁、provider 调用生命周期、持久非终态 blocker、owner auth | **passed** 目标单测与身份接口认证；[lock](../internal/evidence/client-update-20261205/platform-lock-tests.log)、[Session](../internal/evidence/client-update-20261205/session-update-final-test.log)、[HTTP](../internal/evidence/client-update-20261205/http-node-update-tests.log)、[auth](../internal/evidence/client-update-20261205/daemon-update-auth-test.log)。跨平台真实升级 **unverified** |
-| 原渠道、原位置与后台恢复 | CLI `update_commands` / `update_service`、`pharos-node`、shell installer | **adopt now** 下载验包在停机前；原 manager 与服务负责实际安装/停起；保留身份，旧协议拒绝自动接管 | helper/安装器隔离检查、CLI 更新回归、有界子进程、真实 launchd/Homebrew 升级 | **passed** 本地 targeted/CLI 与 shell helper 回归；[CLI](../internal/evidence/client-update-20261205/cli-update-suite.log)、[installer/helper](../internal/evidence/client-update-20261205/installer-service-tests.log)。真实后台替换、签名产物及公开发布 **unverified**；公开2.0.4尚不具此能力 |
+| 原渠道、原位置与后台恢复 | CLI `update_commands` / `update_service`、`pharos-node`、shell installer | **adopt now** 下载验包在停机前；原 manager 与服务负责实际安装/停起；保留身份，旧协议拒绝自动接管 | helper/安装器隔离检查、CLI 更新回归、有界子进程、真实 launchd/Homebrew 升级 | **passed** 本地 targeted/CLI 与 shell helper 回归；[CLI](../internal/evidence/client-update-20261205/cli-update-suite.log)、[installer/helper](../internal/evidence/client-update-20261205/installer-service-tests.log)。**passed** 签名/公证产物与公开[2.0.8](https://github.com/baixianger/pharos/releases/tag/v2.0.8)；真实 [Shell 升级与失败恢复](../internal/evidence/client-release-20261205/managed-update/shell-upgrade-report-7-8.json)、[Homebrew 升级](../internal/evidence/client-release-20261205/managed-update/homebrew-candidate-7-to-8.json)、[原本停止保持停止](../internal/evidence/client-release-20261205/managed-update/stopped-update-report.json)验证实际进程/版本、身份、服务配置与认证心跳。旧2.0.4首次仍须过渡；正式默认 [SH](../internal/evidence/client-release-20261205/managed-update/official-shell-208.json) 与 [Homebrew](../internal/evidence/client-release-20261205/managed-update/official-homebrew-208.json) 安装、校验和 update 检查均 **passed** |
+
+2.0.8 artifact source `33ca6aa8` is signed and Apple Accepted; source/scripts/manifest verification is in the [package audit](../internal/evidence/client-release-20261205/package-2.0.8-audit.json). Native three-platform client CI passed on the same source tree, including Windows118 CLI tests and real Linux service reconnect ([artifact audit](../internal/evidence/client-release-20261205/ci-33ca-native-audit.json)). This does not publish Windows/Linux packages. Main CI retains Bonjour and typed HTTP worker failures; the latter failed at `answer_false` with an uncertain result and an unproven cause. A separate exact platform-selection fix removes Mac-only tests from Linux collection while retaining strict skip rejection; eight tests passed, full CI rerun pending. Temporary VM enrollments and secrets were [cleaned](../internal/evidence/client-release-20261205/managed-update/final-guest-cleanup.json). Cloud runtime and root Web WIP are unchanged.
 
 ## macOS 2.0.4 release acceptance（2026-12-05）
 

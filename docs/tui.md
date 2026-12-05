@@ -4,7 +4,7 @@ summary: The Rust TUI reads its local Node without cloud login; same-account LAN
 
 # Terminal client
 
-Status: macOS Apple Silicon client 2.0.4 includes the first TUI. The source changes for login popups, metric bars and recent Sessions described below are not in that published package yet. Start with `pharos tui`; the default Server is `https://pharos.constpi.com`.
+Status: macOS Apple Silicon client 2.0.8 includes the login popups, metric bars and recent Sessions described below. Start with `pharos tui`; the default Server is `https://pharos.constpi.com`.
 
 Four top tabs provide Super Agent, Channel, Session and Machine views. Session opens on the local machine with its 20 most recently updated loaded Sessions. Machine → Sessions provides the full list and explicit remote pagination. Sidebar titles occupy one terminal line, truncate to the available columns with an ellipsis, and carry an Agent glyph; selection retains the original title and provider in the detail view. Super Agent and Channel provide conversation and operations controls; Machine shows observed quota and resource data.
 

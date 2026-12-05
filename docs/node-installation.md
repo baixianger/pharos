@@ -4,7 +4,7 @@ summary: Install and upgrade the signed Apple Silicon CLI, Node and TUI on macOS
 
 # Install Node
 
-Apple Silicon, macOS 13 or later. Pick one installation method. This installs the Pharos CLI and Node; the 2.0.4 package also includes the TUI and update command. Provider CLIs and their accounts remain separate.
+Apple Silicon, macOS 13 or later. Pick one installation method. This installs the Pharos CLI and Node; the 2.0.8 package also includes the TUI and managed update command. Provider CLIs and their accounts remain separate.
 
 ## Shell
 
@@ -42,9 +42,9 @@ This Server-connected installer uses outbound WSS and does not start the separat
 
 ## Upgrade
 
-The public 2.0.4 client checks upgrades with `pharos update --check`. Its updater cannot replace a running Node automatically. Version 2.0.2 has no update command. For this one-time transition, finish current work, stop the Node, upgrade through the original installer, then start it again. Homebrew uses `brew upgrade baixianger/pharos/pharos`; shell recovery uses the installation entry with `PHAROS_INSTALL_ONLY=1`. Keep the existing data directory and pairing.
+Older 2.0.4 clients check upgrades with `pharos update --check`. Their updater cannot replace a running Node automatically. Version 2.0.2 has no update command. For this one-time transition, finish current work, stop the Node, upgrade through the original installer, then start it again. Homebrew uses `brew upgrade baixianger/pharos/pharos`; shell recovery uses the installation entry with `PHAROS_INSTALL_ONLY=1`. Keep the existing data directory and pairing.
 
-The current source adds managed-service handoff on macOS; publication and real service acceptance are tracked separately. Once both the installed CLI and Node support that protocol, the routine entry is:
+Version 2.0.8 provides managed-service handoff on macOS. Real shell launchd and Homebrew upgrades verified the running executable, unchanged identity and service configuration, and authenticated Server heartbeat. Shell installation failure after stopping restored the original service; a subsequent retry succeeded. Once both the installed CLI and Node support this protocol, the routine entry is:
 
 ```sh
 pharos update --check
