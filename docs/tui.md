@@ -67,6 +67,16 @@ In Session or Machine, click the machine selector or press `n` to open the route
 
 The local Session view reads the installed Node directly. The Machine view reads its cached local metrics; use Refresh to request new measurements. The Machine selector also lists Server Nodes after sign-in. Remote Sessions are paged; select Load more for the next page. Remote search filters the loaded pages. Remote usage is read through the Server, and its freshness and source observations are shown when provided. Session history is requested only on selection; an unsupported or failed history remains an error. Native Windows terminal acceptance, and display of detailed Super Agent tool events remain open.
 
+## Shared Session creation (planned)
+
+The confirmed selection order is **Machine → working directory → Agent → create Session** (2026-12-05). Web, TUI, the future desktop client and Super Agent should reuse one creation capability. Changing the Machine invalidates the previously selected directory and Agent. Offer only capabilities observed on that Node; directory listing and final filesystem checks belong to the selected Machine.
+
+Use an existing directory by default. For a Git repository, offer an explicit isolated worktree option with a branch and owned lifecycle. A worktree separates working copies; it is not a security sandbox. Creation and resuming an existing Session remain separate actions.
+
+The owner Node executes creation. A local client uses the local owner route without cloud login; a remote or Super Agent request retains its existing scoped Server dispatch and Node policy. The first LAN read grant in this document does not authorize creation, directory writes or execution. Save an operation ID before submitting; unknown results must be reconciled before another creation attempt.
+
+Current code has local `CreateSessionRequest` and remote `session.create` dispatch, but their options differ. The local Worktree target currently resolves only the repository path; it does not create an isolated worktree. The remote Server previously checked paths with its own operating-system semantics, rejecting Windows drive/UNC paths on Linux before the Windows Node could validate them. The follow-up fix accepts portable absolute-path syntax while preserving final Node authorization; native Windows validation is pending CI. These changes do not complete the shared creation capability. Unifying the request shape, exposing target-Node directory/Agent discovery, and verifying actual worktree creation are follow-up work; no new API is specified by this section.
+
 ## Validation boundary
 
 The committed `0b9141f8` candidate passed Mac PTY checks against the installed Node, cloud failure isolation, cloud directory/remote Machine reads, and Channel/Thread replies against a real temporary Server. Evidence is indexed in [components](components.md). The installed Node was not replaced or re-paired. PTY mouse events verify event handling; physical mouse/terminal combinations still need manual platform acceptance.
