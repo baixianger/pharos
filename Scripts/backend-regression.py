@@ -84,11 +84,14 @@ def source_identity():
 
 
 LINUX_INSTALLER_CLASS = "test_install_linux.LinuxInstallerTests"
+MAC_INSTALLER_CLASS = "test_install_mac.MacInstallerTests"
 
 def select_tests(suite, suite_name, system):
     tests = list(flatten(suite))
     if suite_name == "deployment" and system == "Darwin":
         return unittest.TestSuite(t for t in tests if t.id().rsplit(".", 1)[0] != LINUX_INSTALLER_CLASS)
+    if suite_name == "deployment" and system == "Linux":
+        return unittest.TestSuite(t for t in tests if t.id().rsplit(".", 1)[0] != MAC_INSTALLER_CLASS)
     return unittest.TestSuite(tests)
 
 
