@@ -4,6 +4,8 @@ summary: Use T3 Code as a functional reference for provider identity, capability
 
 # T3 Code (pingdotgg/t3code) — headless session reference
 
+Session 读取、attach、恢复、发送及 T3 / Orca 对照统一维护在 [Session access quirks](../../providers/session-access-quirks.md)；本页旧日期的厂商资料不代表新版 TUI 已逐家验收。
+
 ## Session access reference — 2026-12-06
 
 Current source inspected at `7d1122630c5b51c93545e9148fba67d10a8d4769`. T3 Code and Orca are functional references for provider access, historical Session identity and local/direct/relay routing. Their GUI stack is not a Pharos TUI dependency or a terminal layout template. The older runtime review below remains dated separately.

@@ -57,6 +57,8 @@ Discovery, readable history and an attached runtime are separate capabilities. O
 
 ## Owner-local Session history and input (next revision)
 
+Provider-specific access and T3 / Orca comparisons are maintained in [Session access quirks](providers/session-access-quirks.md).
+
 Selecting a local Session requests its latest 30 turns from `GET /api/v1/sessions/{id}/history-page`. Earlier pages use the returned opaque cursor; click Older, press Ctrl-O, or continue scrolling upward at the top. Pages keep chronological order and remove duplicate turn IDs. Switching the selected Session or machine discards older in-flight replies. This count limit does not impose a byte limit on managed persisted turns; native Codex RPC frames have a 16 MiB ceiling.
 
 The bottom message field is always visible. It is editable only when `capabilities.sendMessage` is true for a live Session owned by this Node. Click it or press Tab; Enter sends, Alt-Enter inserts a newline, and paste only inserts text. Escape leaves the field and retains the draft. A draft blocks changing its Session until it has been cleared. Discovered external Sessions and remote routes remain read-only; opening them does not create, resume or attach a runtime.
