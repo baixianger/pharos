@@ -496,6 +496,7 @@ pub fn with_node_owner_directory_auth(
     router: axum::Router,
     token: crate::AuthToken,
 ) -> axum::Router {
+    let router = router.layer(axum::middleware::from_fn(pharos_http::router::node_update_admission));
     crate::auth::with_node_owner_auth(router, token)
         .layer(axum::middleware::from_fn(directory_no_store))
 }
@@ -507,6 +508,7 @@ pub fn with_node_browser_directory_auth(
     state: pharos_http::NodeState,
     origin: &str,
 ) -> Result<axum::Router, Box<dyn std::error::Error + Send + Sync>> {
+    let router = router.layer(axum::middleware::from_fn(pharos_http::router::node_update_admission));
     Ok(
         crate::auth::with_node_browser_streams(router, token, state, origin)?
             .layer(axum::middleware::from_fn(directory_no_store)),
@@ -556,6 +558,7 @@ async fn directory_no_store(
             | ["", "api", "v1", "sessions", _, "interrupt-operations", _]
     );
     let sensitive = path.starts_with("/api/v1/node/lan/")
+        || path == "/api/v1/node/update-status"
         || interrupt
         || matches!(
             path,
@@ -648,6 +651,30 @@ mod tests {
         http::{Request, StatusCode},
     };
     use std::os::unix::fs::{PermissionsExt, symlink};
+
+    #[tokio::test]
+    async fn node_update_status_requires_owner_and_is_not_cached() {
+        use tower::ServiceExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("node");
+        prepare_root(&root).unwrap();
+        let identity = pharos_mesh::load_or_init_node_control(&root, "update-test").unwrap();
+        let state = pharos_http::build_node_state(NodeOptions { data_dir: root, identity, session_adapter: SessionAdapterChoice::None }).unwrap();
+        let app = with_node_owner_directory_auth(pharos_http::node_router(state), crate::AuthToken::new("test-owner").unwrap());
+        for token in [None, Some("wrong"), Some("test-owner")] {
+            let mut request = Request::get("/api/v1/node/update-status");
+            if let Some(token) = token { request = request.header("authorization", format!("Bearer {token}")); }
+            let response = app.clone().oneshot(request.body(Body::empty()).unwrap()).await.unwrap();
+            assert_eq!(response.headers().get(axum::http::header::CACHE_CONTROL).unwrap(), "no-store");
+            if token == Some("test-owner") {
+                assert_eq!(response.status(), StatusCode::OK);
+                let body: serde_json::Value = serde_json::from_slice(&axum::body::to_bytes(response.into_body(), 32_768).await.unwrap()).unwrap();
+                assert_eq!(body["protocol"], "host-activity-v1");
+                assert_eq!(body["processId"], std::process::id());
+                assert_eq!(body["blockers"], 0);
+            } else { assert_eq!(response.status(), StatusCode::UNAUTHORIZED); }
+        }
+    }
 
     #[tokio::test]
     async fn interrupt_routes_require_owner_and_are_never_cacheable() {

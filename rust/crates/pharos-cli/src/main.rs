@@ -24,6 +24,7 @@ mod tui_local_view;
 mod tui_machine;
 mod tui_remote;
 mod update_commands;
+mod update_service;
 
 fn main() -> ExitCode {
     #[cfg(windows)]
@@ -140,7 +141,7 @@ fn print_usage() {
     eprintln!(
         "pharos --version (-V): installed release version; development builds use the component version"
     );
-    eprintln!("pharos update [--check | --apply [--yes]]: installation-owned update; approval and offline Node required");
+    eprintln!("pharos update [--check | --apply [--yes]] [--to VERSION]: approved installation-owned update; restores a verified idle Node service");
     #[cfg(feature = "daemon")]
     eprintln!(
         "pharos serve [--role combined|node] [--addr 127.0.0.1:18790] [--data-dir PATH | --node-data-dir PATH] [--session-adapter PROVIDER] [--owner-token-file PATH] [--disable-control]"

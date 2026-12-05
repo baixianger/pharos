@@ -10,7 +10,7 @@ const RELEASE_LIMIT: u64 = 1_048_576;
 const NOTICE: &str = "Non-blocking update notice: continue the current task. At task completion or a suitable idle point, gently ask the user whether to upgrade. Apply only after explicit approval. If there is no reply, continue the original work; do not pause or wait for upgrade confirmation.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Manager { Shell, Homebrew, Winget, Scoop }
+pub(super) enum Manager { Shell, Homebrew, Winget, Scoop }
 impl Manager {
     fn parse(value: &str) -> Option<Self> {
         match value { "shell" => Some(Self::Shell), "homebrew" => Some(Self::Homebrew), "winget" => Some(Self::Winget), "scoop" => Some(Self::Scoop), _ => None }
@@ -25,7 +25,7 @@ impl Manager {
         }
     }
 }
-struct Installed { root: PathBuf, entrypoint: PathBuf, version: String, manager: Manager }
+pub(super) struct Installed { pub root: PathBuf, pub entrypoint: PathBuf, pub version: String, pub manager: Manager }
 fn version(value: &str) -> Option<[u64; 3]> {
     // Public stable releases only. Reject all prose/control characters and
     // prereleases rather than interpreting untrusted release metadata.
@@ -39,7 +39,7 @@ fn version(value: &str) -> Option<[u64; 3]> {
     }
     Some(result)
 }
-fn read_json(path: &Path) -> Option<Value> {
+pub(super) fn read_json(path: &Path) -> Option<Value> {
     let mut data = Vec::new();
     fs::File::open(path).ok()?.take(LIMIT + 1).read_to_end(&mut data).ok()?;
     if data.len() as u64 > LIMIT { return None; }
@@ -187,48 +187,147 @@ fn verify_package_binary(root: &Path) -> Result<(), String> {
     if hex::encode(hash.finalize()) != expected { return Err("Updated executable checksum differs from package manifest".into()); }
     Ok(())
 }
+pub(super) fn shell_locations(state: &Installed) -> Result<(PathBuf, PathBuf), String> {
+    let receipt = read_json(&state.root.join("INSTALLATION.json")).ok_or("Installation receipt unavailable")?;
+    let current = state.entrypoint.parent().and_then(Path::parent).filter(|p| p.file_name().is_some_and(|s| s == "current"))
+        .ok_or("Standalone installation location cannot be proved")?;
+    let base = current.parent().ok_or("Standalone installation root unavailable")?.to_path_buf();
+    if state.root.parent().and_then(Path::parent) != Some(base.as_path())
+        || state.root.parent().and_then(Path::file_name).is_none_or(|n| n != "releases") {
+        return Err("Standalone release is outside its original installation root".into());
+    }
+    if let Some(recorded) = receipt["installRoot"].as_str() {
+        if Path::new(recorded) != base { return Err("Standalone installation root differs from its receipt".into()); }
+    }
+    let bin = match receipt["binDir"].as_str() {
+        Some(value) => PathBuf::from(value),
+        None => PathBuf::from(std::env::var_os("HOME").ok_or("Home directory unavailable")?).join(".local/bin"),
+    };
+    if !bin.is_absolute() || !base.is_absolute() { return Err("Installation locations must be absolute".into()); }
+    for name in ["pharos", "pharos-node"] {
+        if fs::read_link(bin.join(name)).ok().as_deref() != Some(current.join("bin").join(name).as_path()) {
+            return Err("Original standalone command links cannot be proved; no installation location was changed".into());
+        }
+    }
+    Ok((base, bin))
+}
+
+type OfflineLease = Box<dyn Send + Sync>;
+fn preflight(state: &Installed) -> Result<(Option<OfflineLease>, Option<crate::update_service::Handoff>), String> {
+    if !cfg!(feature = "daemon") { return Err("Updates require the complete Node-enabled package; no service was changed".into()); }
+    match offline_guard() {
+        Ok(lease) => Ok((Some(lease), None)),
+        Err(_) => crate::update_service::Handoff::inspect(state).map(|service| (None, Some(service)))
+            .map_err(|reason| format!("Continue current work. {reason}")),
+    }
+}
+fn await_offline() -> Result<OfflineLease, String> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        if let Ok(lease) = offline_guard() { return Ok(lease); }
+        if std::time::Instant::now() >= deadline { return Err("Node did not fully stop; installation was not changed".into()); }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
 fn execute(args: &[String]) -> Result<Value, String> {
-    let (apply, yes) = match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+    let mut flags = args.to_vec();
+    let target_override = if let Some(i) = flags.iter().position(|v| v == "--to") {
+        let value = flags.get(i + 1).filter(|v| version(v).is_some()).ok_or("--to requires a stable version such as 2.0.5")?.clone();
+        flags.drain(i..=i + 1);
+        Some(value)
+    } else { None };
+    let (apply, yes) = match flags.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         [] | ["--check"] => (false, false), ["--apply"] => (true, false), ["--apply", "--yes"] => (true, true),
-        _ => return Err("usage: pharos update [--check | --apply [--yes]]".into()),
+        _ => return Err("usage: pharos update [--check | --apply [--yes]] [--to VERSION]".into()),
     };
     let state = installed(&std::env::current_exe().map_err(|_| "Executable unavailable")?)
         .ok_or("Installation ownership unavailable; use the original installer or package manager")?;
-    // A confirmed attempt against a busy Node returns immediately, before any
-    // network access, package-manager execution or change to running work.
-    let mut lease = if apply && yes { match offline_guard() {
-        Ok(lease)=>Some(lease), Err(reason)=>return Ok(json!({"status":"deferred","reason":reason}))
-    } } else {None};
-    let target = latest()?;
+    // Read-only preflight preserves the previous fast refusal for a busy or
+    // older daemon. It never stops a service just to check the latest release.
+    let mut plan = if apply && yes { match preflight(&state) {
+        Ok(plan) => Some(plan), Err(reason) => return Ok(json!({"status":"deferred","reason":reason}))
+    } } else { None };
+    let target = match target_override { Some(value) => value, None => latest()? };
     let available = version(&target) > version(&state.version);
     if !apply || !available { return Ok(json!({"status":if available {"updateAvailable"} else {"upToDate"}, "currentVersion":state.version,"latestVersion":target,"installManager":state.manager.name(),"requiresConfirmation":available,"notice":NOTICE})); }
     if !yes {
         if !io::stdin().is_terminal() { return Err("Explicit user approval required before --apply --yes".into()); }
-        eprint!("Upgrade Pharos {} to {} using {}? [y/N] ", state.version, target, state.manager.name()); let _ = io::stderr().flush();
+        eprint!("Upgrade Pharos {} to {} using {} and restore its running Node service? [y/N] ", state.version, target, state.manager.name()); let _ = io::stderr().flush();
         let mut answer = String::new(); io::stdin().read_line(&mut answer).map_err(|_| "Cannot read confirmation")?;
         if !matches!(answer.trim(), "y" | "Y" | "yes") { return Ok(json!({"status":"cancelled"})); }
     }
-    {
-        if lease.is_none() { match offline_guard() {
-            Ok(guard)=>lease=Some(guard), Err(reason)=>return Ok(json!({"status":"deferred","reason":reason}))
-        } }
-        if state.manager == Manager::Shell {
-            let script = state.root.join("bin/pharos-install");
-            let manifest = read_json(&state.root.join("MANIFEST.json")).ok_or("Package manifest unavailable")?;
-            let expected = manifest["files"]["bin/pharos-install"].as_str().ok_or("Standalone updater unavailable in this package")?;
-            use sha2::Digest;
-            let bytes = fs::read(&script).map_err(|_| "Standalone updater unavailable")?;
-            if hex::encode(sha2::Sha256::digest(bytes)) != expected { return Err("Standalone updater integrity check failed".into()); }
+    let (mut lease, mut service) = match plan.take().map(Ok).unwrap_or_else(|| preflight(&state)) {
+        Ok(plan) => plan, Err(reason) => return Ok(json!({"status":"deferred","reason":reason})),
+    };
+    // Resolve ownership, paths and script bytes before stopping any service.
+    let mut command = state.manager.upgrade(&state.root);
+    if state.manager == Manager::Shell {
+        let script = state.root.join("bin/pharos-install");
+        let expected = read_json(&state.root.join("MANIFEST.json")).and_then(|v| v["files"]["bin/pharos-install"].as_str().map(str::to_owned))
+            .ok_or("Standalone updater unavailable in this package")?;
+        use sha2::Digest;
+        let bytes = fs::read(&script).map_err(|_| "Standalone updater unavailable")?;
+        if hex::encode(sha2::Sha256::digest(bytes)) != expected { return Err("Standalone updater integrity check failed".into()); }
+        let (base, bin) = shell_locations(&state)?;
+        command.env("PHAROS_INSTALL_ROOT", base).env("PHAROS_INSTALL_BIN_DIR", bin);
+    }
+    // Stage downloads before stopping the Node. Package installation later is
+    // bounded; failure still restores the original running/stopped state.
+    let prepared = tempfile::Builder::new().prefix("pharos-package-").tempdir().map_err(|_| "Cannot stage update package")?;
+    if state.manager == Manager::Shell {
+        let mut prepare = state.manager.upgrade(&state.root);
+        let (base, bin) = shell_locations(&state)?;
+        prepare.env("PHAROS_INSTALL_PREPARE_DIR", prepared.path()).env("PHAROS_INSTALL_VERSION", &target)
+            .env("PHAROS_INSTALL_ROOT", base).env("PHAROS_INSTALL_BIN_DIR", bin);
+        if !crate::update_service::bounded(prepare, Duration::from_secs(600))?.status.success() {
+            return Err("Update package could not be downloaded and verified; Node was not stopped".into());
         }
-        let status = state.manager.upgrade(&state.root).env("PHAROS_INSTALL_VERSION", &target).status().map_err(|_| "Cannot start the installation manager")?;
-        if !status.success() { return Err("Installation manager failed; inspect its result before retrying".into()); }
+        if !prepared.path().join("package").is_dir() { return Err("Installer did not prepare a verified package; Node was not stopped".into()); }
+        command.env("PHAROS_INSTALL_PREPARED_PACKAGE", prepared.path().join("package"));
+    } else if state.manager == Manager::Homebrew {
+        let mut refresh = Command::new("brew"); refresh.arg("update");
+        if !crate::update_service::bounded(refresh, Duration::from_secs(600))?.status.success() { return Err("Homebrew index refresh failed; Node was not stopped".into()); }
+        let mut info = Command::new("brew"); info.args(["info", "--json=v2", "baixianger/pharos/pharos"]).env("HOMEBREW_NO_AUTO_UPDATE", "1");
+        let info = crate::update_service::bounded(info, Duration::from_secs(30))?;
+        let value: Value = serde_json::from_slice(&info.stdout).map_err(|_| "Homebrew package identity unavailable")?;
+        if !info.status.success() || value["formulae"][0]["versions"]["stable"] != target { return Err("Homebrew has not indexed the requested release; Node was not stopped".into()); }
+        let mut fetch = Command::new("brew"); fetch.args(["fetch", "--deps", "--retry", "baixianger/pharos/pharos"]).env("HOMEBREW_NO_AUTO_UPDATE", "1");
+        if !crate::update_service::bounded(fetch, Duration::from_secs(600))?.status.success() { return Err("Homebrew package download failed; Node was not stopped".into()); }
+        command.env("HOMEBREW_NO_AUTO_UPDATE", "1");
+    }
+    #[cfg(unix)]
+    let activity = match pharos_platform::ClientUpdateLease::acquire() {
+        Ok(guard) => Some(guard),
+        Err(_) => return Ok(json!({"status":"deferred","reason":"Node has active work or another update. Continue current work and retry at an idle point"})),
+    };
+    #[cfg(not(unix))]
+    let activity: Option<pharos_platform::ClientUpdateLease> = None;
+    if let Some(service) = service.as_ref() {
+        if let Err(reason) = service.ready_status() { return Ok(json!({"status":"deferred","reason":reason})); }
+    }
+    let result: Result<Value, String> = (|| {
+        if let Some(service) = service.as_mut() { service.stop()?; lease = Some(await_offline()?); }
+        command.env("PHAROS_INSTALL_VERSION", &target).env("HOMEBREW_NO_INSTALL_CLEANUP", "1");
+        let status = crate::update_service::bounded(command, Duration::from_secs(600))?;
+        if !status.status.success() { return Err("Installation manager failed; inspect its result before retrying".into()); }
         let updated=installed(&state.entrypoint).ok_or("Manager completed, but updated installation identity could not be verified")?;
-        if updated.manager != state.manager || version(&updated.version) < version(&target) { return Err("Manager completed without installing the requested release; inspect its package index".into()); }
+        if updated.manager != state.manager || updated.entrypoint != state.entrypoint || version(&updated.version) < version(&target) {
+            return Err("Manager did not preserve the installation channel/location or install the requested release".into());
+        }
         verify_package_binary(&updated.root)?;
         let probe=Command::new(&state.entrypoint).arg("--version").env("PHAROS_NO_UPDATE_CHECK","1").output().map_err(|_|"Updated executable could not run")?;
         if !probe.status.success() || String::from_utf8_lossy(&probe.stdout).trim() != format!("pharos {}",updated.version) { return Err("Updated executable did not confirm its installed version".into()); }
-        drop(lease);
-        Ok(json!({"status":"updated","version":updated.version,"installManager":state.manager.name(),"next":"pharos-node start; pharos-node status"}))
+        Ok(json!({"status":"updated","version":updated.version,"installManager":state.manager.name(),"nodeService":if service.is_some(){"restarted"}else{"unchanged"}}))
+    })();
+    // The host lease must be released before starting the replacement daemon;
+    // retain the admission lease until identity and heartbeat are confirmed.
+    drop(lease.take());
+    let restored = match service.as_mut() { Some(service) => service.restore(), None => Ok(()) };
+    drop(activity);
+    match (result, restored) {
+        (Ok(value), Ok(())) => Ok(value),
+        (Err(error), Ok(())) => Err(format!("{error}; the previously running service was restored")),
+        (result, Err(error)) => Err(format!("{}; {error}", result.err().unwrap_or_else(|| "Package installed".into()))),
     }
 }
 

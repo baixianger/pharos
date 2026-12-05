@@ -568,6 +568,9 @@ impl Worker {
         Err("operation outcome uncertain; reconciliation required")
     }
     fn process(&self, c: Value) -> Result<(), &'static str> {
+        #[cfg(unix)]
+        let _activity = pharos_platform::ClientActivityLease::acquire()
+            .map_err(|_| "Node maintenance in progress; command was not started")?;
         let op = text(&c, "operationId")?.to_owned();
         if !safe_id(&op) {
             return Err("invalid operation");

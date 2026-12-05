@@ -836,6 +836,9 @@ fn execute_dispatch(
     payload: &Value,
     desktop_dir: &Path,
 ) -> Result<NodeStreamClientFrame, String> {
+    #[cfg(unix)]
+    let _activity = pharos_platform::ClientActivityLease::acquire()
+        .map_err(|_| "Node maintenance in progress; operation was not started")?;
     match kind {
         NodeOperationKind::SessionSend | NodeOperationKind::SessionCancel => Err("hosted commands require the journalled worker".into()),
         NodeOperationKind::SessionRelay => Ok(session_relay::execute(policy, audit, owner, operation_id, payload)),

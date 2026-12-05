@@ -42,30 +42,22 @@ This Server-connected installer uses outbound WSS and does not start the separat
 
 ## Upgrade
 
-Version 2.0.2 does not have `pharos update`. To upgrade to 2.0.4, complete current work and stop the Node, then use the original installation method. For Homebrew, run `brew upgrade baixianger/pharos/pharos`. For a shell installation, run:
+The public 2.0.4 client checks upgrades with `pharos update --check`. Its updater cannot replace a running Node automatically. Version 2.0.2 has no update command. For this one-time transition, finish current work, stop the Node, upgrade through the original installer, then start it again. Homebrew uses `brew upgrade baixianger/pharos/pharos`; shell recovery uses the installation entry with `PHAROS_INSTALL_ONLY=1`. Keep the existing data directory and pairing.
 
-```sh
-curl -fsSL https://raw.githubusercontent.com/baixianger/pharos/main/Scripts/install.sh | PHAROS_INSTALL_ONLY=1 sh
-```
-
-Then run `pharos-node start` and `pharos-node status`. Preserve the existing Node data and identity. New shell and Homebrew packages record their installation owner.
-
-From 2.0.4 onward, check without changing the installation:
+The current source adds managed-service handoff on macOS; publication and real service acceptance are tracked separately. Once both the installed CLI and Node support that protocol, the routine entry is:
 
 ```sh
 pharos update --check
-```
-
-When you have chosen to upgrade and current work has finished:
-
-```sh
-pharos-node stop
 pharos update --apply
-pharos-node start
-pharos-node status
 ```
 
-`--apply` asks for confirmation and uses the recorded installation method. If the Node is running or its offline state cannot be proved, the update is deferred; it does not stop or restart the service for you. `--apply --yes` is available after explicit approval.
+`--apply` asks for confirmation. It uses the installation receipt to keep the original channel and paths: Homebrew upgrades the original Formula; a shell installation updates its original root and command links. The installer records `installRoot` and `binDir`; older shell receipts are accepted only when their original links can be proved. Unknown ownership, a foreign service or ambiguous locations are refused. `--apply --yes` is for approval already obtained. `--to X.Y.Z` explicitly selects a newer immutable version, including a release being validated before latest promotion; it does not permit downgrades.
+
+The updater downloads and verifies before stopping a service. A shared task lease and exclusive update lease fence new work; any active or unresolved managed task defers automatic handoff. A supported owner status response alone is not an idle guarantee. After acquiring the exclusive lease, the updater rechecks durable turn/request/queue state and unacknowledged owner-operation receipts, stops only its verified service, waits for the host daemon lease, applies the prepared package, and verifies the installed version/checksum/channel/location. It then restores the previously running service and checks the same identity, credentials and authenticated Server heartbeat. A previously stopped Node stays stopped. Failed installation attempts restore the previously running service when possible and report recovery failure explicitly.
+
+A process replacement has a brief reconnect; it is not uninterrupted execution of active Agent work. Older or unavailable Nodes without the maintenance protocol defer; use the one-time stopped-service transition. The updater does not reconcile or delete unresolved operations. When a Node was already manually stopped, its package can be replaced while its records remain untouched and its service remains stopped. Linux/Windows managed handoff has not been released or accepted. Homebrew/systemd service identity checks do not imply logout/reboot acceptance.
+
+Shell installations can set `PHAROS_INSTALL_ROOT` and `PHAROS_INSTALL_BIN_DIR` on initial installation; both must be absolute, owned locations. Routine upgrades reuse those recorded paths. Changing install channels or moving the service/data directory is a separate migration.
 
 ## Manage
 

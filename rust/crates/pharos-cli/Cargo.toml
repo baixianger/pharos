@@ -36,6 +36,7 @@ name = "chat_cli_acceptance"
 required-features = ["daemon"]
 
 [dependencies]
+tempfile = "3"
 pharos-api = { workspace = true }
 pharos-daemon = { workspace = true, optional = true }
 pharos-protocol = { workspace = true }
@@ -67,7 +68,6 @@ windows-sys = { version = "0.61.2", features = ["Wdk_Foundation", "Wdk_Storage_F
 tracing-subscriber.workspace = true
 pharos-chat = { path = "../pharos-chat" }
 axum = { workspace = true }
-tempfile = "3"
 pharos-http = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 reqwest = { workspace = true }

@@ -315,6 +315,30 @@ pub struct LifecycleStore {
 }
 
 impl LifecycleStore {
+    /// Conservative durable work count; caller must hold the exclusive client-update lease.
+    pub fn client_update_blockers(&self) -> Result<usize, SessionError> {
+        let conn = self.conn.lock().map_err(|_| SessionError::Storage("lifecycle lock unavailable".into()))?;
+        let count = |sql: &str| -> Result<usize, SessionError> {
+            let value: i64 = conn.query_row(sql, [], |row| row.get(0))
+                .map_err(|_| SessionError::Storage("client update blocker query failed".into()))?;
+            usize::try_from(value).map_err(|_| SessionError::Storage("invalid blocker count".into()))
+        };
+        let mut total = count("SELECT count(*) FROM session_queue")?;
+        for sql in ["SELECT count(*) FROM session_request_receipts WHERE state <> 'terminal'", "SELECT count(*) FROM session_interrupt_operations WHERE state <> 'terminal'"] {
+            total = total.checked_add(count(sql)?).ok_or_else(|| SessionError::Storage("blocker count overflow".into()))?;
+        }
+        let mut statement = conn.prepare("SELECT turn_json FROM session_turn_history").map_err(|_| SessionError::Storage("client update turn query failed".into()))?;
+        let rows = statement.query_map([], |row| row.get::<_, String>(0)).map_err(|_| SessionError::Storage("client update turn query failed".into()))?;
+        for row in rows {
+            let raw = row.map_err(|_| SessionError::Storage("client update turn query failed".into()))?;
+            let turn: pharos_api::CanonicalTurn = serde_json::from_str(&raw).map_err(|_| SessionError::Storage("client update turn invalid".into()))?;
+            if !matches!(turn.status, pharos_api::TurnStatus::Completed | pharos_api::TurnStatus::Failed | pharos_api::TurnStatus::Cancelled) {
+                total = total.checked_add(1).ok_or_else(|| SessionError::Storage("blocker count overflow".into()))?;
+            }
+        }
+        Ok(total)
+    }
+
     /// Companion migration from historical group titles to immutable Channel
     /// IDs. Call with the chat migration's frozen map, never today's roster.
     pub fn migrate_channel_kanban_ids(
@@ -2139,6 +2163,21 @@ pub fn read_agy_conversation_summaries(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn client_update_blockers_cover_queue_and_uncertain_receipts() {
+        let store = super::LifecycleStore::open_in_memory().unwrap();
+        assert_eq!(store.client_update_blockers().unwrap(), 0);
+        let item = store.enqueue_session_prompt("s", "pending").unwrap();
+        assert_eq!(store.client_update_blockers().unwrap(), 1);
+        store.delete_session_queue_item("s", &item.item_id).unwrap();
+        store.admit_session_request("s", "r", "fingerprint").unwrap();
+        assert_eq!(store.client_update_blockers().unwrap(), 1);
+        store.update_session_request("s", "r", "uncertain", None).unwrap();
+        assert_eq!(store.client_update_blockers().unwrap(), 1);
+        store.update_session_request("s", "r", "terminal", None).unwrap();
+        assert_eq!(store.client_update_blockers().unwrap(), 0);
+    }
+
     use super::*;
 
     #[test]

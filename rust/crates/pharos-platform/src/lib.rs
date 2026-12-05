@@ -3,6 +3,8 @@
 //! Callers keep state beneath a verified private root; this is not a general
 //! sandbox for browsing user-authorized project directories.
 use std::{fs::File, io, path::Path};
+mod client_update;
+pub use client_update::{ClientActivityLease, ClientUpdateLease};
 #[cfg(unix)]
 mod unix;
 #[cfg(windows)]

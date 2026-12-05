@@ -47,6 +47,7 @@ pub fn build_node_state(options: NodeOptions) -> Result<NodeState, String> {
         options.session_adapter,
     )
     .map_err(|e| format!("Node sessions: {e}"))?;
+    real.enable_client_update_admission();
     let sessions: Arc<dyn SessionService> = real.clone();
     let hosts = Arc::new(
         HostRegistry::for_node(&options.identity, lifecycle)
@@ -217,6 +218,55 @@ mod tests {
         let status = response.status();
         let bytes = response.into_body().collect().await.unwrap().to_bytes();
         (status, serde_json::from_slice(&bytes).unwrap_or_else(|_| serde_json::Value::String(String::from_utf8_lossy(&bytes).into_owned())))
+    }
+
+    #[tokio::test]
+    async fn node_update_status_requires_enabled_session_service() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = build_node_state(NodeOptions {data_dir:dir.path().into(), identity:identity(), session_adapter:SessionAdapterChoice::None}).unwrap();
+        let enabled = state.native_sessions.clone();
+        let goals = pharos_goals::GoalsStore::open_node_path(&dir.path().join("goals-disabled.sqlite3")).unwrap();
+        state.native_sessions = Some(Arc::new(crate::services::RealSessionService::unconfigured(goals, state.events.clone())));
+        let app = crate::node_router(state.clone());
+        let (status, body) = request(&app, "GET", "/api/v1/node/update-status", "").await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body["error"]["code"], "clientUpdateUnsupported");
+        state.native_sessions = enabled;
+        let app = crate::node_router(state.clone());
+        let (status, body) = request(&app, "GET", "/api/v1/node/update-status", "").await;
+        #[cfg(unix)] {
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(body["blockers"], 0);
+            let ledger = pharos_session::LifecycleStore::open_node_path(&dir.path().join("lifecycle.sqlite3")).unwrap();
+            ledger.admit_session_request("old-session", "unknown-request", "fixture").unwrap();
+            let (status, body) = request(&app, "GET", "/api/v1/node/update-status", "").await;
+            assert_eq!(status, StatusCode::OK);
+            assert!(body["blockers"].as_u64().unwrap() > 0);
+        }
+        #[cfg(not(unix))] assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        let goals = pharos_goals::GoalsStore::open_node_path(&dir.path().join("goals-test.sqlite3")).unwrap();
+        let real = Arc::new(crate::services::RealSessionService::with_live_adapter_on_host(
+            "fixture-owner", Box::new(FixtureAdapter {replies:Arc::new(std::sync::atomic::AtomicUsize::new(0)), sends:Arc::new(std::sync::atomic::AtomicUsize::new(0))}),
+            goals, state.events.clone(), "codex"));
+        real.enable_client_update_admission();
+        state.sessions = real.clone();
+        state.native_sessions = Some(real);
+        state.approvals.record(pharos_api::ApprovalRequest {
+            approval_id:"fixture-approval".into(), session_id:"fixture-session".into(), native:Default::default(),
+            kind:pharos_api::ApprovalKind::ToolPermission {tool_name:"fixture".into(), params:serde_json::json!({}), explanation:None},
+            available_choices:None,
+        }).await.unwrap();
+        let app = crate::node_router(state);
+        let (status, body) = request(&app, "GET", "/api/v1/node/update-status", "").await;
+        #[cfg(unix)] {
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(body["protocol"], "host-activity-v1");
+            assert_eq!(body["processId"], std::process::id());
+            assert_eq!(body["hostId"], "fixture-owner");
+            assert_eq!(body["blockers"], 1);
+            assert!(body.get("approvals").is_none());
+        }
+        #[cfg(not(unix))] assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     }
 // Insert inside pharos-http::node::tests; no production hook or DispatchPermit access.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

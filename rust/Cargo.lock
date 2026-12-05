@@ -4967,6 +4967,7 @@ dependencies = [
  "pharos-api",
  "pharos-goals",
  "pharos-hitl",
+ "pharos-platform",
  "pharos-protocol",
  "pharos-replica",
  "pharos-store-schema",

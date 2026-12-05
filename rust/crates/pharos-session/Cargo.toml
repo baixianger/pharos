@@ -9,6 +9,7 @@ description = "RFC-007 S2: Session service over dyn SessionAdapter + progress/ap
 [dependencies]
 pharos-api = { workspace = true }
 pharos-protocol = { workspace = true }
+pharos-platform = { workspace = true }
 pharos-agent-session.workspace = true
 parking_lot = "0.12.5"
 pharos-goals = { path = "../pharos-goals" }

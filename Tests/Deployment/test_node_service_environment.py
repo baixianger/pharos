@@ -1,5 +1,7 @@
 """Homebrew must retain the caller's configuration namespace."""
 import os
+import json
+import plistlib
 import pty
 from pathlib import Path
 import subprocess
@@ -9,6 +11,128 @@ import unittest
 
 
 class NodeServiceEnvironmentTests(unittest.TestCase):
+    def test_update_inspect_homebrew_requires_matching_formula_service(self):
+        source = Path(__file__).resolve().parents[2] / 'Scripts/pharos-node'
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            self.simulate_macos(root)
+            bindir = root / 'opt/pharos/bin'
+            bindir.mkdir(parents=True)
+            helper = bindir / 'pharos-node'
+            helper.write_bytes(source.read_bytes())
+            helper.chmod(0o700)
+            libexec = bindir.parent / 'libexec/bin'
+            libexec.mkdir(parents=True)
+            (libexec / 'pharos').symlink_to(sys.executable)
+            node = root / 'Library/Application Support/PharosNode'
+            node.mkdir(parents=True)
+            agents = root / 'Library/LaunchAgents'
+            agents.mkdir(parents=True)
+            plist = agents / 'homebrew.mxcl.pharos.plist'
+            plist.write_bytes(plistlib.dumps({'Label': 'homebrew.mxcl.pharos',
+                                             'ProgramArguments': [str(helper), 'run']}))
+            (root / 'brew').write_text('#!/bin/sh\nprintf "%s\\n" "$PHAROS_TEST_PREFIX"\n')
+            (root / 'brew').chmod(0o700)
+            (root / 'launchctl').write_text('#!/bin/sh\ncase "$2" in gui/*/homebrew.mxcl.pharos) printf "program = %s\\nstate = running\\n" "$PHAROS_TEST_PROGRAM";; gui/*/*) exit 1;; gui/*) exit 0;; *) exit 1;; esac\n')
+            (root / 'launchctl').chmod(0o700)
+            env = os.environ.copy()
+            env.pop('PHAROS_SERVICE_MANAGER', None)
+            env.update(HOME=str(root), PATH=str(root) + ':' + env.get('PATH', ''),
+                       PHAROS_BINARY=str(libexec / 'pharos'), PHAROS_NODE_HOME=str(node),
+                       PHAROS_SERVICE_HELPER_EXPECTED_PATH=str(helper), PHAROS_TEST_PROGRAM=str(helper),
+                       PHAROS_TEST_PREFIX=str(bindir.parent))
+            result = subprocess.run(['bash', str(helper), 'update-inspect'], env=env,
+                                    capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout)['manager'], 'homebrew')
+            env['PHAROS_TEST_PREFIX'] = str(root / 'other')
+            result = subprocess.run(['bash', str(helper), 'update-inspect'], env=env,
+                                    capture_output=True, text=True, timeout=10)
+            self.assertNotEqual(result.returncode, 0)
+
+    def test_update_inspect_accepts_only_matching_launchd_service(self):
+        source = Path(__file__).resolve().parents[2] / 'Scripts/pharos-node'
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            self.simulate_macos(root)
+            helper = root / 'pharos-node'
+            helper.write_bytes(source.read_bytes())
+            helper.chmod(0o700)
+            node = root / 'node'
+            node.mkdir()
+            agents = root / 'Library/LaunchAgents'
+            agents.mkdir(parents=True)
+            service = agents / 'me.pai.pharos.node.plist'
+            launchctl = root / 'launchctl'
+            launchctl.write_text('#!/bin/sh\ncase "$2" in gui/*/me.pai.pharos.node) printf "program = %s\\nstate = running\\nPHAROS_NODE_HOME => %s\\nPHAROS_BINARY => %s\\n" "$PHAROS_TEST_PROGRAM" "$PHAROS_NODE_HOME" "$PHAROS_TEST_BINARY";; gui/*/*) exit 1;; gui/*) exit 0;; *) exit 1;; esac\n')
+            launchctl.chmod(0o700)
+            env = os.environ.copy()
+            env.update(HOME=str(root), PATH=str(root) + ':' + env.get('PATH', ''),
+                       PHAROS_BINARY=sys.executable, PHAROS_NODE_HOME=str(node),
+                       PHAROS_SERVICE_HELPER_EXPECTED_PATH=str(helper), PHAROS_TEST_PROGRAM=str(helper),
+                       PHAROS_TEST_BINARY=sys.executable)
+            data = {'Label': 'me.pai.pharos.node', 'ProgramArguments': [str(helper), 'run'],
+                    'EnvironmentVariables': {'PHAROS_NODE_HOME': str(node), 'PHAROS_BINARY': sys.executable}}
+            service.write_bytes(plistlib.dumps(data))
+            def inspect():
+                return subprocess.run(['bash', str(helper), 'update-inspect'], env=env,
+                                      capture_output=True, text=True, timeout=10)
+            result = inspect()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout), {'configured': True, 'running': True,
+                             'manager': 'launchd', 'nodeHome': str(node), 'serviceId': 'me.pai.pharos.node'})
+            linked_helper = root / 'path-helper'
+            linked_binary = root / 'path-binary'
+            linked_helper.symlink_to(helper)
+            linked_binary.symlink_to(sys.executable)
+            data['ProgramArguments'][0] = str(linked_helper)
+            data['EnvironmentVariables']['PHAROS_BINARY'] = str(linked_binary)
+            service.write_bytes(plistlib.dumps(data))
+            env['PHAROS_TEST_PROGRAM'] = str(linked_helper)
+            env['PHAROS_TEST_BINARY'] = str(linked_binary)
+            result = inspect()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            data['ProgramArguments'][0] = '/unrelated/helper'
+            service.write_bytes(plistlib.dumps(data))
+            self.assertNotEqual(inspect().returncode, 0)
+            data['ProgramArguments'][0] = str(helper)
+            data['EnvironmentVariables']['PHAROS_BINARY'] = sys.executable
+            service.write_bytes(plistlib.dumps(data))
+            env['PHAROS_TEST_PROGRAM'] = str(helper) + '-other'
+            self.assertNotEqual(inspect().returncode, 0)
+
+    def test_update_inspect_systemd_checks_service_identity(self):
+        source = Path(__file__).resolve().parents[2] / 'Scripts/pharos-node'
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            (root / 'uname').write_text('#!/bin/sh\necho Linux\n')
+            (root / 'uname').chmod(0o700)
+            helper = root / 'pharos-node'
+            helper.write_bytes(source.read_bytes())
+            helper.chmod(0o700)
+            node = root / 'node'
+            node.mkdir()
+            unit = root / '.config/systemd/user/pharos-node.service'
+            unit.parent.mkdir(parents=True)
+            unit.write_text(f'# Pharos Node home: {node}\n[Service]\nExecStart="{helper}" run\nEnvironment="PHAROS_NODE_HOME={node}"\nEnvironment="PHAROS_BINARY={sys.executable}"\n')
+            systemctl = root / 'systemctl'
+            systemctl.write_text('#!/bin/sh\nprintf "LoadState=loaded\\nActiveState=active\\nFragmentPath=%s\\nExecStart={ path=%s ; argv[]=%s run ; }\\nEnvironment=PHAROS_NODE_HOME=%s PHAROS_BINARY=%s\\n" "$PHAROS_TEST_UNIT" "$PHAROS_TEST_HELPER" "$PHAROS_TEST_HELPER" "$PHAROS_NODE_HOME" "$PHAROS_BINARY"\n')
+            systemctl.chmod(0o700)
+            env = os.environ.copy()
+            env.pop('PHAROS_SERVICE_MANAGER', None)
+            env.update(HOME=str(root), XDG_CONFIG_HOME=str(root / '.config'),
+                       PATH=str(root) + ':' + env.get('PATH', ''), PHAROS_BINARY=sys.executable,
+                       PHAROS_NODE_HOME=str(node), PHAROS_SERVICE_HELPER_EXPECTED_PATH=str(helper),
+                       PHAROS_TEST_UNIT=str(unit), PHAROS_TEST_HELPER=str(helper))
+            def inspect():
+                return subprocess.run(['bash', str(helper), 'update-inspect'], env=env,
+                                      capture_output=True, text=True, timeout=10)
+            result = inspect()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout)['manager'], 'systemd')
+            env['PHAROS_TEST_HELPER'] = '/unrelated'
+            self.assertNotEqual(inspect().returncode, 0)
+
     def test_setup_refuses_both_homebrew_service_labels(self):
         helper = Path(__file__).resolve().parents[2] / 'Scripts/pharos-node'
         with tempfile.TemporaryDirectory() as scratch:

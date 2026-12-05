@@ -225,9 +225,20 @@ impl Drop for ActiveRequestGuard<'_> {
     }
 }
 
+struct ClientUpdateOutcome<'a> { latch: &'a std::sync::atomic::AtomicBool, completed: bool }
+impl Drop for ClientUpdateOutcome<'_> {
+    fn drop(&mut self) {
+        if !self.completed { self.latch.store(true, std::sync::atomic::Ordering::Release); }
+    }
+}
+
 /// A fair adapter lock keeps concurrent turn waits from starving questions,
 /// replies and interrupts; goals, lifecycle and events remain separate.
 pub struct AdapterSessionService {
+    client_update_admission: std::sync::atomic::AtomicBool,
+    client_update_uncertain: std::sync::atomic::AtomicBool,
+    #[cfg(test)]
+    test_client_activity: Mutex<Option<Box<dyn Fn() -> Result<Box<dyn Send>, ()> + Send + Sync>>>,
     adapter: FairMutex<Box<dyn SessionAdapter>>,
     sessions: Mutex<HashMap<String, SessionRecord>>,
     send_gates: Mutex<HashMap<String, Arc<Mutex<()>>>>,
@@ -251,6 +262,10 @@ impl AdapterSessionService {
             LifecycleStore::open_in_memory().expect("in-memory session lifecycle sqlite store"),
         );
         Self {
+            client_update_admission: std::sync::atomic::AtomicBool::new(false),
+            client_update_uncertain: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(test)]
+            test_client_activity: Mutex::new(None),
             adapter: FairMutex::new(adapter),
             sessions: Mutex::new(HashMap::new()),
             send_gates: Mutex::new(HashMap::new()),
@@ -261,6 +276,30 @@ impl AdapterSessionService {
             machine_id: machine_id.into(),
             agent_type: agent_type.into(),
         }
+    }
+
+    pub fn enable_client_update_admission(&self) {
+        #[cfg(unix)]
+        self.client_update_admission.store(true, std::sync::atomic::Ordering::Release);
+    }
+    fn client_activity(&self) -> Result<Option<Box<dyn Send>>, SessionError> {
+        if !self.client_update_admission.load(std::sync::atomic::Ordering::Acquire) { return Ok(None); }
+        #[cfg(test)]
+        if let Some(acquire) = self.test_client_activity.lock().map_err(|_| SessionError::new("test activity lock"))?.as_ref() {
+            return acquire().map(Some).map_err(|_| SessionError::new("client update in progress or activity lease unavailable"));
+        }
+        pharos_platform::ClientActivityLease::acquire().map(|lease| Some(Box::new(lease) as Box<dyn Send>))
+            .map_err(|_| SessionError::new("client update in progress or activity lease unavailable"))
+    }
+    pub fn client_update_blockers(&self) -> Result<usize, SessionError> {
+        if !self.client_update_admission.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(SessionError::new("client update admission unavailable"));
+        }
+        let sessions = self.sessions.lock().map_err(|_| SessionError::new("sessions lock"))?;
+        let active = sessions.values().filter(|r| !matches!(r.summary.status, SessionActivityStatus::Idle | SessionActivityStatus::Stopped)).count();
+        drop(sessions);
+        let uncertain = usize::from(self.client_update_uncertain.load(std::sync::atomic::Ordering::Acquire));
+        self.lifecycle.client_update_blockers()?.checked_add(active).and_then(|v| v.checked_add(uncertain)).ok_or_else(|| SessionError::Storage("client update blocker count overflow".into()))
     }
 
     /// Interrupt only the active turn created by this exact local request.
@@ -275,6 +314,7 @@ impl AdapterSessionService {
     /// active and adapter locks fence the provider target; the lifecycle SQL
     /// claim commits before the call and releases its DB mutex before dispatch.
     pub fn durable_interrupt(&self, session_id: &str, request_id: &str, operation_id: &str) -> Result<crate::lifecycle_store::InterruptReceipt, SessionError> {
+        let _client_activity = self.client_activity()?;
         use crate::lifecycle_store::InterruptState;
         if request_id == operation_id || [session_id,request_id,operation_id].iter().any(|v| v.is_empty() || v.len()>128 || v.chars().any(char::is_control)) { return Err(SessionError::InvalidRequest("invalid interrupt identifier".into())); }
         let admitted = self.lifecycle.admit_interrupt(operation_id, session_id, request_id)?;
@@ -431,6 +471,7 @@ impl AdapterSessionService {
         session_id: &str,
         mode_override: Option<&str>,
     ) -> Result<SessionSummary, SessionError> {
+        let _client_activity = self.client_activity()?;
         let gate = self.send_gate(session_id);
         let _guard = gate.try_lock().map_err(|_| SessionError::SessionActive {
             session_id: session_id.to_owned(),
@@ -579,6 +620,7 @@ impl AdapterSessionService {
         {
             return Err(SessionError::new("cannot prove Claude session was never submitted"));
         }
+        let mut update_outcome = ClientUpdateOutcome { latch: &self.client_update_uncertain, completed: false };
         let (started, observed_native) = {
             let mut adapter = self.adapter.lock();
             let request = StartSessionRequest {
@@ -672,6 +714,7 @@ impl AdapterSessionService {
             })?;
 
         emit_session_updated(self.events.as_ref(), summary.clone());
+        update_outcome.completed = true;
         Ok(summary)
     }
 
@@ -864,6 +907,7 @@ impl AdapterSessionService {
     /// Never fakes success: an adapter without a mid-session mode channel
     /// returns its explicit error as [`SessionError::Adapter`].
     pub fn set_session_mode(&self, session_id: &str, mode: &str) -> Result<(), SessionError> {
+        let _client_activity = self.client_activity()?;
         let adapter_sid = self.resolve_adapter_session_id(session_id);
         let mut adapter = self.adapter.lock();
         adapter
@@ -875,6 +919,7 @@ impl AdapterSessionService {
     /// (REPORT §9 Phase 3). The HTTP layer applies them to its `SurfaceHub`;
     /// this service stays transport-only and never fabricates section data.
     pub fn take_surface_ingest(&self) -> Result<Vec<pharos_api::SurfaceIngestItem>, SessionError> {
+        let _client_activity = self.client_activity()?;
         let mut adapter = self.adapter.lock();
         Ok(adapter.take_surface_ingest())
     }
@@ -1128,6 +1173,8 @@ impl AdapterSessionService {
         instance: Option<&str>,
         model: Option<&str>,
     ) -> Result<SessionSummary, SessionError> {
+        let _client_activity = self.client_activity()?;
+        let mut update_outcome = ClientUpdateOutcome { latch: &self.client_update_uncertain, completed: false };
         let (started, adapter_native_id, agent_type) = {
             let mut adapter = self.adapter.lock();
             let agent_type = instance
@@ -1229,6 +1276,7 @@ impl AdapterSessionService {
             self.lifecycle.mark_claude_unsubmitted(&summary.session_id)?;
         }
         emit_session_updated(self.events.as_ref(), summary.clone());
+        update_outcome.completed = true;
         Ok(summary)
     }
 }
@@ -1359,6 +1407,7 @@ impl SessionService for AdapterSessionService {
         session_id: &str,
         request: SendSessionMessageRequest,
     ) -> Result<CanonicalTurn, SessionError> {
+        let _client_activity = self.client_activity()?;
         if let Some(request_id) = request.request_id.as_ref() {
             if request_id.is_empty() || request_id.len() > 128 {
                 return Err(SessionError::InvalidRequest("invalid request id".into()));
@@ -1436,6 +1485,9 @@ impl SessionService for AdapterSessionService {
         // Do not hold the adapter lock across the whole turn: a provider can
         // ask a question mid-turn, and the web layer must be able to poll that
         // frame and deliver the human's answer while the turn is still open.
+        // A failed or interrupted submission can have reached the provider even
+        // when no durable receipt was written (for example, an unkeyed send).
+        let mut update_outcome = ClientUpdateOutcome { latch: &self.client_update_uncertain, completed: false };
         let send_result = {
             let mut adapter = self.adapter.lock();
             adapter.send_prompt(&adapter_sid, &request.text, PromptMode::Queue)
@@ -1660,10 +1712,12 @@ impl SessionService for AdapterSessionService {
         } else {
             emit_turn_completed(self.events.as_ref(), turn.clone());
         }
+        update_outcome.completed = receipt_terminal_state(turn.status) == "terminal";
         Ok(turn)
     }
 
     fn steer(&self, session_id: &str, request: SteerSessionRequest) -> Result<(), SessionError> {
+        let _client_activity = self.client_activity()?;
         let adapter_sid = self.resolve_adapter_session_id(session_id);
         let mut adapter = self.adapter.lock();
         adapter
@@ -1685,6 +1739,7 @@ impl SessionService for AdapterSessionService {
     }
 
     fn take_native_questions(&self) -> Result<Vec<NativeQuestionRequest>, SessionError> {
+        let _client_activity = self.client_activity()?;
         let mut frames = self.adapter.lock().take_native_questions();
         let sessions = self
             .sessions
@@ -1707,6 +1762,7 @@ impl SessionService for AdapterSessionService {
     }
 
     fn take_withdrawn_native(&self) -> Result<Vec<String>, SessionError> {
+        let _client_activity = self.client_activity()?;
         let mut adapter = self.adapter.lock();
         Ok(adapter.take_withdrawn_native())
     }
@@ -1716,6 +1772,7 @@ impl SessionService for AdapterSessionService {
         request: &NativeQuestionRequest,
         reply: serde_json::Value,
     ) -> Result<(), SessionError> {
+        let _client_activity = self.client_activity()?;
         let mut routed = request.clone();
         routed.session_id = self.resolve_adapter_session_id(&request.session_id);
         let mut adapter = self.adapter.lock();
@@ -1729,6 +1786,7 @@ impl SessionService for AdapterSessionService {
         request: &NativeQuestionRequest,
         reply: serde_json::Value,
     ) -> Result<pharos_agent_session::NativeReplyDelivery, SessionError> {
+        let _client_activity = self.client_activity()?;
         let mut routed = request.clone();
         routed.session_id = self.resolve_adapter_session_id(&request.session_id);
         let mut adapter = self.adapter.lock();
@@ -1738,6 +1796,7 @@ impl SessionService for AdapterSessionService {
     }
 
     fn take_progress_updates(&self) -> Result<Vec<(String, SessionProgress)>, SessionError> {
+        let _client_activity = self.client_activity()?;
         let mut adapter = self.adapter.lock();
         Ok(adapter.take_progress_updates())
     }
@@ -1780,6 +1839,7 @@ impl SessionService for AdapterSessionService {
         session_id: &str,
         request: SessionLifecycleRequest,
     ) -> Result<SessionLifecycleResponse, SessionError> {
+        let _client_activity = self.client_activity()?;
         let fingerprint = Self::validate_lifecycle_request(
             session_id,
             SessionLifecycleAction::Archive,
@@ -1881,6 +1941,7 @@ impl SessionService for AdapterSessionService {
             });
         }
 
+        let mut update_outcome = ClientUpdateOutcome { latch: &self.client_update_uncertain, completed: false };
         {
             let mut adapter = self.adapter.lock();
             adapter
@@ -1933,6 +1994,7 @@ impl SessionService for AdapterSessionService {
         if let Some(summary) = updated_summary {
             emit_session_updated(self.events.as_ref(), summary);
         }
+        update_outcome.completed = true;
         Ok(response)
     }
 
@@ -1941,6 +2003,7 @@ impl SessionService for AdapterSessionService {
         session_id: &str,
         request: SessionLifecycleRequest,
     ) -> Result<SessionLifecycleResponse, SessionError> {
+        let _client_activity = self.client_activity()?;
         let fingerprint = Self::validate_lifecycle_request(
             session_id,
             SessionLifecycleAction::Restore,
@@ -2015,6 +2078,7 @@ impl SessionService for AdapterSessionService {
             return Ok(response);
         }
 
+        let mut update_outcome = ClientUpdateOutcome { latch: &self.client_update_uncertain, completed: false };
         {
             let mut adapter = self.adapter.lock();
             adapter
@@ -2062,6 +2126,7 @@ impl SessionService for AdapterSessionService {
         if let Some(summary) = updated_summary {
             emit_session_updated(self.events.as_ref(), summary);
         }
+        update_outcome.completed = true;
         Ok(response)
     }
 
@@ -2070,6 +2135,7 @@ impl SessionService for AdapterSessionService {
         session_id: &str,
         request: SessionLifecycleRequest,
     ) -> Result<SessionLifecycleResponse, SessionError> {
+        let _client_activity = self.client_activity()?;
         let fingerprint =
             Self::validate_lifecycle_request(session_id, SessionLifecycleAction::Delete, &request)?;
         let lifecycle_gate = self.send_gate(session_id);
@@ -2156,6 +2222,7 @@ impl SessionService for AdapterSessionService {
             });
         }
 
+        let mut update_outcome = ClientUpdateOutcome { latch: &self.client_update_uncertain, completed: false };
         {
             let mut adapter = self.adapter.lock();
             let _ = adapter
@@ -2191,6 +2258,7 @@ impl SessionService for AdapterSessionService {
         }
 
         emit_session_deleted(self.events.as_ref(), session_id, caps.delete.permanent);
+        update_outcome.completed = true;
         Ok(response)
     }
 }
@@ -2338,6 +2406,63 @@ pub mod testutil {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    #[test]
+    fn update_admission_holds_during_turn_and_rejects_before_receipt() {
+        use std::sync::{mpsc, atomic::{AtomicUsize, Ordering}};
+        struct Activity(Arc<Mutex<(usize, bool)>>);
+        impl Drop for Activity { fn drop(&mut self) { self.0.lock().unwrap().0 -= 1; } }
+        struct Blocking { inner: FakeAdapter, entered: mpsc::Sender<()>, release: mpsc::Receiver<()>, starts: Arc<AtomicUsize>, sends: Arc<AtomicUsize> }
+        impl SessionAdapter for Blocking {
+            fn kind(&self) -> pharos_protocol::AdapterKind { self.inner.kind() }
+            fn manifest(&self) -> pharos_api::AdapterManifest { self.inner.manifest() }
+            fn start_session(&mut self, r: StartSessionRequest) -> Result<pharos_agent_session::StartedSession, AdapterError> { self.starts.fetch_add(1,Ordering::SeqCst); self.inner.start_session(r) }
+            fn send_prompt(&mut self,s:&str,p:&str,m:PromptMode)->Result<pharos_agent_session::StartedTurn,AdapterError> { self.sends.fetch_add(1,Ordering::SeqCst); self.inner.send_prompt(s,p,m) }
+            fn wait_turn(&mut self,s:&str,t:&str,d:Duration)->Result<pharos_agent_session::TurnOutcome,AdapterError> { self.entered.send(()).unwrap(); self.release.recv().unwrap(); self.inner.wait_turn(s,t,d) }
+            fn read_turns(&mut self,s:&str)->Result<Vec<pharos_agent_session::TurnOutcome>,AdapterError> { self.inner.read_turns(s) }
+            fn interrupt(&mut self,s:&str)->Result<pharos_agent_session::InterruptOutcome,AdapterError> { self.inner.interrupt(s) }
+            fn close(&mut self) {}
+        }
+        let tmp = tempdir().unwrap(); let (entered_tx, entered_rx)=mpsc::channel(); let (release_tx,release_rx)=mpsc::channel();
+        let starts=Arc::new(AtomicUsize::new(0));let sends=Arc::new(AtomicUsize::new(0));
+        let service=Arc::new(AdapterSessionService::new(Box::new(Blocking{inner:FakeAdapter::new("s"),entered:entered_tx,release:release_rx,starts:starts.clone(),sends:sends.clone()}),GoalsStore::open_path(&tmp.path().join("goals.db")).unwrap(),Arc::new(RecordingEventSink::default()),"host","codex"));
+        assert!(service.client_update_blockers().is_err());
+        let state=Arc::new(Mutex::new((0usize,false)));let shared=state.clone();
+        *service.test_client_activity.lock().unwrap()=Some(Box::new(move || { let mut s=shared.lock().unwrap(); if s.1{return Err(())};s.0+=1;Ok(Box::new(Activity(shared.clone()))) }));
+        service.enable_client_update_admission();
+        service.start_session("/work",None).unwrap();
+        let worker=service.clone();let join=std::thread::spawn(move || worker.send_message("s",SendSessionMessageRequest{text:"hi".into(),request_id:Some("one".into())}));
+        entered_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        { let s=state.lock().unwrap(); assert_eq!(s.0,1); assert!(!s.1); } // exclusive cannot be acquired while shared is held
+        release_tx.send(()).unwrap();join.join().unwrap().unwrap();
+        { let mut s=state.lock().unwrap(); assert_eq!(s.0,0);s.1=true; }
+        assert!(service.start_session("/work",None).is_err());
+        assert!(service.send_message("s",SendSessionMessageRequest{text:"no".into(),request_id:Some("blocked".into())}).is_err());
+        assert!(service.request_receipt("s","blocked").unwrap().is_none());
+        assert_eq!(starts.load(Ordering::SeqCst),1);assert_eq!(sends.load(Ordering::SeqCst),1);
+        state.lock().unwrap().1=false;service.start_session("/work",None).unwrap();
+        assert_eq!(starts.load(Ordering::SeqCst),2);
+    }
+    #[cfg(unix)]
+    #[test]
+    fn failed_provider_start_latches_maintenance_blocker() {
+        struct FailStart(FakeAdapter);
+        impl SessionAdapter for FailStart {
+            fn kind(&self)->pharos_protocol::AdapterKind { self.0.kind() }
+            fn manifest(&self)->pharos_api::AdapterManifest { self.0.manifest() }
+            fn start_session(&mut self,_:StartSessionRequest)->Result<pharos_agent_session::StartedSession,AdapterError> { Err(AdapterError::new("connection lost")) }
+            fn send_prompt(&mut self,s:&str,p:&str,m:PromptMode)->Result<pharos_agent_session::StartedTurn,AdapterError> { self.0.send_prompt(s,p,m) }
+            fn wait_turn(&mut self,s:&str,t:&str,d:Duration)->Result<pharos_agent_session::TurnOutcome,AdapterError> { self.0.wait_turn(s,t,d) }
+            fn read_turns(&mut self,s:&str)->Result<Vec<pharos_agent_session::TurnOutcome>,AdapterError> { self.0.read_turns(s) }
+            fn interrupt(&mut self,s:&str)->Result<pharos_agent_session::InterruptOutcome,AdapterError> { self.0.interrupt(s) }
+            fn close(&mut self) {}
+        }
+        let tmp=tempdir().unwrap();let service=AdapterSessionService::new(Box::new(FailStart(FakeAdapter::new("s"))),GoalsStore::open_path(&tmp.path().join("goals.db")).unwrap(),Arc::new(RecordingEventSink::default()),"host","codex");
+        *service.test_client_activity.lock().unwrap()=Some(Box::new(|| Ok(Box::new(()))));service.enable_client_update_admission();
+        assert_eq!(service.client_update_blockers().unwrap(),0);
+        assert!(service.start_session("/work",None).is_err());
+        assert!(service.client_update_blockers().unwrap()>0);
+    }
     #[test]
     fn request_receipt_nonterminal_provider_result_stays_uncertain() {
         for status in [
