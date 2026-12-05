@@ -96,7 +96,15 @@ async fn cli(base: &str, token: &Path, home: &Path, args: &[&str]) -> Output {
     let args: Vec<_> = args.iter().map(|s| s.to_string()).collect();
     tokio::task::spawn_blocking(move || {
         let phase = safe_cli_phase(&args);
-        let output = Command::new(env!("CARGO_BIN_EXE_pharos"))
+        let binary = match std::env::var_os("PHAROS_PAIRING_TEST_CLI") {
+            Some(path) => {
+                let path = std::path::PathBuf::from(path);
+                assert!(path.is_absolute() && path.is_file(), "PHAROS_PAIRING_TEST_CLI must be an absolute regular file");
+                path
+            }
+            None => std::path::PathBuf::from(env!("CARGO_BIN_EXE_pharos")),
+        };
+        let output = Command::new(binary)
             .env_clear()
             .env("HOME", home)
             .args(args)

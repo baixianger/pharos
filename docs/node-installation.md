@@ -1,10 +1,10 @@
 ---
-summary: Install the signed and notarized Apple Silicon Node on macOS 13+, enroll once, and keep it running through a per-user background service; uninstall preserves identity and data.
+summary: Install and upgrade the signed Apple Silicon CLI, Node and TUI on macOS 13+, preserving the Node identity and service data.
 ---
 
 # Install Node
 
-Apple Silicon, macOS 13 or later. Pick one installation method. This installs Pharos Node; provider CLIs and their accounts remain separate.
+Apple Silicon, macOS 13 or later. Pick one installation method. This installs the Pharos CLI and Node; the 2.0.3 package also includes the TUI and update command. Provider CLIs and their accounts remain separate.
 
 ## Shell
 
@@ -39,6 +39,33 @@ Setup opens the Server's device sign-in page and prints a short verification cod
 The service starts at login, restarts after a crash and reconnects after network loss. Closing the terminal leaves it running. Setup reports online only after local health, an authenticated Server heartbeat and a Server credential check pass. The first heartbeat can take about 45 seconds. A failed or pending setup is not an online Node.
 
 This Server-connected installer uses outbound WSS and does not start the separate paired-machine control transport. Remote capabilities and authorized directories keep their existing local policy; setup enables none. The service policy is `~/Library/Application Support/PharosNode/node-policy.json`. Provider and macOS permissions remain explicit. Shell installations need an existing `node` executable on their service `PATH` for JavaScript quota readers; other Node functions do not require Node.js.
+
+## Upgrade
+
+Version 2.0.2 does not have `pharos update`. To upgrade to 2.0.3, complete current work and stop the Node, then use the original installation method. For Homebrew, run `brew upgrade baixianger/pharos/pharos`. For a shell installation, run:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/baixianger/pharos/main/Scripts/install.sh | PHAROS_INSTALL_ONLY=1 sh
+```
+
+Then run `pharos-node start` and `pharos-node status`. Preserve the existing Node data and identity. New shell and Homebrew packages record their installation owner.
+
+From 2.0.3 onward, check without changing the installation:
+
+```sh
+pharos update --check
+```
+
+When you have chosen to upgrade and current work has finished:
+
+```sh
+pharos-node stop
+pharos update --apply
+pharos-node start
+pharos-node status
+```
+
+`--apply` asks for confirmation and uses the recorded installation method. If the Node is running or its offline state cannot be proved, the update is deferred; it does not stop or restart the service for you. `--apply --yes` is available after explicit approval.
 
 ## Manage
 
