@@ -44,12 +44,29 @@ fn confirmed_update_defers_before_network_or_manager_when_owner_is_running() {
     let lock_path=temp.path().join("host.lock");
     let lock=fs::OpenOptions::new().read(true).write(true).create_new(true).open(&lock_path).unwrap();
     lock.try_lock().unwrap();
-    let output=command(&executable,temp.path()).env("PHAROS_TEST_DAEMON_LOCK",&lock_path)
-        .args(["update","--apply","--yes"]).output().unwrap();
-    assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stderr));
-    let value:Value=serde_json::from_slice(&output.stdout).unwrap();assert_eq!(value["status"],"deferred");
-    assert!(value["reason"].as_str().unwrap().contains("Continue current work"));
+    for args in [vec!["update","--yes"], vec!["update","--apply","--yes"]] {
+        let output=command(&executable,temp.path()).env("PHAROS_TEST_DAEMON_LOCK",&lock_path)
+            .args(args).output().unwrap();
+        assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stderr));
+        let value:Value=serde_json::from_slice(&output.stdout).unwrap();assert_eq!(value["status"],"deferred");
+        assert!(value["reason"].as_str().unwrap().contains("Continue current work"));
+    }
     assert_eq!(fs::read_to_string(temp.path().join("MANIFEST.json")).unwrap(),"{\"release\":\"2.0.3\"}");
     assert!(!temp.path().join("cache").exists());
     drop(lock);
+}
+
+#[test]
+fn bare_update_requires_approval_while_check_remains_read_only() {
+    let temp=tempfile::tempdir().unwrap();let executable=package(temp.path());
+    // Explicit target avoids network access. No manager/service may run before approval.
+    let output=command(&executable,temp.path()).args(["update","--to","999.0.0"]).output().unwrap();
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("in a terminal to confirm"));
+    let check=command(&executable,temp.path()).args(["update","--check","--to","999.0.0"]).output().unwrap();
+    assert!(check.status.success(),"{}",String::from_utf8_lossy(&check.stderr));
+    let value:Value=serde_json::from_slice(&check.stdout).unwrap();
+    assert_eq!(value["status"],"updateAvailable");assert_eq!(value["requiresConfirmation"],true);
+    assert_eq!(fs::read_to_string(temp.path().join("MANIFEST.json")).unwrap(),"{\"release\":\"2.0.3\"}");
 }

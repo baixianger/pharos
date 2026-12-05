@@ -194,6 +194,32 @@ fn router_served_openapi_operations() -> Vec<(&'static str, &'static str, serde_
             }),
         ),
         (
+            "/api/v1/sessions/{sessionId}/messages/live",
+            "post",
+            serde_json::json!({"operationId":"sendLiveSessionMessage", "description":"Owner-only: sends only while this process still owns a live session; never revives it.",
+                "parameters":[{"name":"sessionId","in":"path","required":true,"schema":{"type":"string"}}],
+                "requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","additionalProperties":false,"required":["text"],"properties":{"text":{"type":"string"},"requestId":{"type":["string","null"]}}}}}},
+                "responses":{"200":{"description":"CanonicalTurn"},"400":{"description":"invalidRequest"},"404":{"description":"sessionNotFound"},"422":{"description":"invalid request body"},"502":{"description":"unsupportedOperation"},"503":{"description":"notDispatched or maintenance"}}
+            }),
+        ),
+        (
+            "/api/v1/sessions/{sessionId}/history-page",
+            "get",
+            serde_json::json!({
+                "operationId": "sessionHistoryPage",
+                "parameters": [
+                    {"name":"sessionId","in":"path","required":true,"schema":{"type":"string"}},
+                    {"name":"cursor","in":"query","required":false,"schema":{"type":"string","maxLength":4096}},
+                    {"name":"limit","in":"query","required":false,"schema":{"type":"integer","minimum":1,"maximum":100,"default":30}}
+                ],
+                "responses": {
+                    "200": {"description":"Owner-local chronological history page; nextCursor reads older turns. Native Codex projects user and assistant text only; empty createdAt and turnNumber 0 mean unavailable.", "content":{"application/json":{"schema":{"type":"object","required":["turns","nextCursor","capabilities"],"properties":{"turns":{"type":"array","items":{"type":"object"}},"nextCursor":{"type":["string","null"]},"capabilities":{"type":"object","required":["readHistory","sendMessage"],"properties":{"readHistory":{"type":"boolean"},"sendMessage":{"type":"boolean"}}}}}}}},
+                    "400": {"description":"invalidRequest"}, "404": {"description":"sessionNotFound"},
+                    "502": {"description":"unsupportedOperation"}
+                }
+            }),
+        ),
+        (
             "/api/v1/sessions/{sessionId}/steer",
             "post",
             serde_json::json!({

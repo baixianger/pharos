@@ -221,6 +221,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn node_history_page_returns_bounded_managed_turns() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = build_node_state(NodeOptions {data_dir:dir.path().into(), identity:identity(), session_adapter:SessionAdapterChoice::None}).unwrap();
+        let ledger = pharos_session::LifecycleStore::open_node_path(&dir.path().join("lifecycle.sqlite3")).unwrap();
+        ledger.upsert_session_metadata(&pharos_session::SessionMetadataRecord {session_id:"s".into(),host_id:"fixture-owner".into(),agent_type:"codex".into(),workspace_path:"/tmp".into(),native_id:None,mode:None,model:None,title:"fixture".into(),created_at_ms:1,updated_at_ms:1}).unwrap();
+        for n in 1..=2 {
+            ledger.append_session_turn(&pharos_api::CanonicalTurn {turn_id:format!("t{n}"),session_id:"s".into(),turn_number:n,status:pharos_api::TurnStatus::Completed,created_at:"2026-01-01T00:00:00Z".into(),completed_at:None,assistant_text:vec![],parts:vec![]}).unwrap();
+        }
+        let app = crate::node_router(state);
+        let (status, body) = request(&app,"GET","/api/v1/sessions/s/history-page?limit=1","").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["turns"].as_array().unwrap().len(),1);
+        assert_eq!(body["turns"][0]["turnNumber"],2);
+        assert!(body["nextCursor"].is_string());
+        assert_eq!(body["capabilities"]["sendMessage"],false);
+        let (status, _) = request(&app,"POST","/api/v1/sessions/s/messages/live",r#"{"text":"hello","attachmentIds":["ignored"]}"#).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        let (status, _) = request(&app,"POST","/api/v1/sessions/s/messages/live",r#"{"text":"hello"}"#).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[tokio::test]
     async fn node_update_status_requires_enabled_session_service() {
         let dir = tempfile::tempdir().unwrap();
         let mut state = build_node_state(NodeOptions {data_dir:dir.path().into(), identity:identity(), session_adapter:SessionAdapterChoice::None}).unwrap();

@@ -26,6 +26,7 @@ mod question;
 mod real;
 pub mod real_chat;
 mod real_session;
+mod codex_history;
 pub mod remote_session;
 mod session;
 pub(crate) mod session_queue_worker;

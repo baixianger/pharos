@@ -1001,7 +1001,7 @@ impl SessionService for RealSessionService {
                     // empty canonical history for a known native Session.
                     Err(unsupported_operation(
                         "history",
-                        "native history is not imported into Pharos; only Pharos-managed turns are readable",
+                        "native history is not imported into Pharos; only Pharos-managed turns are readable. Discovery alone does not establish whether the agent is connected",
                     ))
                 } else {
                     Err(error)
@@ -1009,6 +1009,40 @@ impl SessionService for RealSessionService {
             }
             result => result,
         }
+    }
+
+    async fn history_page(&self, session_id: &str, cursor: Option<&str>, limit: usize) -> Result<pharos_api::SessionHistoryPage, PharosApiError> {
+        use pharos_api::{SessionHistoryCapabilities, SessionHistoryPage};
+        if !(1..=100).contains(&limit) || cursor.is_some_and(|c| c.is_empty() || c.len() > 4096) {
+            return Err(PharosApiError::InvalidRequest { message: "invalid history page".into() });
+        }
+        let store = self.queue_store()?;
+        if store.is_deleted(session_id).map_err(map_session_error)? {
+            return Err(PharosApiError::SessionNotFound { id: session_id.into() });
+        }
+        use sha2::{Digest, Sha256};
+        let binding = hex::encode(Sha256::digest(session_id.as_bytes()));
+        if store.get_session_metadata(session_id).map_err(map_session_error)?.is_some() {
+            let prefix = format!("m:{binding}:");
+            let before = cursor.map(|c| c.strip_prefix(&prefix).and_then(|s| s.parse::<i64>().ok())
+                .filter(|n| *n > 0).ok_or_else(|| PharosApiError::InvalidRequest { message: "invalid history cursor".into() })).transpose()?;
+            let (turns, next) = store.session_turns_page(session_id, before, limit).map_err(map_session_error)?;
+            let send = self.live.as_ref().is_some_and(|live| live.owns_live_session(session_id));
+            return Ok(SessionHistoryPage { turns, next_cursor: next.map(|n| format!("{prefix}{n}")), capabilities: SessionHistoryCapabilities { read_history: true, send_message: send } });
+        }
+        let record = store.resolve_discovered_session(session_id).map_err(map_session_error)?
+            .ok_or_else(|| PharosApiError::SessionNotFound { id: session_id.into() })?;
+        if record.agent != "codex" || record.machine_id != "local" {
+            return Err(unsupported_operation("history", "paged history is unavailable for this source"));
+        }
+        let prefix = format!("c:{binding}:");
+        let vendor_cursor = cursor.map(|c| c.strip_prefix(&prefix).filter(|s| !s.is_empty()).ok_or_else(|| PharosApiError::InvalidRequest { message: "invalid history cursor".into() })).transpose()?.map(str::to_owned);
+        let session = session_id.to_owned();
+        let (turns, next) = tokio::task::spawn_blocking(move || super::codex_history::page(
+            std::path::Path::new(&record.source_path), &record.native_id, &session, vendor_cursor.as_deref(), limit,
+        )).await.map_err(|_| unsupported_operation("history", "Codex history reader unavailable"))?
+            .map_err(|reason| unsupported_operation("history", reason))?;
+        Ok(SessionHistoryPage { turns, next_cursor: next.map(|s| format!("{prefix}{s}")), capabilities: SessionHistoryCapabilities { read_history: true, send_message: false } })
     }
 
     async fn send_message(
@@ -1019,6 +1053,13 @@ impl SessionService for RealSessionService {
         let gate = self.submission_gate(session_id);
         let _guard = gate.lock().await;
         self.send_message_unlocked(session_id, request).await
+    }
+
+    async fn send_live_message(&self, session_id: &str, request: SendSessionMessageRequest) -> Result<CanonicalTurn, PharosApiError> {
+        let gate = self.submission_gate(session_id);
+        let _guard = gate.lock().await;
+        let id = session_id.to_owned();
+        self.on_live(move |service| service.send_live_message(&id, request).map_err(map_session_error)).await
     }
 
     async fn steer(
@@ -3512,6 +3553,55 @@ mod tests {
             recorded[0]["result"]["answers"]["env"]["answers"][0],
             "prod"
         );
+    }
+
+    #[tokio::test]
+    async fn history_page_managed_cursor_is_bounded_and_session_scoped() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(LifecycleStore::open_node_path(&dir.path().join("lifecycle.sqlite3")).unwrap());
+        for id in ["one", "two"] {
+            store.upsert_session_metadata(&pharos_session::SessionMetadataRecord {
+                session_id:id.into(), host_id:"owner".into(), agent_type:"codex".into(), workspace_path:"/tmp".into(),
+                native_id:None, mode:None, model:None, title:"fixture".into(), created_at_ms:1, updated_at_ms:1,
+            }).unwrap();
+        }
+        for n in 1..=3 {
+            store.append_session_turn(&CanonicalTurn { turn_id:format!("turn-{n}"),session_id:"one".into(),turn_number:n,
+                status:pharos_api::TurnStatus::Completed,created_at:"2026-01-01T00:00:00Z".into(),completed_at:None,assistant_text:vec![],parts:vec![] }).unwrap();
+        }
+        let service = RealSessionService::unconfigured(goals(dir.path()), EventBus::new(8)).with_lifecycle_store(store);
+        let page = service.history_page("one",None,2).await.unwrap();
+        assert_eq!(page.turns.iter().map(|t| t.turn_number).collect::<Vec<_>>(), [2,3]);
+        assert!(page.capabilities.read_history);
+        assert!(!page.capabilities.send_message);
+        let cursor = page.next_cursor.unwrap();
+        assert!(matches!(service.history_page("two",Some(&cursor),2).await, Err(PharosApiError::InvalidRequest{..})));
+        let older = service.history_page("one",Some(&cursor),2).await.unwrap();
+        assert_eq!(older.turns[0].turn_number,1);
+        assert!(older.next_cursor.is_none());
+    }
+
+    #[tokio::test]
+    async fn discovered_history_reports_capability_without_claiming_connection_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(LifecycleStore::open_node_path(&dir.path().join("lifecycle.sqlite3")).unwrap());
+        store.upsert_discovered_session(&pharos_session::lifecycle_store::DiscoveredSessionRecord {
+            agent: "codex".into(), machine_id: "local".into(), native_id: "fixture".into(),
+            cwd: "/fixture".into(), title: "fixture".into(), model: None,
+            updated_at: "2026-01-01T00:00:00Z".into(), source_path: "/fixture".into(),
+            size: 0, mtime: 0, parse_offset: 0, tokens_used: 0,
+            resume_command: None, resume_command_known: true,
+        }).unwrap();
+        let service = RealSessionService::unconfigured(goals(dir.path()), EventBus::new(8))
+            .with_lifecycle_store(store);
+        let error = service.list_history("discovered:codex:local:fixture").await.unwrap_err();
+        match error {
+            PharosApiError::OperationFailed { message } => {
+                assert!(message.contains("native history is not imported"));
+                assert!(message.contains("does not establish whether the agent is connected"));
+            }
+            other => panic!("expected explicit unsupported history, got {other:?}"),
+        }
     }
 
     #[tokio::test]

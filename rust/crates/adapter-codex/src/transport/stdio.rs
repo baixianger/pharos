@@ -194,18 +194,21 @@ impl StdioAppServer {
 
     fn read_message(&mut self, timeout: Duration) -> Result<Value, AdapterError> {
         let deadline = Instant::now() + timeout;
+        let mut scanned = 0;
         loop {
             // Drain complete buffered frames before polling. Keep partial bytes
             // across timeouts: read_line on a blocking pipe can wait forever
             // even after the RPC deadline and while holding the adapter lock.
-            if let Some(end) = self.fragment.iter().position(|byte| *byte == b'\n') {
+            if let Some(end) = self.fragment[scanned..].iter().position(|byte| *byte == b'\n').map(|n| n + scanned) {
                 let frame: Vec<u8> = self.fragment.drain(..=end).collect();
+                scanned = 0;
                 if frame.iter().all(u8::is_ascii_whitespace) {
                     continue;
                 }
                 return serde_json::from_slice(&frame)
                     .map_err(|error| AdapterError::new(error.to_string()));
             }
+            scanned = self.fragment.len();
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 return Err(AdapterError::new("Codex app-server read timed out"));
@@ -252,7 +255,13 @@ impl StdioAppServer {
                         self.fragment.len()
                     )));
                 }
-                Ok(count) => self.fragment.extend_from_slice(&bytes[..count]),
+                Ok(count) => {
+                    // Bound a single RPC frame, including history responses.
+                    if self.fragment.len().saturating_add(count) > 16 * 1024 * 1024 {
+                        return Err(AdapterError::new("Codex app-server frame exceeds limit"));
+                    }
+                    self.fragment.extend_from_slice(&bytes[..count]);
+                },
                 Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(error) => return Err(AdapterError::new(error.to_string())),
             }
@@ -400,6 +409,13 @@ mod tests {
             "silent pipe blocked observation for {:?}",
             started.elapsed()
         );
+    }
+
+    #[test]
+    fn oversized_provider_frame_fails_explicitly() {
+        let mut server = pipe_server("head -c 16785408 /dev/zero");
+        let error = server.read_message(Duration::from_secs(10)).unwrap_err();
+        assert!(error.message.contains("frame exceeds limit"));
     }
 
     #[test]

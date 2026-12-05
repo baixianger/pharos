@@ -143,7 +143,7 @@ pub(crate) fn maybe_notice(args: &[String]) {
             let last = read_json(&dir.join("notice.json")).and_then(|v| v["shownAt"].as_u64()).unwrap_or(0);
             if now().checked_sub(last).unwrap_or(DAY) >= DAY
                 && atomic_json(&dir, "notice.json", &json!({"shownAt":now()})).is_ok() {
-                eprintln!("Pharos {} -> {} available ({}). {} After approval: pharos update --apply --yes", state.version, latest, state.manager.name(), NOTICE);
+                eprintln!("Pharos {} -> {} available ({}). {} After approval: pharos update --yes", state.version, latest, state.manager.name(), NOTICE);
             }
         }
     }
@@ -237,8 +237,10 @@ fn execute(args: &[String]) -> Result<Value, String> {
         Some(value)
     } else { None };
     let (apply, yes) = match flags.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
-        [] | ["--check"] => (false, false), ["--apply"] => (true, false), ["--apply", "--yes"] => (true, true),
-        _ => return Err("usage: pharos update [--check | --apply [--yes]] [--to VERSION]".into()),
+        ["--check"] => (false, false),
+        [] | ["--apply"] => (true, false),
+        ["--yes"] | ["--apply", "--yes"] => (true, true),
+        _ => return Err("usage: pharos update [--check | --yes] [--to VERSION]".into()),
     };
     let state = installed(&std::env::current_exe().map_err(|_| "Executable unavailable")?)
         .ok_or("Installation ownership unavailable; use the original installer or package manager")?;
@@ -251,7 +253,7 @@ fn execute(args: &[String]) -> Result<Value, String> {
     let available = version(&target) > version(&state.version);
     if !apply || !available { return Ok(json!({"status":if available {"updateAvailable"} else {"upToDate"}, "currentVersion":state.version,"latestVersion":target,"installManager":state.manager.name(),"requiresConfirmation":available,"notice":NOTICE})); }
     if !yes {
-        if !io::stdin().is_terminal() { return Err("Explicit user approval required before --apply --yes".into()); }
+        if !io::stdin().is_terminal() { return Err("Run pharos update in a terminal to confirm; use --yes only after explicit user approval".into()); }
         eprint!("Upgrade Pharos {} to {} using {} and restore its running Node service? [y/N] ", state.version, target, state.manager.name()); let _ = io::stderr().flush();
         let mut answer = String::new(); io::stdin().read_line(&mut answer).map_err(|_| "Cannot read confirmation")?;
         if !matches!(answer.trim(), "y" | "Y" | "yes") { return Ok(json!({"status":"cancelled"})); }

@@ -17,7 +17,7 @@ The TUI is a Rust foreground client delivered and upgraded in the same package a
 | Super Agent | Main conversation and operations console; display available execution progress and confirmations from the Server. |
 | Account and connection | Sign in on demand, select the Server/workspace, and inspect observed connection state. |
 | Machines | Browse Nodes and their observed state. |
-| Sessions | Browse a flat list of the selected Machine’s active Sessions, search by title, project or agent, and load history on selection. |
+| Sessions | Browse the selected Machine’s active Sessions in collapsible project groups, search by title, project or agent, and load supported history on selection. |
 | Channels | Browse Channels and read their messages. |
 | Threads | Expand a Channel, select a child Thread, and read its messages. |
 | Replies | Send human messages in a Channel or Thread using the selected account's Server authorization. |
@@ -39,9 +39,31 @@ LAN discovery supplies address hints, never authorization. The dedicated listene
 
 This data routing and the Node/Server contracts also support the future Tauri client. Ratatui widgets remain terminal-specific; Tauri still needs a Web UI, local credential integration and window lifecycle handling. Do not duplicate backend business state inside either shell.
 
-Load data for the active view and use existing message cursors for older/newer pages. Avoid polling every Session row. The [hosted Session contract](api/hosted-node-sessions.md) supports small metadata reads, but source completeness remains independent and Channel/Thread directory pagination still needs assessment. Session history currently has no paging contract; `historyUnsupported` is an unavailable capability, not an empty transcript. Browsing does not implicitly import, resume, or start an Agent.
+Load data for the active view and use existing message cursors for older/newer pages. Avoid polling every Session row. The [hosted Session contract](api/hosted-node-sessions.md) supports small metadata reads, but source completeness remains independent and Channel/Thread directory pagination still needs assessment. Published 2.0.8 has no Session history paging contract. The next revision adds owner-local paging; Server/LAN paging remains unsupported. `historyUnsupported` is an unavailable capability, not an empty transcript. Browsing does not implicitly import, resume, or start an Agent.
 
 Ratatui with its Crossterm backend handles rendering and input. Use the existing command and API behavior underneath; no additional application framework is required for the first version. Native terminal, Unicode, resize, keyboard, reconnect, authorization, and message-receipt acceptance remain open on each supported platform.
+
+## Sidebar reference and current revision
+
+The next client revision keeps the four top tabs and a persistent list for the selected tab: Super Agents, Channels with child Threads, project-grouped recent Sessions, or Machines. The shared terminal sidebar occupies 24–32 columns when space permits and preserves at least 32 columns for the main content. Project groups collapse with a click or Enter; Agent glyphs carry a short provider name, titles truncate to terminal columns, and the selected tab and row use one shared accent. These source changes are not part of published 2.0.8.
+
+T3 Code and Orca inform provider Session access, native/ACP capabilities, writer ownership and direct/relay routing; see the [functional reference](research/vendor-integration/t3code.md#session-access-reference--2026-12-06). Their GUI stack is not the terminal design reference. No second orchestration model or application framework is introduced.
+
+The next revision defaults to Catppuccin Mocha, using the official Rust palette. `pharos tui --theme nord` selects Nord; `--theme terminal` preserves the terminal's own colors. All panes use the shared `tui_style` module. This is a color preset, not a second UI framework or a downloadable layout skin. The current published client has no theme option.
+
+F1 or the Help control opens context-specific shortcuts. `?` also opens help while browsing; it stays literal text in a message, search or creation form. Escape or F1 closes help, and background clicks do not pass through it. Local views accept Ctrl-R for refresh and Ctrl-N for creation. Machine lists use Tab to switch list/detail focus, arrow keys and Home/End to move, and Enter to select. Existing cloud send, approval, cancellation and uncertain-send protections remain in force.
+
+Discovery, readable history and an attached runtime are separate capabilities. Orca has a [native Codex history reader](https://github.com/stablyai/orca/blob/ec066459a04d0826e1d6b78cd2f1c9e918fe862a/src/main/native-chat/transcript-history/codex/codex-local-history.ts); T3 Code has a [bounded history page policy](https://github.com/pingdotgg/t3code/blob/7d1122630c5b51c93545e9148fba67d10a8d4769/apps/server/src/orchestration-v2/threadHistoryPaging.ts). The next revision adds a read-only native Codex text-history page, verified against the discovered provider ID and canonical source path. It neither resumes the external CLI nor enables sending to it. Native tool/reasoning events are not included in this initial text projection. Managed Sessions advertise sending only when this Node still owns a live runtime; the composer uses a live-only write route that cannot revive a stopped or external Session. These additions are not included in published 2.0.8. A history failure must not be presented as evidence that the Agent is disconnected, and browsing must not resume or take over that Agent.
+
+## Owner-local Session history and input (next revision)
+
+Selecting a local Session requests its latest 30 turns from `GET /api/v1/sessions/{id}/history-page`. Earlier pages use the returned opaque cursor; click Older, press Ctrl-O, or continue scrolling upward at the top. Pages keep chronological order and remove duplicate turn IDs. Switching the selected Session or machine discards older in-flight replies. This count limit does not impose a byte limit on managed persisted turns; native Codex RPC frames have a 16 MiB ceiling.
+
+The bottom message field is always visible. It is editable only when `capabilities.sendMessage` is true for a live Session owned by this Node. Click it or press Tab; Enter sends, Alt-Enter inserts a newline, and paste only inserts text. Escape leaves the field and retains the draft. A draft blocks changing its Session until it has been cleared. Discovered external Sessions and remote routes remain read-only; opening them does not create, resume or attach a runtime.
+
+Local sends use `POST /api/v1/sessions/{id}/messages/live`, which checks current ownership under the lifecycle/send gates and never revives a Session. Before its single POST, the TUI saves a private pending request bound to the Node, Session and request ID. An unknown result blocks another send; Ctrl-G queries the existing receipt. A matching terminal receipt clears the pending record. If the receipt cannot resolve it, inspect the original Session first; with the message field focused, Ctrl-X twice explicitly forgets the checked pending request and retains the draft. The original message may still be running. Other actions cancel the confirmation, and changed pending identities cannot be cleared with an old check. The TUI never automatically resubmits that request. A pending request from another Session does not become the current Session's draft.
+
+These routes are Node owner APIs, not new Server or LAN forwarding contracts. Upgrade the Node together with the TUI; published 2.0.8 does not provide these routes. Native Codex currently projects user and assistant text; tools, reasoning, timestamps and global turn indexes are not provided by this initial projection. Unknown timestamps/indexes use the existing empty-string/zero sentinels. Unsupported providers remain explicit errors.
 
 ## Running the terminal client
 

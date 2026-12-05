@@ -5,6 +5,16 @@ summary: macOS2.0.8 is published with real shell and Homebrew managed-upgrade ac
 # CLI / API / Core components
 
 
+## Session access and terminal revision（2026-12-06，未发布）
+
+| 组件 | 实现方 | 参考与决策 | 回归检查 | 状态与证据 |
+|---|---|---|---|---|
+| 本机 Session 分页 | `pharos-http::codex_history` / `RealSessionService` / `LifecycleStore` | **adopt now** 以原 provider/native ID 和 canonical source 读取 Codex；T3/Orca 仅作功能参考；浏览不 resume | source mismatch、跨 Session cursor、SQL 分页、Codex 原生两页读取、stdio 分片/超限；[合同](tui.md#owner-local-session-history-and-input-next-revision) | **passed** 真实 Codex 0.174 的 installed discovery 来源匹配和两页 Rust reader，无重复 turn ID、无模型调用；[回执](../internal/evidence/client-update-20261205/codex-history-probe-report.json)。完整新 Node HTTP 与该真实历史的端到端 **unverified**；native 初版仅 user/assistant 文本 |
+| 本机 Session 输入 | CLI `tui_local_node` / `tui_local_view`，Node `/messages/live` | **adopt now** Node live ownership 门禁；私有 pending、单次 POST、匹配 receipt；**reject** 外部 writer 隐式接管 | lost response、超限零 POST、草稿保护、锁内状态变化不 revive；新 Node/PTY | **passed** `6dcce7a0` 候选真实 guest Node/Codex 空会话与 PTY：输入框、多行 paste、草稿、退出恢复、归档后 send=false，以及缺失/错误 owner token 的两新路由 401；[回执](../internal/evidence/tui-reference-20261205/functional-runtime/guest-managed-pty-report.json)。CLI 186 通过/2 忽略、Session core 104 通过；[CLI](../internal/evidence/tui-reference-20261205/cli-functional-final-r2.log)、[core](../internal/evidence/tui-reference-20261205/session-core-final.log)。实际模型发送 **unverified**，本次零消息/模型 |
+| 终端视觉与导航 | CLI `tui_style`、Ratatui Tabs / Gauge / Scrollbar | **adopt now** Catppuccin Mocha；保留 Nord/terminal；**reject** 引入 GUI 栈或为模板重建应用 | 真实本机/云端 PTY、鼠标、缩放、帮助隔离、真实额度边界 | **passed** `6dcce7a0` 最终候选本机真实 PTY：主题、32 列侧栏、项目折叠、Agent 标识、帮助隔离、指标和两种缩放；[本机](../internal/evidence/tui-reference-20261205/local-layout-pty-report.json)。云端侧栏仅在旧 `acdc4c40` 候选验证，[云端](../internal/evidence/tui-reference-20261205/cloud-sidebar-pty-report.json)，不作为最终新功能证据 |
+
+上述源码不在已发布 2.0.8 中。Node 与 TUI 必须一同升级；Server/LAN 尚无新 history-page 转发合同，外部原生会话发送未开放。managed 分页限制行数，单条 turn 的字节数未设上限；Codex RPC 帧上限 16 MiB。
+
 ## Managed client upgrade（macOS2.0.8，2026-12-05）
 
 | 组件 | 实现方 | 参考与决策 | 回归检查 | 状态与证据 |
@@ -172,6 +182,7 @@ CI 配置包含 Node 库和 authority marker 丢失回归、默认 tenant / 纯 
 
 These are existing integrations, not new technology selections. Exact transitive Rust versions live in [Cargo.lock](../rust/Cargo.lock). Local source manifests supplied the license/version facts below; this register does not claim a fresh upstream compatibility survey.
 
+- Catppuccin Rust **2.9.1**, MIT：官方 Mocha palette；Nord 官方四个颜色值，MIT。仅采用颜色，未移植 Gemini CLI 组件。T3 Code `7d1122630c5b51c93545e9148fba67d10a8d4769`、Orca `ec066459a04d0826e1d6b78cd2f1c9e918fe862a`、Ratatui templates `5903368da4cfce85144f8efc7070f9c175a8f203` 仅源码研究，未复制产品源码。[功能参考](research/vendor-integration/t3code.md)、[许可](../THIRD_PARTY_NOTICES.md#terminal-color-palettes)。
 - Iroh **1.4.1**, MIT OR Apache-2.0: encrypted identity-addressed mesh connectivity, not the Pharos ownership/receipt protocol. [Notices](../THIRD_PARTY_NOTICES.md#rust-backend-connectivity).
 - Rustls **0.23.46**, Apache-2.0 OR ISC OR MIT; Tokio-rustls **0.26.6**, MIT OR Apache-2.0: TLS for the independent TCP route. [Notices](../THIRD_PARTY_NOTICES.md#rust-backend-connectivity).
 - Magpie commit **88b65d7584a542222dd6314298a467375c6823af**, MIT: native Session readers and selected native quota readers through a Pharos-owned overlay. [Provenance](../Tools/MagpieReader/provenance.json), [license](../Tools/MagpieReader/LICENSE.magpie).

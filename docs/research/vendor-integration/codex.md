@@ -2,6 +2,12 @@
 summary: Vendor integration sources and machine quota wiring, rechecked 2026-11-30.
 ---
 
+## Read-only history — 2026-12-05
+
+The [current app-server reference](https://learn.chatgpt.com/docs/app-server) documents `thread/turns/list` as a cursor-paginated history read that does not resume a thread. `itemsView: "full"` requests full items; a cursor is needed to retrieve older pages. `thread/read` also does not resume or subscribe, but loading full history through `includeTurns` is deprecated for paginated threads. The local CLI reports 0.174.0; this documents the vendor contract rather than a live acceptance test of that version.
+
+Pharos's existing Codex reply-correlation fallback requests only a recent page and does not expose a history cursor. Discovery's source path and native ID alone do not prove which Codex home owns a thread. Do not treat that fallback as complete discovered history or use resume merely to display it.
+
 Researched 2026-11-28, sources:
 
 - Official hooks: https://learn.chatgpt.com/docs/hooks (fetched 2026-11-28)

@@ -251,6 +251,344 @@ pub struct AdapterSessionService {
 }
 
 impl AdapterSessionService {
+    /// Require current ownership under the same gates as lifecycle changes.
+    pub fn send_live_message(&self, session_id: &str, request: SendSessionMessageRequest) -> Result<CanonicalTurn, SessionError> {
+        self.send_message_inner(session_id, request, true)
+    }
+
+    fn send_message_inner(
+        &self,
+        session_id: &str,
+        request: SendSessionMessageRequest,
+        require_live: bool,
+    ) -> Result<CanonicalTurn, SessionError> {
+        let _client_activity = self.client_activity()?;
+        let send_gate = self.send_gate(session_id);
+        let _send_guard = send_gate
+            .lock()
+            .map_err(|_| SessionError::new("session send gate poisoned"))?;
+        let native_gate = self.native_gate(session_id)?;
+        let _native_guard = native_gate.as_ref().map(|gate| gate.lock()).transpose()
+            .map_err(|_| SessionError::new("native session gate poisoned"))?;
+        if self.lifecycle.is_deleted(session_id)? {
+            return Err(SessionError::new(format!("session not found: {session_id}")));
+        }
+        if require_live && !self.owns_live_session(session_id) {
+            return Err(SessionError::UnsupportedOperation { operation: "send".into(), message: "session is no longer owned and live".into() });
+        }
+        if let Some(request_id) = request.request_id.as_ref() {
+            if request_id.is_empty() || request_id.len() > 128 {
+                return Err(SessionError::InvalidRequest("invalid request id".into()));
+            }
+            if !self.lifecycle.admit_session_request(
+                session_id,
+                request_id,
+                &pharos_agent_session::request_fingerprint(&request.text),
+            )? {
+                return Err(SessionError::IdempotencyConflict(
+                    "request already admitted; inspect its receipt".into(),
+                ));
+            }
+        }
+        let _active_request = if let Some(request_id) = request.request_id.as_ref() {
+            if request_id.is_empty() {
+                return Err(SessionError::new("empty request id"));
+            }
+            self.active_requests
+                .lock()
+                .map_err(|_| SessionError::new("active requests lock"))?
+                .insert(session_id.to_owned(), (request_id.clone(), None));
+            Some(ActiveRequestGuard {
+                requests: &self.active_requests,
+                session_id: session_id.to_owned(),
+                request_id: request_id.clone(),
+            })
+        } else {
+            None
+        };
+        let needs_wake = {
+            let guard = self
+                .sessions
+                .lock()
+                .map_err(|_| SessionError::new("sessions lock"))?;
+            match guard.get(session_id) {
+                None => true,
+                Some(rec) => {
+                    rec.summary.status == SessionActivityStatus::Stopped
+                        || rec.adapter_session_id.is_empty()
+                }
+            }
+        };
+        if require_live && needs_wake {
+            return Err(SessionError::UnsupportedOperation { operation: "send".into(), message: "session is no longer owned and live".into() });
+        }
+        if needs_wake && self.supports_resume() {
+            let _ = self.revive_existing_session_under_gate(session_id, None, request.request_id.as_deref())?;
+        }
+
+        // Expose the active state before dispatch: some providers wait for the
+        // turn to start inside send_prompt. Other clients must not see Idle
+        // while that request is already in progress.
+        {
+            let mut sessions = self
+                .sessions
+                .lock()
+                .map_err(|_| SessionError::new("sessions lock"))?;
+            if let Some(rec) = sessions.get_mut(session_id) {
+                rec.summary.status = SessionActivityStatus::Working;
+                emit_session_updated(self.events.as_ref(), rec.summary.clone());
+            }
+        }
+        let mut adapter_sid = self.resolve_adapter_session_id(session_id);
+        // This is durable even for requests without an id. After this point a
+        // crash cannot prove that the provider never received the prompt.
+        self.lifecycle.consume_claude_unsubmitted(session_id)?;
+        // Do not hold the adapter lock across the whole turn: a provider can
+        // ask a question mid-turn, and the web layer must be able to poll that
+        // frame and deliver the human's answer while the turn is still open.
+        // A failed or interrupted submission can have reached the provider even
+        // when no durable receipt was written (for example, an unkeyed send).
+        let mut update_outcome = ClientUpdateOutcome { latch: &self.client_update_uncertain, completed: false };
+        let send_result = {
+            let mut adapter = self.adapter.lock();
+            adapter.send_prompt(&adapter_sid, &request.text, PromptMode::Queue)
+        };
+        let started = match send_result {
+            Ok(started) => started,
+            Err(err) if !require_live && err.is_pre_send() && self.supports_resume_for_session(session_id) => {
+                {
+                    let mut guard = self
+                        .sessions
+                        .lock()
+                        .map_err(|_| SessionError::new("sessions lock"))?;
+                    if let Some(rec) = guard.get_mut(session_id) {
+                        rec.summary.status = SessionActivityStatus::Stopped;
+                    }
+                }
+                let _ = self.revive_existing_session_under_gate(session_id, None, request.request_id.as_deref())?;
+                adapter_sid = self.resolve_adapter_session_id(session_id);
+                if let Ok(mut sessions) = self.sessions.lock()
+                    && let Some(rec) = sessions.get_mut(session_id)
+                {
+                    rec.summary.status = SessionActivityStatus::Working;
+                    emit_session_updated(self.events.as_ref(), rec.summary.clone());
+                }
+                let mut adapter = self.adapter.lock();
+                let retry_result =
+                    adapter.send_prompt(&adapter_sid, &request.text, PromptMode::Queue);
+                drop(adapter);
+                match retry_result {
+                    Ok(started) => started,
+                    Err(err) => {
+                        if let Ok(mut sessions) = self.sessions.lock()
+                            && let Some(rec) = sessions.get_mut(session_id)
+                        {
+                            rec.summary.status = if err.is_pre_send() {
+                                SessionActivityStatus::Stopped
+                            } else {
+                                SessionActivityStatus::Unknown
+                            };
+                            emit_session_updated(self.events.as_ref(), rec.summary.clone());
+                        }
+                        return Err(SessionError::Adapter(err.to_string()));
+                    }
+                }
+            }
+            Err(err) => {
+                if let Ok(mut sessions) = self.sessions.lock()
+                    && let Some(rec) = sessions.get_mut(session_id)
+                {
+                    rec.summary.status = SessionActivityStatus::Unknown;
+                    emit_session_updated(self.events.as_ref(), rec.summary.clone());
+                }
+                return Err(SessionError::Adapter(err.to_string()));
+            }
+        };
+        if let Some((_, turn)) = self
+            .active_requests
+            .lock()
+            .map_err(|_| SessionError::new("active requests lock"))?
+            .get_mut(session_id)
+        {
+            *turn = Some(started.turn_id.clone());
+        }
+        let now = OffsetDateTime::now_utc()
+            .format(&Rfc3339)
+            .unwrap_or_else(|_| "1970-01-01T00:00:00Z".into());
+        let turn_number = {
+            let sessions = self
+                .sessions
+                .lock()
+                .map_err(|_| SessionError::new("sessions lock"))?;
+            sessions
+                .get(session_id)
+                .map(|r| r.turns.len() as u32 + 1)
+                .unwrap_or(1)
+        };
+        let mut turn = CanonicalTurn {
+            turn_id: started.turn_id.clone(),
+            session_id: session_id.to_owned(),
+            turn_number,
+            status: TurnStatus::InProgress,
+            created_at: now.clone(),
+            completed_at: None,
+            assistant_text: vec![],
+            // The human prompt is known before the provider reports anything,
+            // so it is part of the streaming preview too.
+            parts: vec![TurnPart::UserText {
+                text: request.text.clone(),
+            }],
+        };
+        let history_sequence = match self.lifecycle.append_session_turn(&turn) {
+            Ok(sequence) => sequence,
+            Err(error) => {
+                if let Ok(mut sessions) = self.sessions.lock()
+                    && let Some(rec) = sessions.get_mut(session_id)
+                {
+                    rec.summary.status = SessionActivityStatus::Unknown;
+                    emit_session_updated(self.events.as_ref(), rec.summary.clone());
+                }
+                return Err(error);
+            }
+        };
+        if let Some(request_id) = request.request_id.as_ref() {
+            self.lifecycle.update_session_request(
+                session_id,
+                request_id,
+                "running",
+                Some(&turn),
+            )?;
+        }
+        emit_turn_started(self.events.as_ref(), turn.clone());
+
+        let outcome = match self.wait_turn_yielding(
+            session_id,
+            &adapter_sid,
+            &started.turn_id,
+            &request.text,
+        ) {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                turn.status = TurnStatus::Unknown;
+                self.lifecycle
+                    .update_session_turn(history_sequence, &turn)?;
+                if let Some(request_id) = request.request_id.as_ref() {
+                    self.lifecycle.update_session_request(
+                        session_id,
+                        request_id,
+                        "uncertain",
+                        Some(&turn),
+                    )?;
+                }
+                let disconnected = self.adapter.lock().is_disconnected(&adapter_sid);
+                if let Ok(mut sessions) = self.sessions.lock()
+                    && let Some(rec) = sessions.get_mut(session_id)
+                {
+                    rec.turns.push(turn.clone());
+                    rec.summary.status = if disconnected {
+                        SessionActivityStatus::Stopped
+                    } else {
+                        SessionActivityStatus::Unknown
+                    };
+                    emit_session_updated(self.events.as_ref(), rec.summary.clone());
+                }
+                self.events.emit(ClientEvent::TurnUpdated { turn });
+                return Err(error);
+            }
+        };
+        turn.status = map_turn_status(outcome.status);
+        // Hard rule: interrupt/failed never reported as Completed.
+        if matches!(
+            outcome.status,
+            AdapterTurnStatus::Interrupted | AdapterTurnStatus::Failed
+        ) && turn.status == TurnStatus::Completed
+        {
+            return Err(SessionError::new(
+                "protocol violation: non-success turn mapped to Completed",
+            ));
+        }
+        turn.completed_at = if receipt_terminal_state(turn.status) != "terminal" {
+            None
+        } else {
+            Some(
+                OffsetDateTime::now_utc()
+                    .format(&Rfc3339)
+                    .unwrap_or_else(|_| now.clone()),
+            )
+        };
+        // Final parts replace the streamed preview. `outcome.parts` is the
+        // provider's transcript order; a provider that already reports the
+        // turn's user message must not get a duplicate one prepended.
+        turn.parts = compose_turn_parts(&request.text, &outcome.parts);
+        if !outcome.assistant_text.trim().is_empty() {
+            turn.assistant_text = vec![outcome.assistant_text];
+        }
+        if let Err(error) = self.lifecycle.update_session_turn(history_sequence, &turn) {
+            if let Ok(mut sessions) = self.sessions.lock()
+                && let Some(rec) = sessions.get_mut(session_id)
+            {
+                rec.summary.status = SessionActivityStatus::Unknown;
+                emit_session_updated(self.events.as_ref(), rec.summary.clone());
+            }
+            return Err(error);
+        }
+        if let Some(request_id) = request.request_id.as_ref() {
+            let state = receipt_terminal_state(turn.status);
+            self.lifecycle
+                .update_session_request(session_id, request_id, state, Some(&turn))?;
+        }
+        let observed_native = self.adapter.lock().native_session_id(&adapter_sid);
+        {
+            let mut sessions = self
+                .sessions
+                .lock()
+                .map_err(|_| SessionError::new("sessions lock"))?;
+            if let Some(rec) = sessions.get_mut(session_id) {
+                rec.turns.push(turn.clone());
+                rec.summary.status = match turn.status {
+                    TurnStatus::InProgress | TurnStatus::NeedsHuman => {
+                        SessionActivityStatus::Working
+                    }
+                    TurnStatus::Unknown => SessionActivityStatus::Unknown,
+                    TurnStatus::Completed => SessionActivityStatus::Idle,
+                    TurnStatus::Failed | TurnStatus::Cancelled => SessionActivityStatus::Stopped,
+                };
+                rec.summary.updated_at = turn.completed_at.clone().unwrap_or(now);
+                if let Some(ref native_id) = observed_native {
+                    rec.summary.native_id = Some(native_id.clone());
+                    rec.vendor_thread_id = native_id.clone();
+                    let _ = self
+                        .lifecycle
+                        .update_session_native_id(session_id, native_id);
+                }
+                if let Some(preview) = turn.assistant_text.first() {
+                    rec.summary.latest_message_preview = Some(preview.clone());
+                }
+                emit_session_updated(self.events.as_ref(), rec.summary.clone());
+            }
+        }
+        if receipt_terminal_state(turn.status) != "terminal" {
+            self.events
+                .emit(ClientEvent::TurnUpdated { turn: turn.clone() });
+        } else {
+            emit_turn_completed(self.events.as_ref(), turn.clone());
+        }
+        update_outcome.completed = receipt_terminal_state(turn.status) == "terminal";
+        Ok(turn)
+    }
+
+
+    /// Only sessions currently held by this process are safe to offer for send.
+    pub fn owns_live_session(&self, id: &str) -> bool {
+        match self.lifecycle.get(id) {
+            Ok(Some(record)) if record.archived || record.deleted => return false,
+            Err(_) => return false,
+            _ => {}
+        }
+        self.sessions.lock().ok().and_then(|sessions| sessions.get(id).map(|record|
+            !record.adapter_session_id.is_empty() && !record.summary.archived && matches!(record.summary.status, SessionActivityStatus::Idle | SessionActivityStatus::Working | SessionActivityStatus::NeedsHuman)
+        )).unwrap_or(false)
+    }
     pub fn new(
         adapter: Box<dyn SessionAdapter>,
         goals: GoalsStore,
@@ -1402,318 +1740,8 @@ impl SessionService for AdapterSessionService {
         self.start_session_routed(workspace_path, mode, provider, instance, model)
     }
 
-    fn send_message(
-        &self,
-        session_id: &str,
-        request: SendSessionMessageRequest,
-    ) -> Result<CanonicalTurn, SessionError> {
-        let _client_activity = self.client_activity()?;
-        if let Some(request_id) = request.request_id.as_ref() {
-            if request_id.is_empty() || request_id.len() > 128 {
-                return Err(SessionError::InvalidRequest("invalid request id".into()));
-            }
-            if !self.lifecycle.admit_session_request(
-                session_id,
-                request_id,
-                &pharos_agent_session::request_fingerprint(&request.text),
-            )? {
-                return Err(SessionError::IdempotencyConflict(
-                    "request already admitted; inspect its receipt".into(),
-                ));
-            }
-        }
-        let send_gate = self.send_gate(session_id);
-        let _send_guard = send_gate
-            .lock()
-            .map_err(|_| SessionError::new("session send gate poisoned"))?;
-        let native_gate = self.native_gate(session_id)?;
-        let _native_guard = native_gate.as_ref().map(|gate| gate.lock()).transpose()
-            .map_err(|_| SessionError::new("native session gate poisoned"))?;
-        if self.lifecycle.is_deleted(session_id)? {
-            return Err(SessionError::new(format!("session not found: {session_id}")));
-        }
-        let _active_request = if let Some(request_id) = request.request_id.as_ref() {
-            if request_id.is_empty() {
-                return Err(SessionError::new("empty request id"));
-            }
-            self.active_requests
-                .lock()
-                .map_err(|_| SessionError::new("active requests lock"))?
-                .insert(session_id.to_owned(), (request_id.clone(), None));
-            Some(ActiveRequestGuard {
-                requests: &self.active_requests,
-                session_id: session_id.to_owned(),
-                request_id: request_id.clone(),
-            })
-        } else {
-            None
-        };
-        let needs_wake = {
-            let guard = self
-                .sessions
-                .lock()
-                .map_err(|_| SessionError::new("sessions lock"))?;
-            match guard.get(session_id) {
-                None => true,
-                Some(rec) => {
-                    rec.summary.status == SessionActivityStatus::Stopped
-                        || rec.adapter_session_id.is_empty()
-                }
-            }
-        };
-        if needs_wake && self.supports_resume() {
-            let _ = self.revive_existing_session_under_gate(session_id, None, request.request_id.as_deref())?;
-        }
-
-        // Expose the active state before dispatch: some providers wait for the
-        // turn to start inside send_prompt. Other clients must not see Idle
-        // while that request is already in progress.
-        {
-            let mut sessions = self
-                .sessions
-                .lock()
-                .map_err(|_| SessionError::new("sessions lock"))?;
-            if let Some(rec) = sessions.get_mut(session_id) {
-                rec.summary.status = SessionActivityStatus::Working;
-                emit_session_updated(self.events.as_ref(), rec.summary.clone());
-            }
-        }
-        let mut adapter_sid = self.resolve_adapter_session_id(session_id);
-        // This is durable even for requests without an id. After this point a
-        // crash cannot prove that the provider never received the prompt.
-        self.lifecycle.consume_claude_unsubmitted(session_id)?;
-        // Do not hold the adapter lock across the whole turn: a provider can
-        // ask a question mid-turn, and the web layer must be able to poll that
-        // frame and deliver the human's answer while the turn is still open.
-        // A failed or interrupted submission can have reached the provider even
-        // when no durable receipt was written (for example, an unkeyed send).
-        let mut update_outcome = ClientUpdateOutcome { latch: &self.client_update_uncertain, completed: false };
-        let send_result = {
-            let mut adapter = self.adapter.lock();
-            adapter.send_prompt(&adapter_sid, &request.text, PromptMode::Queue)
-        };
-        let started = match send_result {
-            Ok(started) => started,
-            Err(err) if err.is_pre_send() && self.supports_resume_for_session(session_id) => {
-                {
-                    let mut guard = self
-                        .sessions
-                        .lock()
-                        .map_err(|_| SessionError::new("sessions lock"))?;
-                    if let Some(rec) = guard.get_mut(session_id) {
-                        rec.summary.status = SessionActivityStatus::Stopped;
-                    }
-                }
-                let _ = self.revive_existing_session_under_gate(session_id, None, request.request_id.as_deref())?;
-                adapter_sid = self.resolve_adapter_session_id(session_id);
-                if let Ok(mut sessions) = self.sessions.lock()
-                    && let Some(rec) = sessions.get_mut(session_id)
-                {
-                    rec.summary.status = SessionActivityStatus::Working;
-                    emit_session_updated(self.events.as_ref(), rec.summary.clone());
-                }
-                let mut adapter = self.adapter.lock();
-                let retry_result =
-                    adapter.send_prompt(&adapter_sid, &request.text, PromptMode::Queue);
-                drop(adapter);
-                match retry_result {
-                    Ok(started) => started,
-                    Err(err) => {
-                        if let Ok(mut sessions) = self.sessions.lock()
-                            && let Some(rec) = sessions.get_mut(session_id)
-                        {
-                            rec.summary.status = if err.is_pre_send() {
-                                SessionActivityStatus::Stopped
-                            } else {
-                                SessionActivityStatus::Unknown
-                            };
-                            emit_session_updated(self.events.as_ref(), rec.summary.clone());
-                        }
-                        return Err(SessionError::Adapter(err.to_string()));
-                    }
-                }
-            }
-            Err(err) => {
-                if let Ok(mut sessions) = self.sessions.lock()
-                    && let Some(rec) = sessions.get_mut(session_id)
-                {
-                    rec.summary.status = SessionActivityStatus::Unknown;
-                    emit_session_updated(self.events.as_ref(), rec.summary.clone());
-                }
-                return Err(SessionError::Adapter(err.to_string()));
-            }
-        };
-        if let Some((_, turn)) = self
-            .active_requests
-            .lock()
-            .map_err(|_| SessionError::new("active requests lock"))?
-            .get_mut(session_id)
-        {
-            *turn = Some(started.turn_id.clone());
-        }
-        let now = OffsetDateTime::now_utc()
-            .format(&Rfc3339)
-            .unwrap_or_else(|_| "1970-01-01T00:00:00Z".into());
-        let turn_number = {
-            let sessions = self
-                .sessions
-                .lock()
-                .map_err(|_| SessionError::new("sessions lock"))?;
-            sessions
-                .get(session_id)
-                .map(|r| r.turns.len() as u32 + 1)
-                .unwrap_or(1)
-        };
-        let mut turn = CanonicalTurn {
-            turn_id: started.turn_id.clone(),
-            session_id: session_id.to_owned(),
-            turn_number,
-            status: TurnStatus::InProgress,
-            created_at: now.clone(),
-            completed_at: None,
-            assistant_text: vec![],
-            // The human prompt is known before the provider reports anything,
-            // so it is part of the streaming preview too.
-            parts: vec![TurnPart::UserText {
-                text: request.text.clone(),
-            }],
-        };
-        let history_sequence = match self.lifecycle.append_session_turn(&turn) {
-            Ok(sequence) => sequence,
-            Err(error) => {
-                if let Ok(mut sessions) = self.sessions.lock()
-                    && let Some(rec) = sessions.get_mut(session_id)
-                {
-                    rec.summary.status = SessionActivityStatus::Unknown;
-                    emit_session_updated(self.events.as_ref(), rec.summary.clone());
-                }
-                return Err(error);
-            }
-        };
-        if let Some(request_id) = request.request_id.as_ref() {
-            self.lifecycle.update_session_request(
-                session_id,
-                request_id,
-                "running",
-                Some(&turn),
-            )?;
-        }
-        emit_turn_started(self.events.as_ref(), turn.clone());
-
-        let outcome = match self.wait_turn_yielding(
-            session_id,
-            &adapter_sid,
-            &started.turn_id,
-            &request.text,
-        ) {
-            Ok(outcome) => outcome,
-            Err(error) => {
-                turn.status = TurnStatus::Unknown;
-                self.lifecycle
-                    .update_session_turn(history_sequence, &turn)?;
-                if let Some(request_id) = request.request_id.as_ref() {
-                    self.lifecycle.update_session_request(
-                        session_id,
-                        request_id,
-                        "uncertain",
-                        Some(&turn),
-                    )?;
-                }
-                let disconnected = self.adapter.lock().is_disconnected(&adapter_sid);
-                if let Ok(mut sessions) = self.sessions.lock()
-                    && let Some(rec) = sessions.get_mut(session_id)
-                {
-                    rec.turns.push(turn.clone());
-                    rec.summary.status = if disconnected {
-                        SessionActivityStatus::Stopped
-                    } else {
-                        SessionActivityStatus::Unknown
-                    };
-                    emit_session_updated(self.events.as_ref(), rec.summary.clone());
-                }
-                self.events.emit(ClientEvent::TurnUpdated { turn });
-                return Err(error);
-            }
-        };
-        turn.status = map_turn_status(outcome.status);
-        // Hard rule: interrupt/failed never reported as Completed.
-        if matches!(
-            outcome.status,
-            AdapterTurnStatus::Interrupted | AdapterTurnStatus::Failed
-        ) && turn.status == TurnStatus::Completed
-        {
-            return Err(SessionError::new(
-                "protocol violation: non-success turn mapped to Completed",
-            ));
-        }
-        turn.completed_at = if receipt_terminal_state(turn.status) != "terminal" {
-            None
-        } else {
-            Some(
-                OffsetDateTime::now_utc()
-                    .format(&Rfc3339)
-                    .unwrap_or_else(|_| now.clone()),
-            )
-        };
-        // Final parts replace the streamed preview. `outcome.parts` is the
-        // provider's transcript order; a provider that already reports the
-        // turn's user message must not get a duplicate one prepended.
-        turn.parts = compose_turn_parts(&request.text, &outcome.parts);
-        if !outcome.assistant_text.trim().is_empty() {
-            turn.assistant_text = vec![outcome.assistant_text];
-        }
-        if let Err(error) = self.lifecycle.update_session_turn(history_sequence, &turn) {
-            if let Ok(mut sessions) = self.sessions.lock()
-                && let Some(rec) = sessions.get_mut(session_id)
-            {
-                rec.summary.status = SessionActivityStatus::Unknown;
-                emit_session_updated(self.events.as_ref(), rec.summary.clone());
-            }
-            return Err(error);
-        }
-        if let Some(request_id) = request.request_id.as_ref() {
-            let state = receipt_terminal_state(turn.status);
-            self.lifecycle
-                .update_session_request(session_id, request_id, state, Some(&turn))?;
-        }
-        let observed_native = self.adapter.lock().native_session_id(&adapter_sid);
-        {
-            let mut sessions = self
-                .sessions
-                .lock()
-                .map_err(|_| SessionError::new("sessions lock"))?;
-            if let Some(rec) = sessions.get_mut(session_id) {
-                rec.turns.push(turn.clone());
-                rec.summary.status = match turn.status {
-                    TurnStatus::InProgress | TurnStatus::NeedsHuman => {
-                        SessionActivityStatus::Working
-                    }
-                    TurnStatus::Unknown => SessionActivityStatus::Unknown,
-                    TurnStatus::Completed => SessionActivityStatus::Idle,
-                    TurnStatus::Failed | TurnStatus::Cancelled => SessionActivityStatus::Stopped,
-                };
-                rec.summary.updated_at = turn.completed_at.clone().unwrap_or(now);
-                if let Some(ref native_id) = observed_native {
-                    rec.summary.native_id = Some(native_id.clone());
-                    rec.vendor_thread_id = native_id.clone();
-                    let _ = self
-                        .lifecycle
-                        .update_session_native_id(session_id, native_id);
-                }
-                if let Some(preview) = turn.assistant_text.first() {
-                    rec.summary.latest_message_preview = Some(preview.clone());
-                }
-                emit_session_updated(self.events.as_ref(), rec.summary.clone());
-            }
-        }
-        if receipt_terminal_state(turn.status) != "terminal" {
-            self.events
-                .emit(ClientEvent::TurnUpdated { turn: turn.clone() });
-        } else {
-            emit_turn_completed(self.events.as_ref(), turn.clone());
-        }
-        update_outcome.completed = receipt_terminal_state(turn.status) == "terminal";
-        Ok(turn)
+    fn send_message(&self, session_id: &str, request: SendSessionMessageRequest) -> Result<CanonicalTurn, SessionError> {
+        self.send_message_inner(session_id, request, false)
     }
 
     fn steer(&self, session_id: &str, request: SteerSessionRequest) -> Result<(), SessionError> {
@@ -3532,6 +3560,40 @@ mod tests {
         resume_block: Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>,
         resumed: Arc<std::sync::Mutex<Vec<String>>>,
         rotated_native: Arc<std::sync::Mutex<Option<String>>>,
+    }
+
+    #[test]
+    fn live_only_send_accepts_a_session_owned_by_this_process() {
+        let dir = tempdir().unwrap();
+        let service = AdapterSessionService::new(Box::new(FakeAdapter::new("live-fixture")),
+            pharos_goals::open_goals_db(dir.path()).unwrap(), Arc::new(RecordingEventSink::new()), "owner", "codex");
+        let session = service.start_session("/tmp/ws", None).unwrap();
+        let turn = service.send_live_message(&session.session_id, SendSessionMessageRequest { text:"hello".into(), request_id:Some("live-fixture-request".into()) }).unwrap();
+        assert_eq!(turn.status, pharos_api::TurnStatus::Completed);
+        assert_eq!(turn.session_id, session.session_id);
+    }
+
+    #[test]
+    fn live_only_send_never_revives_stopped_session() {
+        let dir = tempdir().unwrap();
+        let resumed = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sent = Arc::new(std::sync::Mutex::new(None));
+        let service = Arc::new(AdapterSessionService::new(Box::new(ResumableFakeAdapter {
+            resume_block: None, resumed: resumed.clone(), rotated_native: sent.clone(),
+        }), pharos_goals::open_goals_db(dir.path()).unwrap(), Arc::new(RecordingEventSink::new()), "owner", "claude"));
+        let started = service.start_session("/tmp/ws", None).unwrap();
+        let gate = service.send_gate(&started.session_id);
+        let held = gate.lock().unwrap();
+        let request = SendSessionMessageRequest { text:"hello".into(), request_id:Some("fixture-request".into()) };
+        let worker_service = service.clone();
+        let id = started.session_id.clone();
+        let worker = std::thread::spawn(move || worker_service.send_live_message(&id, request));
+        service.sessions.lock().unwrap().get_mut(&started.session_id).unwrap().summary.status = SessionActivityStatus::Stopped;
+        drop(held);
+        assert!(matches!(worker.join().unwrap(), Err(SessionError::UnsupportedOperation { .. })));
+        assert!(resumed.lock().unwrap().is_empty());
+        assert!(sent.lock().unwrap().is_none());
+        assert!(service.lifecycle.session_request(&started.session_id, "fixture-request").unwrap().is_none());
     }
 
     impl SessionAdapter for ResumableFakeAdapter {

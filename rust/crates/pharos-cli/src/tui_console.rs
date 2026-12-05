@@ -25,6 +25,25 @@ use std::{
 };
 use url::Url;
 
+fn help_lines(tab: usize) -> Vec<&'static str> {
+    let mut lines = vec!["Alt 1–4  Switch tab", "F1 / ?  Help   F2  Mouse", "Ctrl-C  Exit", ""];
+    if tab < 2 {
+        lines.extend(["Tab  List / message focus", "↑ ↓  Select context   Enter  Open / send", "Alt-Enter  New line", "Ctrl-R  Refresh   Ctrl-O  Older history", "Page Up / Down  Scroll", "Ctrl-P  Permissions   Ctrl-G  Receipt", "Ctrl-D twice  Cancel Super Agent run", "Ctrl-X twice  Clear checked uncertain send", "? opens help in list focus; drafts keep ?"]);
+    } else {
+        lines.extend(["n  Machines   /  Search", "↑ ↓  Select   Enter  Open / collapse project", "Ctrl-N  Create Session   r / Ctrl-R  Refresh", "a  All Sessions   s / o  Sessions / Overview", "Tab  List / message or Machine details", "Enter  Send live local Session message", "Alt-Enter  New line   Esc  Leave message", "Ctrl-O / scroll at top  Older local history", "Ctrl-G  Check pending Session receipt", "Ctrl-X twice  Forget checked pending send", "Home / End  Machine list start / end", "m  Next remote page   Page Up / Down  Scroll"]);
+    }
+    lines.extend(["", "Esc / F1  Close"]);
+    lines
+}
+fn draw_help(frame: &mut ratatui::Frame<'_>, tab: usize, scroll: u16) {
+    let area = frame.area();
+    let width = area.width.min(60);
+    let height = area.height.min(20);
+    let popup = ratatui::layout::Rect::new(area.x + (area.width - width) / 2, area.y + (area.height - height) / 2, width, height);
+    frame.render_widget(ratatui::widgets::Clear, popup);
+    frame.render_widget(Paragraph::new("").style(crate::tui_style::base()), popup);
+    frame.render_widget(Paragraph::new(help_lines(tab).join("\n")).scroll((scroll, 0)).block(crate::tui_style::panel("Keyboard shortcuts")), popup);
+}
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum LoginTarget {
     CloudTab(usize),
@@ -963,6 +982,10 @@ fn run_ui(
     let mut tab = 2usize;
     let mut cloud_tab = 0usize;
     let mut tabs = [ratatui::layout::Rect::default(); 4];
+    let mut help_rect = ratatui::layout::Rect::default();
+    let mut mouse_rect = ratatui::layout::Rect::default();
+    let mut help_open = false;
+    let mut help_scroll = 0u16;
     let mut cloud_list_rect = ratatui::layout::Rect::default();
     let mut cloud_history_rect = ratatui::layout::Rect::default();
     let mut cloud_input_rect = ratatui::layout::Rect::default();
@@ -1319,37 +1342,13 @@ fn run_ui(
         }
         terminal
             .draw(|f| {
+                f.render_widget(Paragraph::new("").style(crate::tui_style::base()), f.area());
                 (|| {
                     let outer = Layout::vertical([Constraint::Length(1), Constraint::Min(1)])
                         .split(f.area());
-                    let top = Layout::horizontal([
-                        Constraint::Length(16),
-                        Constraint::Length(12),
-                        Constraint::Length(12),
-                        Constraint::Length(12),
-                        Constraint::Min(0),
-                    ])
-                    .split(outer[0]);
-                    tabs.copy_from_slice(&top[..4]);
-                    for (rect, label) in top.iter().zip([
-                        "Super Agent",
-                        "Channel",
-                        "Session",
-                        "Machine",
-                        if screen.mouse_enabled() {
-                            "F2 Mouse on"
-                        } else {
-                            "F2 Mouse off"
-                        },
-                    ]) {
-                        f.render_widget(Paragraph::new(label), *rect);
-                    }
+                    (tabs, help_rect, mouse_rect) = crate::tui_style::navigation(f, outer[0], tab, screen.mouse_enabled());
                     if tab >= 2 {
                         local.draw(f, outer[1]);
-                        return;
-                    }
-                    if !cloud_ready {
-                        f.render_widget(Paragraph::new("Sign in required"), outer[1]);
                         return;
                     }
                     let cloud_parts = Layout::vertical([Constraint::Length(1), Constraint::Min(1)])
@@ -1392,10 +1391,10 @@ fn run_ui(
                     ]) {
                         f.render_widget(Paragraph::new(label), *rect);
                     }
-                    let body = if show_directory {
+                    let body = {
                         let chunks = Layout::default()
                             .direction(Direction::Horizontal)
-                            .constraints([Constraint::Length(32), Constraint::Min(20)])
+                            .constraints([Constraint::Length(crate::tui_style::sidebar_width(cloud_parts[1].width)), Constraint::Min(20)])
                             .split(cloud_parts[1]);
                         cloud_list_rect = chunks[0];
                         let items: Vec<_> = entries
@@ -1406,7 +1405,7 @@ fn run_ui(
                                 ListItem::new(format!(
                                     "{} {}",
                                     if i == selected { "›" } else { " " },
-                                    safe_text(&e.title)
+                                    format!("{}{}", if matches!(e.target, Target::Thread(_, _)) { "  ↳ " } else { "" }, safe_text(&e.title))
                                 ))
                             })
                             .collect();
@@ -1418,18 +1417,19 @@ fn run_ui(
                                 .position(|(i, _)| i == selected),
                         );
                         f.render_stateful_widget(
-                            List::new(items).block(
-                                Block::default()
-                                    .borders(Borders::ALL)
-                                    .title("Choose context"),
-                            ),
+                            List::new(items)
+                                .highlight_style(crate::tui_style::accent().add_modifier(ratatui::style::Modifier::REVERSED))
+                                .block(crate::tui_style::panel(if cloud_tab == 0 { "Super Agents" } else { "Channels" })
+                                    .border_style(if show_directory { crate::tui_style::accent() } else { crate::tui_style::muted() })),
                             chunks[0],
                             &mut list_state,
                         );
                         chunks[1]
-                    } else {
-                        cloud_parts[1]
                     };
+                    if !cloud_ready {
+                        f.render_widget(Paragraph::new("Sign in required"), body);
+                        return;
+                    }
                     let draft_display = input.replace('\t', "    ");
                     let draft_measure = Paragraph::new(draft_display.as_str())
                         .wrap(Wrap { trim: false })
@@ -1486,7 +1486,7 @@ fn run_ui(
                     } else {
                         let paragraph = Paragraph::new(lines.join("\n\n"))
                             .wrap(Wrap { trim: false })
-                            .block(Block::default().borders(Borders::ALL).title(active_title));
+                            .block(crate::tui_style::panel(&active_title));
                         let height = usize::from(right[0].height.saturating_sub(2));
                         let visual_lines = paragraph
                             .line_count(right[0].width.saturating_sub(2))
@@ -1497,6 +1497,7 @@ fn run_ui(
                             paragraph.scroll((bottom.saturating_sub(scroll_back), 0)),
                             right[0],
                         );
+                        crate::tui_style::draw_scrollbar(f, right[0], visual_lines, usize::from(bottom.saturating_sub(scroll_back)), height);
                     }
                     let action_label = if actions.iter().any(|v| *v) {
                         format!(
@@ -1514,13 +1515,13 @@ fn run_ui(
                                     .min(u16::MAX as usize) as u16,
                                 0,
                             ))
-                            .block(Block::default().borders(Borders::ALL).title(if sending {
+                            .block(crate::tui_style::panel(if sending {
                                 "Sending…"
                             } else if show_directory {
                                 "Choose context · Enter"
                             } else {
                                 action_label.as_str()
-                            })),
+                            }).border_style(if show_directory { crate::tui_style::muted() } else { crate::tui_style::accent() })),
                         right[1],
                     );
                 })();
@@ -1535,10 +1536,42 @@ fn run_ui(
                         auth.is_none(),
                     );
                 }
+                if help_open { draw_help(f, tab, help_scroll); }
             })
             .map_err(|e| e.to_string())?;
         if event::poll(Duration::from_millis(100)).map_err(|e| e.to_string())? {
             let mut event = event::read().map_err(|e| e.to_string())?;
+            if !matches!(&event, Event::Key(k) if k.kind == KeyEventKind::Press && k.code == KeyCode::Char('x') && k.modifiers == KeyModifiers::CONTROL) {
+                local.cancel_pending_forget();
+            }
+            if let Event::Key(k) = &event {
+                if k.kind == KeyEventKind::Press && k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL) { break; }
+                let browse_help = login_target.is_none()
+                    && !consent_mode
+                    && ((tab >= 2 && local.help_shortcut_allowed()) || (tab < 2 && show_directory));
+                if k.kind == KeyEventKind::Press && (k.code == KeyCode::F(1) || (k.code == KeyCode::Char('?') && browse_help)) { help_open = !help_open; help_scroll = 0; confirm_cancel = false; confirm_forget = false; continue; }
+            }
+            if help_open {
+                match &event {
+                    Event::Key(k) if k.kind == KeyEventKind::Press => match k.code {
+                        KeyCode::Esc => help_open = false,
+                        KeyCode::Up => help_scroll = help_scroll.saturating_sub(1),
+                        KeyCode::Down => help_scroll = help_scroll.saturating_add(1).min(help_lines(tab).len().saturating_sub(1) as u16),
+                        KeyCode::PageUp => help_scroll = help_scroll.saturating_sub(8),
+                        KeyCode::PageDown => help_scroll = help_scroll.saturating_add(8).min(help_lines(tab).len().saturating_sub(1) as u16),
+                        _ => {}
+                    },
+                    Event::Mouse(m) => match m.kind {
+                        crossterm::event::MouseEventKind::ScrollUp => help_scroll = help_scroll.saturating_sub(1),
+                        crossterm::event::MouseEventKind::ScrollDown => help_scroll = help_scroll.saturating_add(1).min(help_lines(tab).len().saturating_sub(1) as u16),
+                        _ => {}
+                    },
+                    _ => {}
+                }
+                continue;
+            }
+            if login_target.is_none() && matches!(&event, Event::Mouse(m) if m.kind == crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left) && help_rect.contains(ratatui::layout::Position::new(m.column, m.row))) { help_open = true; help_scroll = 0; confirm_cancel = false; confirm_forget = false; continue; }
+            if login_target.is_none() && matches!(&event, Event::Mouse(m) if m.kind == crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left) && mouse_rect.contains(ratatui::layout::Position::new(m.column, m.row))) { screen.toggle_mouse().map_err(|e| e.to_string())?; continue; }
             if matches!(event, Event::Mouse(_)) {
                 confirm_cancel = false;
                 confirm_forget = false;
@@ -1761,7 +1794,7 @@ fn run_ui(
                         ));
                     }
                     crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left)
-                        if show_directory && !sending && !consent_mode =>
+                        if !sending && !consent_mode && cloud_list_rect.contains(pos) =>
                     {
                         let area = cloud_list_rect.inner(ratatui::layout::Margin::new(1, 1));
                         if area.contains(pos) {
@@ -1773,6 +1806,7 @@ fn run_ui(
                                 .nth(i)
                             {
                                 selected = index;
+                                show_directory = true;
                                 event = Event::Key(crossterm::event::KeyEvent::new(
                                     KeyCode::Enter,
                                     KeyModifiers::NONE,
@@ -1787,16 +1821,18 @@ fn run_ui(
                         continue;
                     }
                     crossterm::event::MouseEventKind::ScrollUp
-                        if show_directory && cloud_list_rect.contains(pos) && !consent_mode =>
+                        if cloud_list_rect.contains(pos) && !consent_mode =>
                     {
+                        show_directory = true;
                         event = Event::Key(crossterm::event::KeyEvent::new(
                             KeyCode::Up,
                             KeyModifiers::NONE,
                         ));
                     }
                     crossterm::event::MouseEventKind::ScrollDown
-                        if show_directory && cloud_list_rect.contains(pos) && !consent_mode =>
+                        if cloud_list_rect.contains(pos) && !consent_mode =>
                     {
+                        show_directory = true;
                         event = Event::Key(crossterm::event::KeyEvent::new(
                             KeyCode::Down,
                             KeyModifiers::NONE,
@@ -2131,13 +2167,13 @@ fn choose_tenant(list: &[String], input: &str) -> Result<String, String> {
 }
 fn execute(args: Vec<String>) -> Result<(), String> {
     if args.iter().any(|a| a == "--help" || a == "-h") {
-        println!("pharos tui [--base-url URL] [--origin ORIGIN] [--cookie-file ABS] [--tenant ID]");
+        println!("pharos tui [--base-url URL] [--origin ORIGIN] [--cookie-file ABS] [--tenant ID] [--theme mocha|nord|terminal]");
         return Ok(());
     }
     let mut opts = std::collections::HashMap::new();
     let mut it = args.into_iter();
     while let Some(k) = it.next() {
-        if !["--base-url", "--origin", "--cookie-file", "--tenant"].contains(&k.as_str())
+        if !["--base-url", "--origin", "--cookie-file", "--tenant", "--theme"].contains(&k.as_str())
             || opts.contains_key(&k)
         {
             return Err("invalid option".into());
@@ -2148,6 +2184,7 @@ fn execute(args: Vec<String>) -> Result<(), String> {
             .ok_or("missing option value")?;
         opts.insert(k, v);
     }
+    crate::tui_style::configure(opts.get("--theme").map(String::as_str))?;
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err("pharos tui needs an interactive terminal".into());
     }
@@ -2247,6 +2284,19 @@ mod tests {
                 }
             }
         }
+    }
+    #[test]
+    fn help_overlay_displays_tab_specific_bindings() {
+        let backend = ratatui::backend::TestBackend::new(80, 24);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal.draw(|frame| draw_help(frame, 0, 0)).unwrap();
+        let text: String = terminal.backend().buffer().content().iter().map(|c| c.symbol()).collect();
+        assert!(text.contains("Ctrl-P"));
+        assert!(text.contains("F1 / ?  Help"));
+        terminal.draw(|frame| draw_help(frame, 3, 0)).unwrap();
+        let text: String = terminal.backend().buffer().content().iter().map(|c| c.symbol()).collect();
+        assert!(text.contains("n  Machines"));
+        assert!(!text.contains("Ctrl-P"));
     }
     fn directory_response(
         responses: Vec<(&'static str, &'static str, &'static str)>,

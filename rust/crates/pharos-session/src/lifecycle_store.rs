@@ -1194,6 +1194,33 @@ impl LifecycleStore {
         .collect()
     }
 
+    /// Read a bounded newest-first window from the local ledger, returned in
+    /// chronological order. The cursor is the exclusive SQLite sequence.
+    pub fn session_turns_page(&self, session_id: &str, before: Option<i64>, limit: usize) -> Result<(Vec<CanonicalTurn>, Option<i64>), SessionError> {
+        if !(1..=100).contains(&limit) || before.is_some_and(|n| n <= 0) {
+            return Err(SessionError::InvalidRequest("invalid history page".into()));
+        }
+        let conn = self.conn.lock().map_err(|_| SessionError::new("lifecycle db lock poisoned"))?;
+        let mut stmt = conn.prepare("SELECT sequence, turn_json FROM session_turn_history WHERE session_id = ?1 AND (?2 IS NULL OR sequence < ?2) ORDER BY sequence DESC LIMIT ?3")
+            .map_err(|e| SessionError::Storage(format!("history page: {e}")))?;
+        let rows = stmt.query_map(params![session_id, before, (limit + 1) as i64], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))
+            .map_err(|e| SessionError::Storage(format!("history page: {e}")))?;
+        let mut entries = Vec::new();
+        for row in rows {
+            let (sequence, json) = row.map_err(|e| SessionError::Storage(e.to_string()))?;
+            let mut turn: CanonicalTurn = serde_json::from_str(&json).map_err(|e| SessionError::Storage(e.to_string()))?;
+            if matches!(turn.status, pharos_api::TurnStatus::InProgress | pharos_api::TurnStatus::NeedsHuman) {
+                turn.status = pharos_api::TurnStatus::Unknown;
+            }
+            entries.push((sequence, turn));
+        }
+        let has_more = entries.len() > limit;
+        entries.truncate(limit);
+        let next = if has_more { entries.last().map(|(sequence, _)| *sequence) } else { None };
+        entries.reverse();
+        Ok((entries.into_iter().map(|(_, turn)| turn).collect(), next))
+    }
+
     pub fn list_session_metadata_by_native_id(
         &self,
         native_id: &str,
@@ -2347,6 +2374,28 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn session_turns_page_is_bounded_and_owner_scoped() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = LifecycleStore::open_node_path(&dir.path().join("lifecycle.sqlite3")).unwrap();
+        for n in 1..=5 {
+            store.append_session_turn(&CanonicalTurn {
+                turn_id: format!("t{n}"), session_id: "s".into(), turn_number: n,
+                status: pharos_api::TurnStatus::Completed, created_at: "2026-01-01T00:00:00Z".into(),
+                completed_at: None, assistant_text: vec![], parts: vec![],
+            }).unwrap();
+        }
+        let (last, cursor) = store.session_turns_page("s", None, 2).unwrap();
+        assert_eq!(last.iter().map(|t| t.turn_number).collect::<Vec<_>>(), [4, 5]);
+        let (middle, cursor) = store.session_turns_page("s", cursor, 2).unwrap();
+        assert_eq!(middle.iter().map(|t| t.turn_number).collect::<Vec<_>>(), [2, 3]);
+        let (first, cursor) = store.session_turns_page("s", cursor, 2).unwrap();
+        assert_eq!(first.iter().map(|t| t.turn_number).collect::<Vec<_>>(), [1]);
+        assert!(cursor.is_none());
+        assert!(store.session_turns_page("other", None, 2).unwrap().0.is_empty());
+        assert!(store.session_turns_page("s", None, 101).is_err());
     }
 
     #[test]

@@ -8720,6 +8720,97 @@
         "x-pharos-schema-status": "incomplete"
       }
     },
+    "/api/v1/sessions/{sessionId}/history-page": {
+      "get": {
+        "operationId": "sessionHistoryPage",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sessionId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "maxLength": 4096,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 30,
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "capabilities": {
+                      "properties": {
+                        "readHistory": {
+                          "type": "boolean"
+                        },
+                        "sendMessage": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "readHistory",
+                        "sendMessage"
+                      ],
+                      "type": "object"
+                    },
+                    "nextCursor": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "turns": {
+                      "items": {
+                        "type": "object"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "turns",
+                    "nextCursor",
+                    "capabilities"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Owner-local chronological history page; nextCursor reads older turns. Native Codex projects user and assistant text only; empty createdAt and turnNumber 0 mean unavailable."
+          },
+          "400": {
+            "description": "invalidRequest"
+          },
+          "404": {
+            "description": "sessionNotFound"
+          },
+          "502": {
+            "description": "unsupportedOperation"
+          }
+        },
+        "x-pharos-schema-status": "incomplete"
+      }
+    },
     "/api/v1/sessions/{sessionId}/hitl/{kind}/{interactionId}/operations/{operationId}": {
       "get": {
         "description": "Node-local route: the embedding host must supply authentication and authorization before network exposure. No Server credential is implied. Path identifiers are scoped to this Node. Receipt requires an exact session, interaction kind, interaction and operation match. Unknown operation is 404; pending is not proof of delivery or rejection.",
@@ -9490,6 +9581,68 @@
         "responses": {
           "200": {
             "description": "CanonicalTurn"
+          }
+        },
+        "x-pharos-schema-status": "incomplete"
+      }
+    },
+    "/api/v1/sessions/{sessionId}/messages/live": {
+      "post": {
+        "description": "Owner-only: sends only while this process still owns a live session; never revives it.",
+        "operationId": "sendLiveSessionMessage",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sessionId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "requestId": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "text": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "text"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "CanonicalTurn"
+          },
+          "400": {
+            "description": "invalidRequest"
+          },
+          "404": {
+            "description": "sessionNotFound"
+          },
+          "422": {
+            "description": "invalid request body"
+          },
+          "502": {
+            "description": "unsupportedOperation"
+          },
+          "503": {
+            "description": "notDispatched or maintenance"
           }
         },
         "x-pharos-schema-status": "incomplete"
