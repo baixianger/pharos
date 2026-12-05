@@ -791,6 +791,30 @@ mod tests {
 mod windows_tests {
     use super::*;
     #[test]
+    fn session_create_checks_actual_windows_paths_and_authorized_roots() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("project");
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        let existing = root.join("existing");
+        std::fs::create_dir(&existing).unwrap();
+        let policy = CapabilityPolicy::new(&[root.clone()], [Capability::SessionCreate]).unwrap();
+        assert_eq!(
+            policy.authorize_path(Capability::SessionCreate, &existing).unwrap(),
+            existing.canonicalize().unwrap()
+        );
+        assert_eq!(
+            policy.authorize_path(Capability::SessionCreate, &root.join("new")).unwrap(),
+            root.canonicalize().unwrap().join("new")
+        );
+        assert!(policy.authorize_path(Capability::SessionCreate, &outside).is_err());
+        assert!(policy.authorize_path(Capability::SessionCreate, Path::new("relative")).is_err());
+        assert!(policy
+            .authorize_path(Capability::SessionCreate, &root.join("..").join("outside"))
+            .is_err());
+    }
+    #[test]
     fn private_policy_round_trip_and_hardlink_rejection() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("project");

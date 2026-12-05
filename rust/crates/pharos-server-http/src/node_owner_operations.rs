@@ -35,11 +35,19 @@ fn field(s: &str) -> bool {
     !s.trim().is_empty() && s.len() <= 4096 && !s.chars().any(char::is_control)
 }
 fn path(s: &str) -> bool {
-    field(s)
-        && std::path::Path::new(s).is_absolute()
-        && !std::path::Path::new(s)
-            .components()
-            .any(|c| matches!(c, std::path::Component::ParentDir))
+    if !field(s) || s.split(['/', '\\']).any(|component| component == "..") {
+        return false;
+    }
+    let bytes = s.as_bytes();
+    // The Server may run on another OS. Validate only portable syntax here;
+    // the owner Node resolves and authorizes the path using its own filesystem.
+    if s.starts_with("//") || s.starts_with("\\\\") {
+        let mut parts = s[2..].split(['/', '\\']);
+        return matches!((parts.next(), parts.next()), (Some(server), Some(share))
+            if !server.is_empty() && !share.is_empty() && server != "." && server != "?" && share != ".");
+    }
+    s.starts_with('/')
+        || (bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && matches!(bytes[2], b'/' | b'\\'))
 }
 fn optional(s: &Option<String>) -> bool {
     s.as_deref().is_none_or(field)
@@ -282,8 +290,21 @@ mod tests {
     #[test]
     fn owner_operations_reject_bad_paths_and_unknown_fields() {
         assert!(path("/tmp/project"));
+        assert!(path("/"));
+        assert!(path(r"C:\Users\Pai\project"));
+        assert!(path("D:/work/project"));
+        assert!(path(r"\\server\share\project"));
+        assert!(path("//server/share/project"));
         assert!(!path("relative"));
         assert!(!path("/tmp/../secret"));
+        assert!(!path(r"C:\work\..\secret"));
+        assert!(!path(r"C:/work\../secret"));
+        assert!(!path(r"\\server\share\..\secret"));
+        assert!(!path(r"C:relative"));
+        assert!(!path(r"\root-relative"));
+        assert!(!path(r"\\server"));
+        assert!(!path(r"\\?\C:\device"));
+        assert!(!path(r"\\.\device\disk"));
         assert!(!path("/tmp/\0bad"));
         assert!(serde_json::from_value::<FsBody>(json!({"path":"/tmp","other":1})).is_err());
         assert!(

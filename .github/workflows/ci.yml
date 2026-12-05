@@ -323,6 +323,9 @@ jobs:
         working-directory: rust
         run: |
           cargo test --locked -p pharos-server --features identity -j 1
+          cargo test --locked -p pharos-server-http --features server-identity --lib node_stream::node_owner_operations::tests::owner_operations_reject_bad_paths_and_unknown_fields -- --list > "$RUNNER_TEMP/owner-path-tests.txt"
+          grep -Fx 'node_stream::node_owner_operations::tests::owner_operations_reject_bad_paths_and_unknown_fields: test' "$RUNNER_TEMP/owner-path-tests.txt"
+          cargo test --locked -p pharos-server-http --features server-identity --lib node_stream::node_owner_operations::tests::owner_operations_reject_bad_paths_and_unknown_fields -- --exact
           cargo test --locked -p pharos-server-http --features server-identity --test node_peers -j 1
           cargo test --locked -p pharos-http --features server-identity --test node_lan_server -j 1
           cargo build --locked -p pharos-cli --no-default-features -j 1
