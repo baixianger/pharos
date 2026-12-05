@@ -25,6 +25,91 @@ use std::{
 };
 use url::Url;
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum LoginTarget {
+    CloudTab(usize),
+    MachinePicker(usize),
+}
+#[derive(Default)]
+struct LoginLayout {
+    primary: ratatui::layout::Rect,
+    cancel: ratatui::layout::Rect,
+    workspaces: ratatui::layout::Rect,
+}
+fn draw_login(
+    frame: &mut ratatui::Frame<'_>,
+    lines: &[String],
+    workspaces: &[String],
+    selection: usize,
+    state: &mut ListState,
+    browser_ready: bool,
+    retry: bool,
+) -> LoginLayout {
+    use ratatui::layout::Rect;
+    let area = frame.area();
+    let width = area.width.saturating_sub(2).min(72);
+    let height = area
+        .height
+        .saturating_sub(2)
+        .min(if workspaces.is_empty() { 10 } else { 15 });
+    let modal = Rect::new(
+        area.x + (area.width - width) / 2,
+        area.y + (area.height - height) / 2,
+        width,
+        height,
+    );
+    frame.render_widget(ratatui::widgets::Clear, modal);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title("Sign in required");
+    let inner = block.inner(modal);
+    frame.render_widget(block, modal);
+    let rows = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).split(inner);
+    let workspace_rect = if workspaces.is_empty() {
+        frame.render_widget(
+            Paragraph::new(lines.join("\n")).wrap(Wrap { trim: false }),
+            rows[0],
+        );
+        Rect::default()
+    } else {
+        state.select(Some(selection));
+        let items: Vec<_> = workspaces
+            .iter()
+            .map(|w| ListItem::new(safe_text(w)))
+            .collect();
+        let list_block = Block::default().title("Workspace");
+        let content = list_block.inner(rows[0]);
+        frame.render_stateful_widget(
+            List::new(items).highlight_symbol("› ").block(list_block),
+            rows[0],
+            state,
+        );
+        content
+    };
+    let buttons = Layout::horizontal([
+        Constraint::Min(0),
+        Constraint::Length(18),
+        Constraint::Length(10),
+    ])
+    .split(rows[1]);
+    frame.render_widget(
+        Paragraph::new(if browser_ready {
+            "[Open browser]"
+        } else if retry {
+            "[Retry]"
+        } else {
+            ""
+        }),
+        buttons[1],
+    );
+    frame.render_widget(Paragraph::new("[Cancel]"), buttons[2]);
+    LoginLayout {
+        primary: buttons[1],
+        cancel: buttons[2],
+        workspaces: workspace_rect,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 enum Target {
     Agent(String),
@@ -887,7 +972,12 @@ fn run_ui(
     let mut auth_lines = vec!["Connecting…".to_string()];
     let mut workspaces: Vec<String> = Vec::new();
     let mut workspace_selection = 0usize;
-    let mut workspace_rect = ratatui::layout::Rect::default();
+    let mut login_layout = LoginLayout::default();
+    let mut login_target: Option<LoginTarget> = None;
+    let mut login_uri: Option<String> = None;
+    let mut auth_abandoned = false;
+    let mut reopen_machine_picker = false;
+    let mut current_tenant: Option<String> = None;
     let mut workspace_state = ListState::default();
     let mut terminal = Terminal::new(CrosstermBackend::new(stdout())).map_err(|e| e.to_string())?;
     let mut entries: Vec<Entry> = Vec::new();
@@ -913,33 +1003,50 @@ fn run_ui(
     let mut history_extended = false;
     let mut scroll_back: u16 = 0;
     let mut list_state = ListState::default();
+    let begin_auth = || -> Result<crate::tui_cloud_auth::AuthHandle, String> {
+        if create_config && let Some(parent) = file.parent() {
+            pharos_platform::create_private_dir(parent)
+                .map_err(|_| "Cannot create private TUI configuration directory")?;
+        }
+        crate::tui_cloud_auth::start(
+            base.clone(),
+            origin.clone(),
+            file.clone(),
+            state_dir.clone(),
+            preferred.clone(),
+        )
+    };
     loop {
         local.update();
         if let Some(action) = local.take_action() {
+            if !cloud_ready
+                && !matches!(
+                    &action,
+                    crate::tui_local_view::LocalAction::OpenMachineSessions
+                )
+            {
+                login_target = Some(LoginTarget::MachinePicker(tab));
+                if auth.is_none() {
+                    auth_abandoned = false;
+                    login_uri = None;
+                    auth_lines = vec!["Connecting…".into()];
+                    match begin_auth() {
+                        Ok(h) => auth = Some(h),
+                        Err(e) => auth_lines = vec![e],
+                    }
+                }
+                continue;
+            }
             match action {
                 crate::tui_local_view::LocalAction::NeedCloud => {
-                    tab = 1;
-                    cloud_tab = 1;
-                    if !cloud_ready && auth.is_none() {
-                        if create_config && let Some(parent) = file.parent() {
-                            if pharos_platform::create_private_dir(parent).is_err() {
-                                auth_lines = vec![
-                                    "Cannot create private TUI configuration directory".into(),
-                                ];
-                                continue;
-                            }
-                        }
-                        match crate::tui_cloud_auth::start(
-                            base.clone(),
-                            origin.clone(),
-                            file.clone(),
-                            state_dir.clone(),
-                            preferred.clone(),
-                        ) {
-                            Ok(h) => auth = Some(h),
-                            Err(e) => auth_lines = vec![e],
-                        }
+                    if let Some(tenant) = &current_tenant {
+                        reopen_machine_picker = true;
+                        let _ = remote_tx.send(RemoteWork::Initialize(tenant.clone()));
                     }
+                }
+                crate::tui_local_view::LocalAction::OpenMachineSessions => {
+                    tab = 3;
+                    local.open_machine_sessions();
                 }
                 crate::tui_local_view::LocalAction::Inventory(node, cursor, g) => {
                     let _ = remote_tx.send(RemoteWork::Inventory(node, cursor, g));
@@ -957,7 +1064,12 @@ fn run_ui(
         }
         while let Ok(reply) = remote_replies.try_recv() {
             match reply {
-                RemoteReply::Nodes(Ok(nodes)) => local.set_nodes(nodes),
+                RemoteReply::Nodes(Ok(nodes)) => {
+                    local.set_nodes(nodes);
+                    if std::mem::take(&mut reopen_machine_picker) {
+                        local.open_picker();
+                    }
+                }
                 RemoteReply::Nodes(Err(e)) => auth_lines = vec![safe_text(&e)],
                 RemoteReply::Inventory(node, g, append, result) => {
                     local.remote_inventory(&node, g, result, append)
@@ -984,17 +1096,29 @@ fn run_ui(
                 };
                 match event {
                     crate::tui_cloud_auth::AuthEvent::Notice { uri, user_code } => {
+                        if auth_abandoned {
+                            continue;
+                        }
+                        login_uri = Some(uri.clone());
                         auth_lines = vec![
                             format!("Open {}", safe_text(&uri)),
                             format!("Code: {}", safe_text(&user_code)),
                         ]
                     }
                     crate::tui_cloud_auth::AuthEvent::Workspaces(items) => {
+                        if auth_abandoned {
+                            continue;
+                        }
+                        login_uri = None;
                         workspaces = items;
                         workspace_selection = 0;
                         auth_lines = vec!["Choose a workspace".into()];
                     }
-                    crate::tui_cloud_auth::AuthEvent::Ready { tenant: _ } => {
+                    crate::tui_cloud_auth::AuthEvent::Ready { tenant } => {
+                        if auth_abandoned {
+                            continue;
+                        }
+                        auth_lines = vec![format!("Workspace: {}", safe_text(&tenant))];
                         if let Err(_) = handle
                             .commands
                             .try_send(crate::tui_cloud_auth::AuthCommand::AcceptReady)
@@ -1005,6 +1129,20 @@ fn run_ui(
                     }
                     crate::tui_cloud_auth::AuthEvent::Accepted { tenant, lock } => {
                         cloud_ready = true;
+                        current_tenant = Some(tenant.clone());
+                        if let Some(target) = login_target.take() {
+                            match target {
+                                LoginTarget::CloudTab(next) => {
+                                    tab = next;
+                                    cloud_tab = next;
+                                }
+                                LoginTarget::MachinePicker(previous_tab) => {
+                                    tab = previous_tab;
+                                    reopen_machine_picker = true;
+                                }
+                            }
+                        }
+                        login_uri = None;
                         workspaces.clear();
                         let _ = remote_tx.send(RemoteWork::Initialize(tenant.clone()));
                         let _ = work_tx.send(Work::Initialize(tenant, lock));
@@ -1017,6 +1155,9 @@ fn run_ui(
             }
         }
         if auth_failed {
+            auth_abandoned = false;
+            login_uri = None;
+            workspaces.clear();
             if let Some(mut handle) = auth.take() {
                 if let Err(error) = handle.shutdown() {
                     auth_lines = vec![error];
@@ -1178,227 +1319,222 @@ fn run_ui(
         }
         terminal
             .draw(|f| {
-                let outer =
-                    Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).split(f.area());
-                let top = Layout::horizontal([
-                    Constraint::Length(16),
-                    Constraint::Length(12),
-                    Constraint::Length(12),
-                    Constraint::Length(12),
-                    Constraint::Min(0),
-                ])
-                .split(outer[0]);
-                tabs.copy_from_slice(&top[..4]);
-                for (rect, label) in top.iter().zip([
-                    "Super Agent",
-                    "Channel",
-                    "Session",
-                    "Machine",
-                    if screen.mouse_enabled() {
-                        "F2 Mouse on"
-                    } else {
-                        "F2 Mouse off"
-                    },
-                ]) {
-                    f.render_widget(Paragraph::new(label), *rect);
-                }
-                if tab >= 2 {
-                    local.draw(f, outer[1]);
-                    return;
-                }
-                if !cloud_ready {
-                    let parts = Layout::vertical([Constraint::Length(5), Constraint::Min(1)])
+                (|| {
+                    let outer = Layout::vertical([Constraint::Length(1), Constraint::Min(1)])
+                        .split(f.area());
+                    let top = Layout::horizontal([
+                        Constraint::Length(16),
+                        Constraint::Length(12),
+                        Constraint::Length(12),
+                        Constraint::Length(12),
+                        Constraint::Min(0),
+                    ])
+                    .split(outer[0]);
+                    tabs.copy_from_slice(&top[..4]);
+                    for (rect, label) in top.iter().zip([
+                        "Super Agent",
+                        "Channel",
+                        "Session",
+                        "Machine",
+                        if screen.mouse_enabled() {
+                            "F2 Mouse on"
+                        } else {
+                            "F2 Mouse off"
+                        },
+                    ]) {
+                        f.render_widget(Paragraph::new(label), *rect);
+                    }
+                    if tab >= 2 {
+                        local.draw(f, outer[1]);
+                        return;
+                    }
+                    if !cloud_ready {
+                        f.render_widget(Paragraph::new("Sign in required"), outer[1]);
+                        return;
+                    }
+                    let cloud_parts = Layout::vertical([Constraint::Length(1), Constraint::Min(1)])
                         .split(outer[1]);
-                    workspace_rect = parts[1];
-                    f.render_widget(
-                        Paragraph::new(auth_lines.join("\n"))
-                            .wrap(Wrap { trim: false })
-                            .block(Block::default().borders(Borders::ALL).title("Sign in")),
-                        parts[0],
-                    );
-                    workspace_state.select(Some(workspace_selection));
-                    let items = workspaces
-                        .iter()
-                        .map(|w| ListItem::new(safe_text(w)))
-                        .collect::<Vec<_>>();
-                    f.render_stateful_widget(
-                        List::new(items)
-                            .block(Block::default().borders(Borders::ALL).title("Workspaces")),
-                        parts[1],
-                        &mut workspace_state,
-                    );
-                    return;
-                }
-                let cloud_parts =
-                    Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).split(outer[1]);
-                let controls = Layout::horizontal([
-                    Constraint::Length(12),
-                    Constraint::Length(14),
-                    Constraint::Length(10),
-                    Constraint::Min(0),
-                ])
-                .split(cloud_parts[0]);
-                action_rects.copy_from_slice(&controls[..3]);
-                for (rect, label) in controls.iter().zip([
-                    if !sending && !consent_mode {
-                        "[Contexts]"
-                    } else {
-                        ""
-                    },
-                    if !sending
-                        && !consent_mode
-                        && !show_directory
-                        && matches!(active, Some(Target::Agent(_)))
-                    {
-                        "[Permissions]"
-                    } else {
-                        ""
-                    },
-                    if mouse_send_enabled(
-                        sending,
-                        show_directory,
-                        consent_mode,
-                        active.as_ref(),
-                        &input,
-                    ) {
-                        "[Send]"
-                    } else {
-                        ""
-                    },
-                    "",
-                ]) {
-                    f.render_widget(Paragraph::new(label), *rect);
-                }
-                let body = if show_directory {
-                    let chunks = Layout::default()
-                        .direction(Direction::Horizontal)
-                        .constraints([Constraint::Length(32), Constraint::Min(20)])
-                        .split(cloud_parts[1]);
-                    cloud_list_rect = chunks[0];
-                    let items: Vec<_> = entries
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, e)| target_in_tab(&e.target, cloud_tab))
-                        .map(|(i, e)| {
-                            ListItem::new(format!(
-                                "{} {}",
-                                if i == selected { "›" } else { " " },
-                                safe_text(&e.title)
-                            ))
-                        })
-                        .collect();
-                    list_state.select(
-                        entries
+                    let controls = Layout::horizontal([
+                        Constraint::Length(12),
+                        Constraint::Length(14),
+                        Constraint::Length(10),
+                        Constraint::Min(0),
+                    ])
+                    .split(cloud_parts[0]);
+                    action_rects.copy_from_slice(&controls[..3]);
+                    for (rect, label) in controls.iter().zip([
+                        if !sending && !consent_mode {
+                            "[Contexts]"
+                        } else {
+                            ""
+                        },
+                        if !sending
+                            && !consent_mode
+                            && !show_directory
+                            && matches!(active, Some(Target::Agent(_)))
+                        {
+                            "[Permissions]"
+                        } else {
+                            ""
+                        },
+                        if mouse_send_enabled(
+                            sending,
+                            show_directory,
+                            consent_mode,
+                            active.as_ref(),
+                            &input,
+                        ) {
+                            "[Send]"
+                        } else {
+                            ""
+                        },
+                        "",
+                    ]) {
+                        f.render_widget(Paragraph::new(label), *rect);
+                    }
+                    let body = if show_directory {
+                        let chunks = Layout::default()
+                            .direction(Direction::Horizontal)
+                            .constraints([Constraint::Length(32), Constraint::Min(20)])
+                            .split(cloud_parts[1]);
+                        cloud_list_rect = chunks[0];
+                        let items: Vec<_> = entries
                             .iter()
                             .enumerate()
                             .filter(|(_, e)| target_in_tab(&e.target, cloud_tab))
-                            .position(|(i, _)| i == selected),
-                    );
-                    f.render_stateful_widget(
-                        List::new(items).block(
-                            Block::default()
-                                .borders(Borders::ALL)
-                                .title("Choose context"),
-                        ),
-                        chunks[0],
-                        &mut list_state,
-                    );
-                    chunks[1]
-                } else {
-                    cloud_parts[1]
-                };
-                let draft_display = input.replace('\t', "    ");
-                let draft_measure = Paragraph::new(draft_display.as_str())
-                    .wrap(Wrap { trim: false })
-                    .block(Block::default().borders(Borders::ALL));
-                let draft_lines = draft_measure.line_count(body.width.saturating_sub(2));
-                let max_editor = body.height.saturating_sub(3).min(8).max(3);
-                let editor_height = (draft_lines.min(u16::MAX as usize) as u16)
-                    .max(3)
-                    .min(max_editor);
-                let right = Layout::default()
-                    .direction(Direction::Vertical)
-                    .constraints([Constraint::Min(3), Constraint::Length(editor_height)])
-                    .split(body);
-                cloud_history_rect = right[0];
-                cloud_input_rect = right[1];
-                let active_title = entries
-                    .iter()
-                    .find(|e| Some(&e.target) == active.as_ref())
-                    .map(|e| safe_text(&e.title))
-                    .unwrap_or_else(|| "Conversation".into());
-                if consent_mode {
-                    let rows = Layout::vertical([
-                        Constraint::Length(1),
-                        Constraint::Length(1),
-                        Constraint::Length(1),
-                        Constraint::Length(1),
-                        Constraint::Length(1),
-                        Constraint::Length(1),
-                        Constraint::Length(1),
-                        Constraint::Min(0),
-                    ])
-                    .split(right[0]);
-                    consent_rects.copy_from_slice(&rows[..7]);
-                    let labels = [
-                        format!("[{}] Create thread", if actions[0] { "x" } else { " " }),
-                        format!("[{}] Create task", if actions[1] { "x" } else { " " }),
-                        format!("[{}] Publish message", if actions[2] { "x" } else { " " }),
-                        format!("[{}] Dispatch task", if actions[3] { "x" } else { " " }),
-                        format!(
-                            "Thread ID: {}{}",
-                            safe_text(&consent_thread),
-                            if editing_thread { "_" } else { "" }
-                        ),
-                        if actions[1..].iter().any(|v| *v) && consent_thread.trim().is_empty() {
-                            "[Confirm · Thread ID required]".into()
-                        } else {
-                            "[Confirm]".into()
-                        },
-                        "[Cancel]".into(),
-                    ];
-                    for (rect, label) in rows.iter().zip(labels) {
-                        f.render_widget(Paragraph::new(label), *rect);
-                    }
-                } else {
-                    let paragraph = Paragraph::new(lines.join("\n\n"))
+                            .map(|(i, e)| {
+                                ListItem::new(format!(
+                                    "{} {}",
+                                    if i == selected { "›" } else { " " },
+                                    safe_text(&e.title)
+                                ))
+                            })
+                            .collect();
+                        list_state.select(
+                            entries
+                                .iter()
+                                .enumerate()
+                                .filter(|(_, e)| target_in_tab(&e.target, cloud_tab))
+                                .position(|(i, _)| i == selected),
+                        );
+                        f.render_stateful_widget(
+                            List::new(items).block(
+                                Block::default()
+                                    .borders(Borders::ALL)
+                                    .title("Choose context"),
+                            ),
+                            chunks[0],
+                            &mut list_state,
+                        );
+                        chunks[1]
+                    } else {
+                        cloud_parts[1]
+                    };
+                    let draft_display = input.replace('\t', "    ");
+                    let draft_measure = Paragraph::new(draft_display.as_str())
                         .wrap(Wrap { trim: false })
-                        .block(Block::default().borders(Borders::ALL).title(active_title));
-                    let height = usize::from(right[0].height.saturating_sub(2));
-                    let visual_lines = paragraph
-                        .line_count(right[0].width.saturating_sub(2))
-                        .saturating_sub(2);
-                    let bottom = visual_lines.saturating_sub(height).min(u16::MAX as usize) as u16;
+                        .block(Block::default().borders(Borders::ALL));
+                    let draft_lines = draft_measure.line_count(body.width.saturating_sub(2));
+                    let max_editor = body.height.saturating_sub(3).min(8).max(3);
+                    let editor_height = (draft_lines.min(u16::MAX as usize) as u16)
+                        .max(3)
+                        .min(max_editor);
+                    let right = Layout::default()
+                        .direction(Direction::Vertical)
+                        .constraints([Constraint::Min(3), Constraint::Length(editor_height)])
+                        .split(body);
+                    cloud_history_rect = right[0];
+                    cloud_input_rect = right[1];
+                    let active_title = entries
+                        .iter()
+                        .find(|e| Some(&e.target) == active.as_ref())
+                        .map(|e| safe_text(&e.title))
+                        .unwrap_or_else(|| "Conversation".into());
+                    if consent_mode {
+                        let rows = Layout::vertical([
+                            Constraint::Length(1),
+                            Constraint::Length(1),
+                            Constraint::Length(1),
+                            Constraint::Length(1),
+                            Constraint::Length(1),
+                            Constraint::Length(1),
+                            Constraint::Length(1),
+                            Constraint::Min(0),
+                        ])
+                        .split(right[0]);
+                        consent_rects.copy_from_slice(&rows[..7]);
+                        let labels = [
+                            format!("[{}] Create thread", if actions[0] { "x" } else { " " }),
+                            format!("[{}] Create task", if actions[1] { "x" } else { " " }),
+                            format!("[{}] Publish message", if actions[2] { "x" } else { " " }),
+                            format!("[{}] Dispatch task", if actions[3] { "x" } else { " " }),
+                            format!(
+                                "Thread ID: {}{}",
+                                safe_text(&consent_thread),
+                                if editing_thread { "_" } else { "" }
+                            ),
+                            if actions[1..].iter().any(|v| *v) && consent_thread.trim().is_empty() {
+                                "[Confirm · Thread ID required]".into()
+                            } else {
+                                "[Confirm]".into()
+                            },
+                            "[Cancel]".into(),
+                        ];
+                        for (rect, label) in rows.iter().zip(labels) {
+                            f.render_widget(Paragraph::new(label), *rect);
+                        }
+                    } else {
+                        let paragraph = Paragraph::new(lines.join("\n\n"))
+                            .wrap(Wrap { trim: false })
+                            .block(Block::default().borders(Borders::ALL).title(active_title));
+                        let height = usize::from(right[0].height.saturating_sub(2));
+                        let visual_lines = paragraph
+                            .line_count(right[0].width.saturating_sub(2))
+                            .saturating_sub(2);
+                        let bottom =
+                            visual_lines.saturating_sub(height).min(u16::MAX as usize) as u16;
+                        f.render_widget(
+                            paragraph.scroll((bottom.saturating_sub(scroll_back), 0)),
+                            right[0],
+                        );
+                    }
+                    let action_label = if actions.iter().any(|v| *v) {
+                        format!(
+                            "Message · {} public action(s) selected · Ctrl-P to review",
+                            actions.iter().filter(|v| **v).count()
+                        )
+                    } else {
+                        "Message · Enter to send".into()
+                    };
                     f.render_widget(
-                        paragraph.scroll((bottom.saturating_sub(scroll_back), 0)),
-                        right[0],
+                        Paragraph::new(draft_display.as_str())
+                            .wrap(Wrap { trim: false })
+                            .scroll((
+                                (draft_lines.saturating_sub(usize::from(right[1].height)))
+                                    .min(u16::MAX as usize) as u16,
+                                0,
+                            ))
+                            .block(Block::default().borders(Borders::ALL).title(if sending {
+                                "Sending…"
+                            } else if show_directory {
+                                "Choose context · Enter"
+                            } else {
+                                action_label.as_str()
+                            })),
+                        right[1],
+                    );
+                })();
+                if login_target.is_some() {
+                    login_layout = draw_login(
+                        f,
+                        &auth_lines,
+                        &workspaces,
+                        workspace_selection,
+                        &mut workspace_state,
+                        login_uri.is_some(),
+                        auth.is_none(),
                     );
                 }
-                let action_label = if actions.iter().any(|v| *v) {
-                    format!(
-                        "Message · {} public action(s) selected · Ctrl-P to review",
-                        actions.iter().filter(|v| **v).count()
-                    )
-                } else {
-                    "Message · Enter to send".into()
-                };
-                f.render_widget(
-                    Paragraph::new(draft_display.as_str())
-                        .wrap(Wrap { trim: false })
-                        .scroll((
-                            (draft_lines.saturating_sub(usize::from(right[1].height)))
-                                .min(u16::MAX as usize) as u16,
-                            0,
-                        ))
-                        .block(Block::default().borders(Borders::ALL).title(if sending {
-                            "Sending…"
-                        } else if show_directory {
-                            "Choose context · Enter"
-                        } else {
-                            action_label.as_str()
-                        })),
-                    right[1],
-                );
             })
             .map_err(|e| e.to_string())?;
         if event::poll(Duration::from_millis(100)).map_err(|e| e.to_string())? {
@@ -1406,6 +1542,77 @@ fn run_ui(
             if matches!(event, Event::Mouse(_)) {
                 confirm_cancel = false;
                 confirm_forget = false;
+            }
+            if login_target.is_some() {
+                let mut cancel = false;
+                let mut primary = false;
+                let mut choose_workspace = false;
+                match &event {
+                    Event::Key(k) if k.kind == KeyEventKind::Press => match k.code {
+                        KeyCode::Char('c') if k.modifiers.contains(KeyModifiers::CONTROL) => break,
+                        KeyCode::F(2) => {
+                            screen.toggle_mouse().map_err(|e| e.to_string())?;
+                        }
+                        KeyCode::Esc => cancel = true,
+                        KeyCode::Up => workspace_selection = workspace_selection.saturating_sub(1),
+                        KeyCode::Down => {
+                            workspace_selection = workspace_selection
+                                .saturating_add(1)
+                                .min(workspaces.len().saturating_sub(1))
+                        }
+                        KeyCode::Enter if !workspaces.is_empty() => choose_workspace = true,
+                        KeyCode::Enter | KeyCode::Char('o') => primary = true,
+                        _ => {}
+                    },
+                    Event::Mouse(mouse)
+                        if matches!(
+                            mouse.kind,
+                            crossterm::event::MouseEventKind::Down(
+                                crossterm::event::MouseButton::Left
+                            )
+                        ) =>
+                    {
+                        let pos = ratatui::layout::Position::new(mouse.column, mouse.row);
+                        cancel = login_layout.cancel.contains(pos);
+                        primary = login_layout.primary.contains(pos);
+                        if login_layout.workspaces.contains(pos) {
+                            let i = workspace_state.offset()
+                                + usize::from(mouse.row - login_layout.workspaces.y);
+                            if i < workspaces.len() {
+                                workspace_selection = i;
+                                choose_workspace = true;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                if cancel {
+                    login_target = None;
+                    login_uri = None;
+                    workspaces.clear();
+                    auth_abandoned = true;
+                    if let Some(handle) = &auth {
+                        handle.cancel();
+                    }
+                } else if choose_workspace {
+                    if let (Some(handle), Some(id)) = (&auth, workspaces.get(workspace_selection)) {
+                        let _ = handle.commands.try_send(
+                            crate::tui_cloud_auth::AuthCommand::SelectWorkspace(id.clone()),
+                        );
+                    }
+                } else if primary {
+                    if let Some(uri) = &login_uri {
+                        crate::node_onboarding::open_browser(uri);
+                    } else if auth.is_none() {
+                        auth_abandoned = false;
+                        auth_lines = vec!["Connecting…".into()];
+                        match begin_auth() {
+                            Ok(h) => auth = Some(h),
+                            Err(e) => auth_lines = vec![e],
+                        }
+                    }
+                }
+                continue;
             }
             let clicked = if let Event::Mouse(mouse) = &event {
                 if matches!(
@@ -1446,6 +1653,19 @@ fn run_ui(
                     );
                     continue;
                 }
+                if next < 2 && !cloud_ready {
+                    login_target = Some(LoginTarget::CloudTab(next));
+                    if auth.is_none() {
+                        auth_abandoned = false;
+                        login_uri = None;
+                        auth_lines = vec!["Connecting…".into()];
+                        match begin_auth() {
+                            Ok(h) => auth = Some(h),
+                            Err(e) => auth_lines = vec![e],
+                        }
+                    }
+                    continue;
+                }
                 let change_cloud_target = next < 2 && (next != cloud_tab || active.is_none());
                 tab = next;
                 if tab < 2 {
@@ -1475,24 +1695,6 @@ fn run_ui(
                     local.select_sessions();
                 } else if tab == 3 {
                     local.select_machine();
-                } else if !cloud_ready && auth.is_none() {
-                    if create_config && let Some(parent) = file.parent() {
-                        if let Err(_) = pharos_platform::create_private_dir(parent) {
-                            auth_lines =
-                                vec!["Cannot create private TUI configuration directory".into()];
-                            continue;
-                        }
-                    }
-                    match crate::tui_cloud_auth::start(
-                        base.clone(),
-                        origin.clone(),
-                        file.clone(),
-                        state_dir.clone(),
-                        preferred.clone(),
-                    ) {
-                        Ok(handle) => auth = Some(handle),
-                        Err(error) => auth_lines = vec![error],
-                    }
                 }
                 continue;
             }
@@ -1510,58 +1712,6 @@ fn run_ui(
             }
             if tab >= 2 {
                 local.handle(&event);
-                continue;
-            }
-            if !cloud_ready {
-                if let Event::Mouse(mouse) = &event {
-                    if matches!(
-                        mouse.kind,
-                        crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left)
-                    ) {
-                        let area = workspace_rect.inner(ratatui::layout::Margin::new(1, 1));
-                        let pos = ratatui::layout::Position::new(mouse.column, mouse.row);
-                        if area.contains(pos) {
-                            let i = workspace_state.offset() + usize::from(mouse.row - area.y);
-                            if let (Some(handle), Some(id)) = (&auth, workspaces.get(i)) {
-                                workspace_selection = i;
-                                let _ = handle.commands.try_send(
-                                    crate::tui_cloud_auth::AuthCommand::SelectWorkspace(id.clone()),
-                                );
-                            }
-                        }
-                    }
-                }
-                if let Event::Key(k) = &event {
-                    if k.kind == KeyEventKind::Press {
-                        match k.code {
-                            KeyCode::Up => {
-                                workspace_selection = workspace_selection.saturating_sub(1)
-                            }
-                            KeyCode::Down => {
-                                workspace_selection = workspace_selection
-                                    .saturating_add(1)
-                                    .min(workspaces.len().saturating_sub(1))
-                            }
-                            KeyCode::Enter => {
-                                if let (Some(handle), Some(id)) =
-                                    (&auth, workspaces.get(workspace_selection))
-                                {
-                                    let _ = handle.commands.try_send(
-                                        crate::tui_cloud_auth::AuthCommand::SelectWorkspace(
-                                            id.clone(),
-                                        ),
-                                    );
-                                }
-                            }
-                            KeyCode::Esc => {
-                                if let Some(handle) = &auth {
-                                    handle.cancel();
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
-                }
                 continue;
             }
             if let Event::Mouse(mouse) = &event {
@@ -2034,6 +2184,47 @@ fn execute(args: Vec<String>) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn login_modal_keeps_workspace_mouse_rows_aligned_after_scroll() {
+        use ratatui::{backend::TestBackend, layout::Position};
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        let workspaces: Vec<_> = (0..30).map(|i| format!("workspace-{i}")).collect();
+        let mut state = ListState::default();
+        let mut layout = LoginLayout::default();
+        terminal.draw(|frame| {
+            layout = draw_login(frame, &[], &workspaces, 29, &mut state, false, false);
+        }).unwrap();
+        assert!(state.offset() > 0);
+        let buffer = terminal.backend().buffer();
+        assert_eq!(buffer[(layout.workspaces.x + 2, layout.workspaces.y)].symbol(), "w");
+        let first = &workspaces[state.offset()];
+        let displayed: String = (0..first.len()).map(|x| buffer[(layout.workspaces.x + 2 + x as u16, layout.workspaces.y)].symbol()).collect();
+        assert_eq!(&displayed, first);
+        assert!(!layout.workspaces.contains(Position::new(layout.workspaces.x, layout.workspaces.y - 1)));
+        assert!(!layout.workspaces.intersects(layout.cancel));
+    }
+    #[test]
+    fn login_modal_fits_narrow_terminal_and_offers_explicit_browser_or_retry() {
+        use ratatui::backend::TestBackend;
+        for (width, height) in [(0, 0), (1, 1), (12, 4), (40, 12), (120, 40)] {
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+            let mut state = ListState::default();
+            let mut layout = LoginLayout::default();
+            terminal.draw(|frame| {
+                layout = draw_login(frame, &["Code: TEST".into()], &[], 0, &mut state, true, false);
+            }).unwrap();
+            for rect in [layout.primary, layout.cancel, layout.workspaces] {
+                assert!(rect.right() <= width && rect.bottom() <= height);
+            }
+        }
+        for (ready, retry, expected, absent) in [(true, false, "[Open browser]", "[Retry]"), (false, true, "[Retry]", "[Open browser]")] {
+            let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+            terminal.draw(|frame| { draw_login(frame, &[], &[], 0, &mut ListState::default(), ready, retry); }).unwrap();
+            let text: String = terminal.backend().buffer().content.iter().map(|c| c.symbol()).collect();
+            assert!(text.contains(expected) && text.contains("[Cancel]"));
+            assert!(!text.contains(absent));
+        }
+    }
     fn read_request(stream: &mut std::net::TcpStream) -> Vec<u8> {
         use std::io::Read;
         let mut data = Vec::new();

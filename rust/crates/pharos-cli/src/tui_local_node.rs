@@ -173,7 +173,7 @@ pub(crate) fn parse_rows(value: &Value) -> Result<Vec<SessionRow>, String> {
             title: get("title")?.into(),
             project: get("workspacePath")?.into(),
             provider: get("agentType")?.into(),
-            updated_at: get("updatedAt")?.into(),
+            updated_at: row["updatedAt"].as_str().unwrap_or("").into(),
         });
     }
     parsed.sort_by(|a, b| {
@@ -182,9 +182,7 @@ pub(crate) fn parse_rows(value: &Value) -> Result<Vec<SessionRow>, String> {
                 .ok()
                 .map(|v| v.unix_timestamp_nanos())
         };
-        timestamp(&b.updated_at)
-            .cmp(&timestamp(&a.updated_at))
-            .then_with(|| a.id.cmp(&b.id))
+        timestamp(&b.updated_at).cmp(&timestamp(&a.updated_at))
     });
     Ok(parsed)
 }
@@ -199,5 +197,7 @@ mod tests {
             result.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
             ["newer", "older"]
         );
+        let missing = json!({"sessions":[{"sessionId":"unknown","title":"unknown","workspacePath":"/work","agentType":"codex"}]});
+        assert_eq!(parse_rows(&missing).unwrap()[0].updated_at, "");
     }
 }
