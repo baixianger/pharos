@@ -171,6 +171,7 @@ impl TcpIdentity {
     pub(crate) fn server(
         &self,
         allowed: Arc<RwLock<Vec<EndpointId>>>,
+        protocol: crate::tcp::TcpProtocol,
     ) -> Result<Arc<ServerConfig>, Error> {
         let mut config = ServerConfig::builder_with_provider(self.provider.clone())
             .with_protocol_versions(&[&rustls::version::TLS13])?
@@ -178,12 +179,12 @@ impl TcpIdentity {
             .with_cert_resolver(Arc::new(AlwaysResolvesServerRawPublicKeys::new(
                 self.key.clone(),
             )));
-        config.alpn_protocols = vec![super::PHAROS_MESH_ALPN.to_vec()];
+        config.alpn_protocols = vec![protocol.alpn().to_vec()];
         config.send_tls13_tickets = 0;
         config.max_early_data_size = 0;
         Ok(Arc::new(config))
     }
-    pub(crate) fn client(&self, expected: EndpointId) -> Result<Arc<ClientConfig>, Error> {
+    pub(crate) fn client(&self, expected: EndpointId, protocol: crate::tcp::TcpProtocol) -> Result<Arc<ClientConfig>, Error> {
         let mut config = ClientConfig::builder_with_provider(self.provider.clone())
             .with_protocol_versions(&[&rustls::version::TLS13])?
             .dangerous()
@@ -194,7 +195,7 @@ impl TcpIdentity {
             .with_client_cert_resolver(Arc::new(AlwaysResolvesClientRawPublicKeys::new(
                 self.key.clone(),
             )));
-        config.alpn_protocols = vec![super::PHAROS_MESH_ALPN.to_vec()];
+        config.alpn_protocols = vec![protocol.alpn().to_vec()];
         config.enable_sni = false;
         config.resumption = rustls::client::Resumption::disabled();
         config.enable_early_data = false;
@@ -260,7 +261,7 @@ mod tests {
             let socket = tokio::net::TcpStream::connect(server.local_addr())
                 .await
                 .map_err(|e| e.to_string())?;
-            let mut tls = tokio_rustls::TlsConnector::from(fake.client(server_id).unwrap())
+            let mut tls = tokio_rustls::TlsConnector::from(fake.client(server_id, crate::tcp::TcpProtocol::Mesh).unwrap())
                 .connect(ServerName::try_from("pharos.invalid").unwrap(), socket)
                 .await
                 .map_err(|e| e.to_string())?;
@@ -341,7 +342,7 @@ mod tests {
         // Keep an already-connected client socket across the peer update.
         let identity = TcpIdentity::new(a);
         let socket = tokio::net::TcpStream::connect(address).await.unwrap();
-        let mut old = tokio_rustls::TlsConnector::from(identity.client(server_id).unwrap())
+        let mut old = tokio_rustls::TlsConnector::from(identity.client(server_id, crate::tcp::TcpProtocol::Mesh).unwrap())
             .connect(ServerName::try_from("pharos.invalid").unwrap(), socket)
             .await
             .unwrap();

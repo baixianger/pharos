@@ -1,5 +1,5 @@
 ---
-summary: The Rust TUI uses local Node APIs without cloud login, and Server APIs for remote machines and collaboration; it ships with CLI and Node.
+summary: The Rust TUI reads its local Node without cloud login; same-account LAN reads are being validated, while collaboration and Server-routed remote views retain their existing authorization.
 ---
 
 # Terminal client
@@ -29,10 +29,13 @@ The data route follows the selected machine, independently of screen layout:
 | View | Data route | Authentication |
 | --- | --- | --- |
 | Local Session and Machine | Loopback Node owner API | Installed private owner token; no Server sign-in |
+| LAN Session and Machine | Local owner API to the selected Node's dedicated TLS read listener | Both Nodes independently verify the same Server/workspace/account and current enrollment; Node credentials stay on their owners |
 | Remote Session and Machine | Server's owner-scoped Node APIs | User session and current workspace membership |
 | Super Agent, Channel and Thread | Server collaboration APIs | User session and existing action permissions |
 
 Local metrics are cached observations. Refresh is explicit; display missing values as `—` and keep source timestamps and stale state. The Server currently has no forced remote usage refresh endpoint. A cloud timeout or sign-in failure must leave local views usable.
+
+LAN discovery supplies address hints, never authorization. The dedicated listener authenticates the existing enrollment key and accepts only Session inventory/history and Machine usage. Each request requires live Server authorization for the exact same origin, tenant and principal; foreign-account Nodes, revoked enrollments, ambiguous identities and changed bindings are refused. This first version has no offline cross-machine grant. A failed LAN authorization does not silently select the Server route. The user can explicitly select a Server source through its normal user-session permissions. See [ADR-0023 §10](adr/0023-desktop-client-and-local-first-data-routing.md#10-同账户的局域网只读直连2026-12-05-已接受实现验收中).
 
 This data routing and the Node/Server contracts also support the future Tauri client. Ratatui widgets remain terminal-specific; Tauri still needs a Web UI, local credential integration and window lifecycle handling. Do not duplicate backend business state inside either shell.
 
@@ -60,6 +63,8 @@ A send whose result is unknown is kept in private local state. Retry the same me
 
 For Super Agent, the latest available run status and last-request context input/window/percentage are read from the Server. Observed time is shown in UTC; a failed context-status read does not discard the conversation. These are provider observations rather than a live tokenizer measurement.
 
+In Session or Machine, click the machine selector or press `n` to open the route picker. Local, LAN and Server entries identify their source explicitly. Opening the picker runs a bounded LAN discovery through the local Node; it does not start human cloud sign-in. An older Node without this API shows `LAN unsupported` while keeping the local views available. LAN reads use a separate bounded worker, and changing routes discards old replies.
+
 The local Session view reads the installed Node directly. The Machine view reads its cached local metrics; use Refresh to request new measurements. The Machine selector also lists Server Nodes after sign-in. Remote Sessions are paged; select Load more for the next page. Remote search filters the loaded pages. Remote usage is read through the Server, and its freshness and source observations are shown when provided. Session history is requested only on selection; an unsupported or failed history remains an error. Native Windows terminal acceptance, and display of detailed Super Agent tool events remain open.
 
 ## Validation boundary
@@ -77,3 +82,5 @@ Windows native compilation, CLI tests and device-session publication checks have
 The subsequent `8759cb16` candidate passed a real cloud read-only check of Super Agent conversation, latest available run, input/window/percentage and UTC observation time. No production message or model run was created. See the [context acceptance receipt](../internal/evidence/morning-implementation-20261204/tui-context-superagent-read.json).
 
 The `cf05884a` CLI also passed actual device sign-in/PTY exit checks against a temporary real Server: cancelling after token issuance revoked the temporary session before process exit; exiting after acceptance preserved the saved login until explicit sign-out. The terminal was restored before waiting for cancellation cleanup. See the [authentication exit receipt](../internal/evidence/morning-implementation-20261204/tui-auth-exit-acceptance.json).
+
+The same-account LAN candidate passed local mutual-TLS rejection and revocation tests, real Server/SQLite/Node read integration, and one-host multicast discovery. Its fixed CLI `8ee4c1ac…` passed read-only PTY checks against installed Node 2.0.2: unsupported LAN is explicit, local Session/Machine views still work, and the cloud trap received zero requests. The sampled history remained an HTTP 502 error; this check does not prove readable history or the new LAN TUI path. PostgreSQL 18, native Windows LAN TLS and two physical hosts remain separate acceptance gates. See [the LAN component entries](components.md#同账户-lan-只读路径2026-12-05实现验收中).

@@ -68,6 +68,14 @@ _Avoid_: Owner as a current product name for the machine daemon; parallel machin
 The UI display name for an Execution Node. Not a second product entity and not a second identifier.
 _Avoid_: Treating Machine as a domain role beside Node; inventing a separate Machine id.
 
+**Local Network Discovery（局域网发现）**:
+Finding nearby Nodes and possible connection addresses. Discovery does not establish ownership, grant access or reveal Session contents.
+_Avoid_: Treating a nearby machine as a trusted or authorized Node.
+
+**Direct Connection（直连）**:
+A connection to the Node that owns the requested data, without relaying that data through the Server. The Server may still verify access permission; a direct route does not remove authorization requirements.
+_Avoid_: Equating direct access with anonymous access or guaranteed offline access.
+
 **nodeId**:
 The sole identity of an Execution Node. Project location hosts and local inventory machine references must use this same id.
 _Avoid_: Parallel `hostId` / `machineId` semantics; those names are compatibility aliases only.

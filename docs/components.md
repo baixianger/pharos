@@ -33,6 +33,18 @@ CLI 精简构建的完整适用测试此前 177 项通过，1 项桌面权限检
 
 `9f3a1583` 主 CI 的 Linux identity/Server、两个平台 contracts/storage、Web 和两种架构 Linux 构建全部通过；[Linux 原始日志](../internal/evidence/morning-implementation-20261204/ci-9f-linux-identity.log) 包含真实 hosted identity 和 typed Node 联动成功。Windows 原生产物也已独立核对对应 PR 的合并提交：102 项 CLI、2 项 owned-child 及私有文件/存储/进程检查通过；[来源与结果审计](../internal/evidence/morning-implementation-20261204/ci-9f-windows-audit.json)。这不替代后续鼠标改动的原生 CI，也不将之前失败的根因认定为已解决。
 
+`ce669827` 的后续 CI 已结束：原生 Windows/preflight、OpenAPI、Web 与 Linux 检查成功；macOS typed Node 联动实际运行并通过，没有被 Bonjour 失败跳过。macOS Bonjour 在独立复跑中仍为零候选，原因未定，不能据此认定 GitHub 禁止 multicast。[主 CI](https://github.com/baixianger/pharos/actions/runs/47446841509)、[原生客户端](https://github.com/baixianger/pharos/actions/runs/47446841648)、[Windows 产物审计](../internal/evidence/morning-implementation-20261204/ci-ce-windows-audit.json)。这些结果取代前文的“待验”状态，不抹去原失败，也不证明其偶发故障根因已经修复。
+
+## 同账户 LAN 只读路径（2026-12-05，实现验收中）
+
+| 组件 | 实现方 | 参考与决策 | 回归检查 | 状态与证据 |
+|---|---|---|---|---|
+| Node 专用只读 TLS | `pharos-iroh::MeshTcpEndpoint::bind_node_read` | **adopt now** 复用已登记机器密钥，固定独立 ALPN；[ADR-0023 §10](adr/0023-desktop-client-and-local-first-data-routing.md) | mTLS、陌生密钥、双向协议隔离、旧协议授权撤销、handler deadline | **passed** 7 项本机真实 TLS 检查；[日志](../internal/evidence/lan-routing-20261205/transport-tests.log)。物理双机与原生 Windows 运行 **unverified** |
+| 账户与机器绑定 | Server Node peer-authorization + Node fresh verifier | **adopt now** exact origin/tenant/principal，双方 active enrollment/membership；无管理员或共享权限例外 | 跨账户、撤销、重登记、旧凭据、重复机器身份、两后端一致性 | **passed** SQLite HTTP 与真实 Server/Node/TLS 联合拒绝测试；[联合日志](../internal/evidence/lan-routing-20261205/backend-lan-joint-latest.log)。PostgreSQL 18 实测 **unverified**；驱动保护测试 17 项通过。新增 `PgNodePeerReader` 独立验收；旧 catalog/ACL 封印与原初始化源码逐字保持，原测量门禁单测通过，不能用旧 receipt 证明新查询 |
+| Node/TUI LAN 路由 | Node-owned listener / mDNS profile / local owner API / TUI picker | **adopt now** 只读、来源明确、拒绝后不换路；[TUI](tui.md) | discovery 提示与授权分离、Session/Machine/History、切换时旧响应丢弃 | **passed** CLI 160 项及 Node LAN 3 项本机测试；[CLI 日志](../internal/evidence/lan-routing-20261205/cli-full-tests.log)、[Node 日志](../internal/evidence/lan-routing-20261205/node-lan-tests-final.log)。单 Mac 真实 mDNS 双端发现通过，[回执](../internal/evidence/lan-routing-20261205/node-read-mdns-probe.json)。固定 CLI `8ee4c1ac…` 对已安装 2.0.2 的真实 PTY 通过：旧 Node 的 `LAN unsupported`、本机读和鼠标可用、云请求为零；[回执](../internal/evidence/lan-routing-20261205/tui-legacy-node-pty-02.json)。物理双机和新 LAN 路径 TUI 联动 **unverified**；安装中的 2.0.2 不含该功能 |
+
+ORCA 参考选择为 [stablyai/orca](https://github.com/stablyai/orca)，依据功能匹配，用户未给出明确仓库。保留逐设备授权与 runtime 持有会话的原则；其 [LAN 无云登录配对](https://orca.dev/docs/mobile)不满足 Pharos 本次同账户约束，不直接照搬。三路独立研究见 [内部报告](../internal/reviews/2026-12-05_orca-lan-research.md)。
+
 ## 本地端交付（2026-12-03）
 
 公开本地端仍为2.0.2（Apple Silicon macOS）；工作分支中的跨平台适配不代表已发布。平台差异见 [quirks](client-platform-quirks.md)，统一版本与交付单位见 [ADR-0023 §9](adr/0023-desktop-client-and-local-first-data-routing.md)。12月3日云端切换与验收另见[生产部署报告](../internal/reviews/2026-12-03_production-review-fixes.md)，下方12月2日记录不代表当前云端镜像。

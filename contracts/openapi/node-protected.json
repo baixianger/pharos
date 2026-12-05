@@ -1044,6 +1044,385 @@
         ],
         "type": "object"
       },
+      "NodeLanDiscoveryRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "waitMs": {
+            "maximum": 10000,
+            "minimum": 250,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "waitMs"
+        ],
+        "type": "object"
+      },
+      "NodeLanDiscoveryResponse": {
+        "description": "Completed bounded address observation. This operation updates hints, not grants; read /peers separately for currently authorized bindings.",
+        "properties": {
+          "source": {
+            "const": "lan",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source"
+        ],
+        "type": "object"
+      },
+      "NodeLanError": {
+        "properties": {
+          "error": {
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "error"
+        ],
+        "type": "object"
+      },
+      "NodeLanHistory": {
+        "description": "Canonical history from the selected owner. Unsupported or failed history is an error, never an empty substitute.",
+        "items": {
+          "$ref": "#/components/schemas/NodeLanTurn"
+        },
+        "type": "array"
+      },
+      "NodeLanPeer": {
+        "properties": {
+          "localNodeId": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "nodeId": {
+            "pattern": "^ed25519:[0-9a-f]{64}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "nodeId",
+          "localNodeId"
+        ],
+        "type": "object"
+      },
+      "NodeLanPeers": {
+        "description": "Currently authorized same-account bindings. A listed peer is not proof of LAN reachability. Discovery observations, if supplied, are address hints only.",
+        "properties": {
+          "peers": {
+            "items": {
+              "$ref": "#/components/schemas/NodeLanPeer"
+            },
+            "maxItems": 256,
+            "type": "array"
+          },
+          "source": {
+            "const": "lan",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source",
+          "peers"
+        ],
+        "type": "object"
+      },
+      "NodeLanRoute": {
+        "properties": {
+          "host": {
+            "type": "string"
+          },
+          "localNodeId": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "nodeId": {
+            "pattern": "^ed25519:[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "port": {
+            "maximum": 65535,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "source": {
+            "const": "lan",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source",
+          "nodeId",
+          "localNodeId",
+          "host",
+          "port"
+        ],
+        "type": "object"
+      },
+      "NodeLanRouteRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "host": {
+            "description": "Literal private LAN IP; loopback is supported for local transport validation. Not an authorization claim.",
+            "maxLength": 253,
+            "minLength": 1,
+            "type": "string"
+          },
+          "port": {
+            "maximum": 65535,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "host",
+          "port"
+        ],
+        "type": "object"
+      },
+      "NodeLanSession": {
+        "properties": {
+          "agentType": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "archived": {
+            "type": "boolean"
+          },
+          "avatarSeed": {
+            "type": "string"
+          },
+          "inventoryStale": {
+            "type": "boolean"
+          },
+          "latestMessagePreview": {
+            "type": "string"
+          },
+          "machineId": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "nativeId": {
+            "type": "string"
+          },
+          "provenance": {
+            "type": "string"
+          },
+          "sessionId": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "type": "string"
+          },
+          "workspacePath": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "sessionId",
+          "machineId",
+          "agentType",
+          "workspacePath",
+          "title",
+          "status",
+          "updatedAt",
+          "avatarSeed"
+        ],
+        "type": "object"
+      },
+      "NodeLanSessions": {
+        "description": "Actual owner inventory and observations. Staleness and completeness are independent of authenticated transport; a source failure is not a fresh empty list.",
+        "properties": {
+          "inventoryStale": {
+            "type": "boolean"
+          },
+          "machineId": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "observation": {
+            "type": "object"
+          },
+          "serverNodeId": {
+            "pattern": "^ed25519:[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "sessions": {
+            "items": {
+              "$ref": "#/components/schemas/NodeLanSession"
+            },
+            "type": "array"
+          },
+          "source": {
+            "const": "lan",
+            "type": "string"
+          },
+          "sourceComplete": {
+            "type": "boolean"
+          },
+          "staleProviders": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "transportStale": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "source",
+          "serverNodeId",
+          "machineId",
+          "sessions",
+          "inventoryStale",
+          "sourceComplete"
+        ],
+        "type": "object"
+      },
+      "NodeLanTurn": {
+        "properties": {
+          "assistantText": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "completedAt": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "parts": {
+            "items": {
+              "properties": {
+                "message": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "text": {
+                  "type": "string"
+                },
+                "type": {
+                  "enum": [
+                    "userText",
+                    "text",
+                    "reasoning",
+                    "toolCall",
+                    "usage",
+                    "error",
+                    "step"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "sessionId": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "turnId": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "turnNumber": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "turnId",
+          "sessionId",
+          "turnNumber",
+          "status",
+          "createdAt"
+        ],
+        "type": "object"
+      },
+      "NodeLanUsage": {
+        "description": "Actual cached owner hardware/quota observations, with their original timestamps. Reading does not force provider refresh.",
+        "properties": {
+          "displayName": {
+            "type": "string"
+          },
+          "machineId": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "observation": {
+            "type": "object"
+          },
+          "providers": {
+            "items": {
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "reachable": {
+            "type": "boolean"
+          },
+          "serverNodeId": {
+            "pattern": "^ed25519:[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "source": {
+            "const": "lan",
+            "type": "string"
+          },
+          "systemMetrics": {
+            "type": "object"
+          },
+          "updatedAt": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "source",
+          "serverNodeId",
+          "machineId",
+          "displayName",
+          "reachable",
+          "updatedAt",
+          "providers"
+        ],
+        "type": "object"
+      },
       "NodeReceiptError": {
         "properties": {
           "contractsVersion": {
@@ -6630,6 +7009,657 @@
         ],
         "x-pharos-role": "node",
         "x-pharos-schema-status": "incomplete"
+      }
+    },
+    "/api/v1/node/lan/discovery": {
+      "post": {
+        "description": "Owner-only local facade. Remote reads require dedicated mutually authenticated Node TLS plus fresh same-origin, same-tenant, same-principal enrollment and membership verification on both Nodes. No actions, general proxy, offline grants or cross-route fallback.",
+        "operationId": "discoverNodeLanPeers",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NodeLanDiscoveryRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeLanDiscoveryResponse"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeLanError"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Invalid request",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeLanError"
+                }
+              }
+            },
+            "description": "Local owner bearer rejected",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeLanError"
+                }
+              }
+            },
+            "description": "LAN route, source or authorization unavailable; no fallback",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "PharosOwnerBearer": []
+          }
+        ],
+        "x-pharos-role": "node",
+        "x-pharos-schema-status": "complete"
+      }
+    },
+    "/api/v1/node/lan/peers": {
+      "get": {
+        "description": "Owner-only local facade. Remote reads require dedicated mutually authenticated Node TLS plus fresh same-origin, same-tenant, same-principal enrollment and membership verification on both Nodes. No actions, general proxy, offline grants or cross-route fallback.",
+        "operationId": "listNodeLanPeers",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeLanPeers"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeLanError"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Invalid request",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeLanError"
+                }
+              }
+            },
+            "description": "Local owner bearer rejected",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeLanError"
+                }
+              }
+            },
+            "description": "LAN route, source or authorization unavailable; no fallback",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "PharosOwnerBearer": []
+          }
+        ],
+        "x-pharos-role": "node",
+        "x-pharos-schema-status": "complete"
+      }
+    },
+    "/api/v1/node/lan/peers/{nodeId}/route": {
+      "put": {
+        "description": "Owner-only local facade. Remote reads require dedicated mutually authenticated Node TLS plus fresh same-origin, same-tenant, same-principal enrollment and membership verification on both Nodes. No actions, general proxy, offline grants or cross-route fallback.",
+        "operationId": "setNodeLanPeerRoute",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "nodeId",
+            "required": true,
+            "schema": {
+              "pattern": "^ed25519:[0-9a-f]{64}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NodeLanRouteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeLanRoute"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeLanError"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Invalid request",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeLanError"
+                }
+              }
+            },
+            "description": "Local owner bearer rejected",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeLanError"
+                }
+              }
+            },
+            "description": "LAN route, source or authorization unavailable; no fallback",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "PharosOwnerBearer": []
+          }
+        ],
+        "x-pharos-role": "node",
+        "x-pharos-schema-status": "complete"
+      }
+    },
+    "/api/v1/node/lan/peers/{nodeId}/sessions": {
+      "get": {
+        "description": "Owner-only local facade. Remote reads require dedicated mutually authenticated Node TLS plus fresh same-origin, same-tenant, same-principal enrollment and membership verification on both Nodes. No actions, general proxy, offline grants or cross-route fallback.",
+        "operationId": "listNodeLanSessions",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "nodeId",
+            "required": true,
+            "schema": {
+              "pattern": "^ed25519:[0-9a-f]{64}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeLanSessions"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeLanError"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Invalid request",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeLanError"
+                }
+              }
+            },
+            "description": "Local owner bearer rejected",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeLanError"
+                }
+              }
+            },
+            "description": "LAN route, source or authorization unavailable; no fallback",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "PharosOwnerBearer": []
+          }
+        ],
+        "x-pharos-role": "node",
+        "x-pharos-schema-status": "complete"
+      }
+    },
+    "/api/v1/node/lan/peers/{nodeId}/sessions/{sessionId}/history": {
+      "get": {
+        "description": "Owner-only local facade. Remote reads require dedicated mutually authenticated Node TLS plus fresh same-origin, same-tenant, same-principal enrollment and membership verification on both Nodes. No actions, general proxy, offline grants or cross-route fallback.",
+        "operationId": "getNodeLanHistory",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "nodeId",
+            "required": true,
+            "schema": {
+              "pattern": "^ed25519:[0-9a-f]{64}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "sessionId",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeLanHistory"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeLanError"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Invalid request",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeLanError"
+                }
+              }
+            },
+            "description": "Local owner bearer rejected",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeLanError"
+                }
+              }
+            },
+            "description": "LAN route, source or authorization unavailable; no fallback",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "PharosOwnerBearer": []
+          }
+        ],
+        "x-pharos-role": "node",
+        "x-pharos-schema-status": "complete"
+      }
+    },
+    "/api/v1/node/lan/peers/{nodeId}/usage": {
+      "get": {
+        "description": "Owner-only local facade. Remote reads require dedicated mutually authenticated Node TLS plus fresh same-origin, same-tenant, same-principal enrollment and membership verification on both Nodes. No actions, general proxy, offline grants or cross-route fallback.",
+        "operationId": "getNodeLanUsage",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "nodeId",
+            "required": true,
+            "schema": {
+              "pattern": "^ed25519:[0-9a-f]{64}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeLanUsage"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeLanError"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Invalid request",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeLanError"
+                }
+              }
+            },
+            "description": "Local owner bearer rejected",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeLanError"
+                }
+              }
+            },
+            "description": "LAN route, source or authorization unavailable; no fallback",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "PharosOwnerBearer": []
+          }
+        ],
+        "x-pharos-role": "node",
+        "x-pharos-schema-status": "complete"
       }
     },
     "/api/v1/projects": {

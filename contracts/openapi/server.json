@@ -1822,6 +1822,87 @@
         ],
         "type": "object"
       },
+      "NodePeerBinding": {
+        "additionalProperties": false,
+        "properties": {
+          "localNodeId": {
+            "type": "string"
+          },
+          "nodeId": {
+            "pattern": "^ed25519:[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "ownerPrincipalId": {
+            "type": "string"
+          },
+          "peerLocalNodeId": {
+            "type": "string"
+          },
+          "peerNodeId": {
+            "pattern": "^ed25519:[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "serverOrigin": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "nodeId",
+          "localNodeId",
+          "ownerPrincipalId",
+          "serverOrigin",
+          "peerNodeId",
+          "peerLocalNodeId"
+        ],
+        "type": "object"
+      },
+      "NodePeerList": {
+        "additionalProperties": false,
+        "properties": {
+          "localNodeId": {
+            "type": "string"
+          },
+          "nodeId": {
+            "pattern": "^ed25519:[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "ownerPrincipalId": {
+            "type": "string"
+          },
+          "peers": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "peerLocalNodeId": {
+                  "type": "string"
+                },
+                "peerNodeId": {
+                  "pattern": "^ed25519:[0-9a-f]{64}$",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "peerNodeId",
+                "peerLocalNodeId"
+              ],
+              "type": "object"
+            },
+            "maxItems": 256,
+            "type": "array"
+          },
+          "serverOrigin": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "nodeId",
+          "localNodeId",
+          "ownerPrincipalId",
+          "serverOrigin",
+          "peers"
+        ],
+        "type": "object"
+      },
       "NodeProjectCreateRequest": {
         "additionalProperties": false,
         "properties": {
@@ -38504,6 +38585,485 @@
         ],
         "x-pharos-role": "server",
         "x-pharos-schema-status": "incomplete"
+      }
+    },
+    "/api/v1/tenants/{tenantId}/nodes/me/peers": {
+      "get": {
+        "description": "Requires only a Node credential and current membership of its bound principal; a Cookie header is forbidden.",
+        "operationId": "listSameOwnerNodePeers",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenantId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodePeerList"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "description": "JSON handler responses use no-store; Axum path rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/NodeError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "const": "invalidRequest"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Request rejected",
+            "headers": {
+              "Cache-Control": {
+                "description": "JSON handler responses use no-store; Axum path rejection may omit it.",
+                "required": false,
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/NodeError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "const": "unauthorized"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Request rejected",
+            "headers": {
+              "Cache-Control": {
+                "description": "JSON handler responses use no-store; Axum path rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/NodeError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "const": "forbidden"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Request rejected",
+            "headers": {
+              "Cache-Control": {
+                "description": "JSON handler responses use no-store; Axum path rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/NodeError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "const": "conflict"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Request rejected",
+            "headers": {
+              "Cache-Control": {
+                "description": "JSON handler responses use no-store; Axum path rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/NodeError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "const": "unavailable"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Request rejected",
+            "headers": {
+              "Cache-Control": {
+                "description": "JSON handler responses use no-store; Axum path rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "NodeCredential": []
+          }
+        ],
+        "x-pharos-role": "server",
+        "x-pharos-schema-status": "complete"
+      }
+    },
+    "/api/v1/tenants/{tenantId}/nodes/me/peers/{peerNodeId}": {
+      "get": {
+        "description": "Requires only a Node credential and current membership of its bound principal; a Cookie header is forbidden.",
+        "operationId": "getSameOwnerNodePeer",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "peerNodeId",
+            "required": true,
+            "schema": {
+              "pattern": "^ed25519:[0-9a-f]{64}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "tenantId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodePeerBinding"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "description": "JSON handler responses use no-store; Axum path rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/NodeError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "const": "invalidRequest"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Request rejected",
+            "headers": {
+              "Cache-Control": {
+                "description": "JSON handler responses use no-store; Axum path rejection may omit it.",
+                "required": false,
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/NodeError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "const": "unauthorized"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Request rejected",
+            "headers": {
+              "Cache-Control": {
+                "description": "JSON handler responses use no-store; Axum path rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/NodeError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "const": "forbidden"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Request rejected",
+            "headers": {
+              "Cache-Control": {
+                "description": "JSON handler responses use no-store; Axum path rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/NodeError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "const": "conflict"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Request rejected",
+            "headers": {
+              "Cache-Control": {
+                "description": "JSON handler responses use no-store; Axum path rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/NodeError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "const": "unavailable"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Request rejected",
+            "headers": {
+              "Cache-Control": {
+                "description": "JSON handler responses use no-store; Axum path rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "NodeCredential": []
+          }
+        ],
+        "x-pharos-role": "server",
+        "x-pharos-schema-status": "complete"
       }
     },
     "/api/v1/tenants/{tenantId}/nodes/me/presence": {

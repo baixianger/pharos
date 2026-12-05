@@ -17,7 +17,7 @@ use pharos_api::CONTRACTS_VERSION;
 use pharos_protocol::node_enrollment::EnrollmentProof;
 use pharos_server::{
     TenantId,
-    nodes::{NodeBinding, NodeError, NodeStore},
+    nodes::{NodeBinding, NodeError, NodeStore, same_owner_peers},
     tenant_access::{AccessError, MembershipAuthority, TenantAccess},
 };
 
@@ -203,6 +203,8 @@ where
             post(enroll::<S, A>),
         )
         .route("/api/v1/tenants/{tenant}/nodes/me", get(status::<S, A>))
+        .route("/api/v1/tenants/{tenant}/nodes/me/peers", get(peers::<S, A>))
+        .route("/api/v1/tenants/{tenant}/nodes/me/peers/{peer_node_id}", get(peer::<S, A>))
         .route(
             "/api/v1/tenants/{tenant}/nodes/{node_id}",
             delete(revoke::<S, A>),
@@ -311,6 +313,36 @@ async fn status<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 
         Err(AccessError::Denied) => error(E::Forbidden),
         Err(AccessError::Unavailable) => error(E::Unavailable),
     }
+}
+async fn peers<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static>(State(s): State<Arc<NodeState<S, A>>>, Path(tenant): Path<String>, headers: HeaderMap) -> Response {
+    if headers.contains_key(header::COOKIE) { return error(E::Unauthorized); }
+    let mut values = headers.get_all(header::AUTHORIZATION).iter();
+    let token = match (values.next(), values.next()) { (Some(v), None) => v.to_str().ok().and_then(|v| v.strip_prefix("Bearer ")), _ => None };
+    let Some(token) = token else { return error(E::Unauthorized) };
+    let requester = match s.nodes.credential(token) { Ok(v) => v, Err(NodeError::Unavailable) => return error(E::Unavailable), Err(_) => return error(E::Unauthorized) };
+    if requester.tenant != tenant { return error(E::Forbidden); }
+    if let Err(e) = verify_node_membership(&s.bridge.tenants, &requester).await { return error(match e { AccessError::Denied => E::Forbidden, AccessError::Unavailable => E::Unavailable }); }
+    let (current, bindings) = match s.nodes.credential_snapshot(token) { Ok(v) => v, Err(NodeError::Unavailable) => return error(E::Unavailable), Err(_) => return error(E::Unauthorized) };
+    if current.tenant != requester.tenant || current.principal != requester.principal || current.node_id != requester.node_id || current.local_node_id != requester.local_node_id || current.membership_id != requester.membership_id { return error(E::Forbidden); }
+    let peers = match same_owner_peers(&requester, &bindings) { Ok(v) => v, Err(NodeError::Unavailable) => return error(E::Unavailable), Err(_) => return error(E::Forbidden) };
+    success(StatusCode::OK, json!({"nodeId":requester.node_id,"localNodeId":requester.local_node_id,"ownerPrincipalId":requester.principal,"serverOrigin":s.origin,"peers":peers.iter().map(|p|json!({"peerNodeId":p.node_id,"peerLocalNodeId":p.local_node_id})).collect::<Vec<_>>() }))
+}
+async fn peer<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static>(
+    State(s): State<Arc<NodeState<S, A>>>, Path((tenant, peer)): Path<(String, String)>, headers: HeaderMap,
+) -> Response {
+    if headers.contains_key(header::COOKIE) { return error(E::Unauthorized); }
+    let mut values = headers.get_all(header::AUTHORIZATION).iter();
+    let token = match (values.next(), values.next()) { (Some(v), None) => v.to_str().ok().and_then(|v| v.strip_prefix("Bearer ")), _ => None };
+    let Some(token) = token else { return error(E::Unauthorized) };
+    let requester = match s.nodes.credential(token) { Ok(v) => v, Err(NodeError::Unavailable) => return error(E::Unavailable), Err(_) => return error(E::Unauthorized) };
+    if requester.tenant != tenant { return error(E::Forbidden); }
+    if let Err(e) = verify_node_membership(&s.bridge.tenants, &requester).await { return error(match e { AccessError::Denied => E::Forbidden, AccessError::Unavailable => E::Unavailable }); }
+    let (current, bindings) = match s.nodes.credential_snapshot(token) { Ok(v) => v, Err(NodeError::Unavailable) => return error(E::Unavailable), Err(_) => return error(E::Unauthorized) };
+    if current.tenant != requester.tenant || current.principal != requester.principal || current.node_id != requester.node_id || current.local_node_id != requester.local_node_id || current.membership_id != requester.membership_id { return error(E::Forbidden); }
+    let peers = match same_owner_peers(&requester, &bindings) { Ok(v) => v, Err(NodeError::Unavailable) => return error(E::Unavailable), Err(_) => return error(E::Forbidden) };
+    let target = match peers.into_iter().find(|p| p.node_id == peer) { Some(v) => v, None => return error(E::Forbidden) };
+    if let Err(e) = verify_node_membership(&s.bridge.tenants, &target).await { return error(match e { AccessError::Denied => E::Forbidden, AccessError::Unavailable => E::Unavailable }); }
+    success(StatusCode::OK, json!({"nodeId":requester.node_id,"localNodeId":requester.local_node_id,"ownerPrincipalId":requester.principal,"serverOrigin":s.origin,"peerNodeId":target.node_id,"peerLocalNodeId":target.local_node_id}))
 }
 async fn revoke<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static>(
     State(s): State<Arc<NodeState<S, A>>>,

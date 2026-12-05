@@ -2,7 +2,7 @@
 #[cfg(feature = "identity")]
 pub(crate) mod pg_node;
 #[cfg(feature = "identity")]
-pub use pg_node::{PgNodeStore, PgNodeAuthority, PgCheckedNode, NodeCredentialError};
+pub use pg_node::{PgNodeStore, PgNodeAuthority, PgCheckedNode, NodeCredentialError, PgNodePeerReader};
 #[cfg(feature = "identity")]
 mod ledger;
 #[cfg(feature = "identity")]
@@ -45,6 +45,32 @@ pub struct NodeBinding {
     pub node_id: String,
     pub local_node_id: String,
     pub membership_id: String,
+}
+/// Resolve an unambiguous peer from a single active-binding snapshot.
+pub fn same_owner_peer(requester: &NodeBinding, peer: &str, bindings: &[NodeBinding]) -> Result<NodeBinding, NodeError> {
+    fn canonical(id: &str) -> bool {
+        id.strip_prefix("ed25519:").is_some_and(|s| s.len() == 64 && s.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)))
+    }
+    if !canonical(&requester.node_id) || !canonical(peer) || requester.node_id == peer { return Err(NodeError::Denied); }
+    let ours: Vec<_> = bindings.iter().filter(|b| b.tenant == requester.tenant && b.node_id == requester.node_id).collect();
+    let targets: Vec<_> = bindings.iter().filter(|b| b.tenant == requester.tenant && b.node_id == peer).collect();
+    let ([ours], [target]) = (ours.as_slice(), targets.as_slice()) else { return Err(NodeError::Denied) };
+    if ours.principal != requester.principal || ours.membership_id != requester.membership_id || ours.local_node_id != requester.local_node_id || target.principal != requester.principal || target.membership_id != requester.membership_id || target.local_node_id == requester.local_node_id { return Err(NodeError::Denied); }
+    for id in [&ours.local_node_id, &target.local_node_id] {
+        if id.is_empty() || bindings.iter().filter(|b| b.tenant == requester.tenant && &b.local_node_id == id).count() != 1 { return Err(NodeError::Denied); }
+    }
+    Ok((*target).clone())
+}
+/// Return a bounded, fully validated peer inventory, never a partial allowlist.
+pub fn same_owner_peers(requester: &NodeBinding, bindings: &[NodeBinding]) -> Result<Vec<NodeBinding>, NodeError> {
+    let peers: Vec<_> = bindings.iter().filter(|b| b.tenant == requester.tenant && b.principal == requester.principal && b.node_id != requester.node_id).collect();
+    if peers.len() > 256 { return Err(NodeError::Unavailable); }
+    let mut result = Vec::with_capacity(peers.len());
+    for peer in peers { result.push(same_owner_peer(requester, &peer.node_id, bindings)?); }
+    // Even an empty inventory must validate the requester's unique binding and local ID.
+    let own: Vec<_> = bindings.iter().filter(|b| b.tenant == requester.tenant && b.node_id == requester.node_id).collect();
+    if own.len() != 1 || own[0].principal != requester.principal || own[0].membership_id != requester.membership_id || own[0].local_node_id != requester.local_node_id || !requester.node_id.strip_prefix("ed25519:").is_some_and(|s| s.len() == 64 && s.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))) || requester.local_node_id.is_empty() || bindings.iter().filter(|b| b.tenant == requester.tenant && b.local_node_id == requester.local_node_id).count() != 1 { return Err(NodeError::Denied); }
+    Ok(result)
 }
 fn now() -> Result<i64, NodeError> {
     Ok(SystemTime::now()
@@ -307,6 +333,20 @@ impl NodeStore {
         }
         let c = self.connect()?;
         sql(c.query_row("SELECT tenant,principal,node_id,local_id,membership_id FROM credentials WHERE digest=?1 AND revoked=0",[digest(token)],|r|Ok(NodeBinding{tenant:r.get(0)?,principal:r.get(1)?,node_id:r.get(2)?,local_node_id:r.get(3)?,membership_id:r.get(4)?})).optional())?.ok_or(NodeError::Denied)
+    }
+    /// Read the exact credential and active inventory in one SQLite snapshot.
+    pub fn credential_snapshot(&self, token: &str) -> Result<(NodeBinding, Vec<NodeBinding>), NodeError> {
+        if token.len() != 69 || !token.starts_with("phn1_") || hex::decode(&token[5..]).is_err() { return Err(NodeError::Denied); }
+        let mut c = self.connect()?;
+        let tx = sql(c.transaction())?;
+        let current = sql(tx.query_row("SELECT tenant,principal,node_id,local_id,membership_id FROM credentials WHERE digest=?1 AND revoked=0", [digest(token)], |r| Ok(NodeBinding{tenant:r.get(0)?,principal:r.get(1)?,node_id:r.get(2)?,local_node_id:r.get(3)?,membership_id:r.get(4)?})).optional())?.ok_or(NodeError::Denied)?;
+        let bindings = {
+            let mut statement = sql(tx.prepare("SELECT tenant,principal,node_id,local_id,membership_id FROM credentials WHERE tenant=?1 AND revoked=0 ORDER BY node_id,principal"))?;
+            let rows = sql(statement.query_map([&current.tenant], |r| Ok(NodeBinding{tenant:r.get(0)?,principal:r.get(1)?,node_id:r.get(2)?,local_node_id:r.get(3)?,membership_id:r.get(4)?})))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|_|NodeError::Unavailable)?
+        };
+        sql(tx.commit())?;
+        Ok((current,bindings))
     }
     /// Find the active binding for dispatch. Callers must also verify that its
     /// membership instance is current before granting any operation.
@@ -632,3 +672,26 @@ mod tests {
 }
 #[cfg(feature = "identity")]
 pub(crate) use pg_node::{LockedNodeWitness,NodeDiscovery,NodeFenceError};
+
+#[cfg(test)]
+mod peer_authorization_tests {
+    use super::*;
+    fn binding(id: char, local: &str) -> NodeBinding { NodeBinding { tenant:"tenant".into(), principal:"owner".into(), node_id:format!("ed25519:{}", id.to_string().repeat(64)), local_node_id:local.into(), membership_id:"member".into() } }
+    #[test]
+    fn same_owner_peer_fails_closed_for_ambiguous_or_foreign_bindings() {
+        let a=binding('a',"local-a"); let b=binding('b',"local-b");
+        assert_eq!(same_owner_peer(&a,&b.node_id,&[a.clone(),b.clone()]).unwrap().node_id,b.node_id);
+        assert!(same_owner_peer(&a,&a.node_id,&[a.clone()]).is_err());
+        assert!(same_owner_peer(&a,"ed25519:BAD",&[a.clone(),b.clone()]).is_err());
+        assert!(same_owner_peer(&a,&b.node_id,&[a.clone()]).is_err());
+        let mut foreign=b.clone();foreign.principal="other".into();
+        assert!(same_owner_peer(&a,&b.node_id,&[a.clone(),foreign.clone()]).is_err());
+        assert!(same_owner_peer(&a,&b.node_id,&[a.clone(),b.clone(),foreign]).is_err());
+        let mut stale=b.clone();stale.membership_id="old".into();
+        assert!(same_owner_peer(&a,&b.node_id,&[a.clone(),stale]).is_err());
+        let mut duplicate=binding('c',"local-b");duplicate.principal="other".into();
+        assert!(same_owner_peer(&a,&b.node_id,&[a.clone(),b.clone(),duplicate]).is_err());
+        let mut old=a.clone();old.local_node_id="changed".into();
+        assert!(same_owner_peer(&a,&b.node_id,&[old,b.clone()]).is_err());
+    }
+}

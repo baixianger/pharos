@@ -1,5 +1,7 @@
 //! Staging-only replacement fixture. Requires independently provisioned synthetic
 //! identity v2, control mapping and Node v2 schemas plus pinned target manifest.
+#[path = "peer_ci.rs"]
+mod peer_ci;
 use super::postgres::{PgNodeStore,NodeCredentialError};
 use crate::{identity::{PgIdentityStore,PgSessionAuthority,PgSecretGuard},TenantId};
 use better_auth::seaorm::sea_orm::{ConnectionTrait,DbBackend,Statement};

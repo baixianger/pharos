@@ -3,6 +3,7 @@ mod chat_openapi;
 mod kanban_openapi;
 mod node_directory_resolve_schema;
 mod node_ios_priority_openapi;
+mod node_lan_schema;
 mod node_receipt_schema;
 mod server_agent_schema;
 mod server_channel_stream_schema;
@@ -95,6 +96,7 @@ pub fn openapi_json_for_profile(profile: OpenApiAuthProfile) -> serde_json::Valu
     node_directory_resolve_schema::install(&mut doc);
     node_receipt_schema::install(&mut doc);
     node_ios_priority_openapi::install(&mut doc);
+    node_lan_schema::install(&mut doc);
     finalize(&mut doc);
     doc
 }

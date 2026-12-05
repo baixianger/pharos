@@ -41,6 +41,12 @@ jobs:
       - name: Verify portable snapshot paths
         working-directory: rust
         run: cargo +1.95.0 test --locked -p pharos-replica --lib node_store::tests
+      - name: Verify dedicated Node LAN TLS
+        working-directory: rust
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo +1.95.0 test --locked -p pharos-iroh --lib node_read_tests 2>&1 | tee "$RUNNER_TEMP/node-lan-tls.log"
       - name: Build full CLI and Node and exercise update behavior
         working-directory: rust
         shell: bash
@@ -122,6 +128,7 @@ jobs:
             ${{ runner.temp }}/update-cli.log
             ${{ runner.temp }}/owner-api.log
             ${{ runner.temp }}/node-client.log
+            ${{ runner.temp }}/node-lan-tls.log
             ${{ runner.temp }}/node-daemon.log
             ${{ runner.temp }}/provider-supervision.log
             ${{ runner.temp }}/linux-service-acceptance.json
@@ -165,6 +172,11 @@ jobs:
         shell: pwsh
         run: |
           cargo +1.95.0 test --locked --manifest-path rust/Cargo.toml -p pharos-replica --lib node_store::tests 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/windows-snapshot-paths.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify native Node LAN TLS
+        shell: pwsh
+        run: |
+          cargo +1.95.0 test --locked --manifest-path rust/Cargo.toml -p pharos-iroh --lib node_read_tests 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/windows-node-lan-tls.log"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify native host lease ownership and crash recovery
         shell: pwsh
@@ -230,6 +242,7 @@ jobs:
             ${{ runner.temp }}/windows-check.log
             ${{ runner.temp }}/windows-cli-tests.log
             ${{ runner.temp }}/windows-cli-owned-child.log
+            ${{ runner.temp }}/windows-node-lan-tls.log
             ${{ runner.temp }}/source-commit.txt
             ${{ runner.temp }}/windows-lease.log
             ${{ runner.temp }}/windows-process-identity.log

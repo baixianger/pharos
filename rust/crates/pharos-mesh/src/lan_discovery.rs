@@ -15,6 +15,9 @@ use thiserror::Error;
 use tokio::{sync::Mutex as AsyncMutex, task::JoinHandle};
 
 pub const LAN_SERVICE_TYPE: &str = "_pharos._tcp.local.";
+pub const NODE_READ_SERVICE_TYPE: &str = "_pharos-node._tcp.local.";
+const LEGACY_WIRE: &str = "phm1-tls";
+const NODE_READ_WIRE: &str = "pharos-node-read/1";
 #[derive(Debug, Error)]
 pub enum LanDiscoveryError {
     #[error("invalid Bonjour identity, listener or observation window")]
@@ -84,7 +87,9 @@ fn valid_machine(value: &str) -> bool {
         && value.trim() == value
         && !value.chars().any(char::is_control)
 }
-fn advertisement(
+fn advertisement_for(
+    service_type: &str,
+    wire: &str,
     machine: &str,
     endpoint: &str,
     listener: SocketAddr,
@@ -104,7 +109,7 @@ fn advertisement(
         ("machine", machine.to_owned()),
         ("endpoint", endpoint.to_string()),
         ("instance", instance.to_string()),
-        ("wire", "phm1-tls".into()),
+        ("wire", wire.into()),
         ("version", "1".into()),
         ("af", if listener.is_ipv4() { "4" } else { "6" }.into()),
     ];
@@ -114,7 +119,7 @@ fn advertisement(
         listener.ip().to_string()
     };
     let mut info = ServiceInfo::new(
-        LAN_SERVICE_TYPE,
+        service_type,
         &name,
         &hostname,
         ip,
@@ -142,10 +147,10 @@ fn advertisement(
     };
     Ok((ad, info))
 }
-fn candidate(info: &ResolvedService) -> Option<LanCandidate> {
-    if !info.ty_domain.eq_ignore_ascii_case(LAN_SERVICE_TYPE)
+fn candidate_for(info: &ResolvedService, service_type: &str, wire: &str) -> Option<LanCandidate> {
+    if !info.ty_domain.eq_ignore_ascii_case(service_type)
         || info.get_port() == 0
-        || info.get_property_val_str("wire")? != "phm1-tls"
+        || info.get_property_val_str("wire")? != wire
         || info.get_property_val_str("version")? != "1"
     {
         return None;
@@ -208,10 +213,11 @@ fn mark_conflicts(rows: &mut [LanCandidate]) {
 struct BrowseLease<'a> {
     daemon: &'a ServiceDaemon,
     observing: &'a AtomicBool,
+    service_type: &'static str,
 }
 impl Drop for BrowseLease<'_> {
     fn drop(&mut self) {
-        let _ = self.daemon.stop_browse(LAN_SERVICE_TYPE);
+        let _ = self.daemon.stop_browse(self.service_type);
         self.observing.store(false, Ordering::Release);
     }
 }
@@ -224,9 +230,20 @@ pub struct LanDiscovery {
     closing: AtomicBool,
     observing: AtomicBool,
     instance: uuid::Uuid,
+    service_type: &'static str,
+    wire: &'static str,
 }
 impl LanDiscovery {
     pub fn new() -> Result<Self, LanDiscoveryError> {
+        Self::with_profile(LAN_SERVICE_TYPE, LEGACY_WIRE)
+    }
+    pub fn new_node_read() -> Result<Self, LanDiscoveryError> {
+        Self::with_profile(NODE_READ_SERVICE_TYPE, NODE_READ_WIRE)
+    }
+    fn with_profile(
+        service_type: &'static str,
+        wire: &'static str,
+    ) -> Result<Self, LanDiscoveryError> {
         let runtime =
             tokio::runtime::Handle::try_current().map_err(|_| LanDiscoveryError::Setup)?;
         let daemon = ServiceDaemon::new().map_err(|_| LanDiscoveryError::Setup)?;
@@ -259,6 +276,8 @@ impl LanDiscovery {
             closing: AtomicBool::new(false),
             observing: AtomicBool::new(false),
             instance: uuid::Uuid::new_v4(),
+            service_type,
+            wire,
         })
     }
     pub fn status(&self) -> LanDiscoveryStatus {
@@ -282,7 +301,14 @@ impl LanDiscovery {
         if self.closing.load(Ordering::Acquire) {
             return Err(LanDiscoveryError::Closed);
         }
-        let (ad, info) = advertisement(machine, endpoint, listener, self.instance)?;
+        let (ad, info) = advertisement_for(
+            self.service_type,
+            self.wire,
+            machine,
+            endpoint,
+            listener,
+            self.instance,
+        )?;
         let mut status = self.status.lock().map_err(|_| LanDiscoveryError::Setup)?;
         if let Some(old) = &status.advertisement {
             if old.machine_id == ad.machine_id
@@ -312,12 +338,13 @@ impl LanDiscovery {
         }
         let receiver = self
             .daemon
-            .browse(LAN_SERVICE_TYPE)
+            .browse(self.service_type)
             .map_err(|_| LanDiscoveryError::Network)?;
         self.observing.store(true, Ordering::Release);
         let _lease = BrowseLease {
             daemon: &self.daemon,
             observing: &self.observing,
+            service_type: self.service_type,
         };
         let deadline = tokio::time::Instant::now() + Duration::from_millis(window_ms);
         let mut seen = BTreeMap::new();
@@ -326,7 +353,7 @@ impl LanDiscovery {
                 Err(_) => break,
                 Ok(Err(_)) => return Err(LanDiscoveryError::Closed),
                 Ok(Ok(ServiceEvent::ServiceResolved(service))) => {
-                    if let Some(row) = candidate(&service) {
+                    if let Some(row) = candidate_for(&service, self.service_type, self.wire) {
                         seen.insert(row.service_name.clone(), row);
                         if seen.len() > 128 {
                             return Err(LanDiscoveryError::Limit);
@@ -399,6 +426,27 @@ impl Drop for LanDiscovery {
 }
 
 #[cfg(test)]
+fn advertisement(
+    machine: &str,
+    endpoint: &str,
+    listener: SocketAddr,
+    instance: uuid::Uuid,
+) -> Result<(LanAdvertisement, ServiceInfo), LanDiscoveryError> {
+    advertisement_for(
+        LAN_SERVICE_TYPE,
+        LEGACY_WIRE,
+        machine,
+        endpoint,
+        listener,
+        instance,
+    )
+}
+#[cfg(test)]
+fn candidate(info: &ResolvedService) -> Option<LanCandidate> {
+    candidate_for(info, LAN_SERVICE_TYPE, LEGACY_WIRE)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     fn sample(machine: &str, endpoint: &str, instance: uuid::Uuid) -> ResolvedService {
@@ -411,6 +459,24 @@ mod tests {
         .unwrap()
         .1
         .as_resolved_service()
+    }
+    #[test]
+    fn node_read_discovery_is_isolated_from_legacy() {
+        let endpoint = pharos_iroh::SecretKey::generate().public().to_string();
+        let (_, info) = advertisement_for(
+            NODE_READ_SERVICE_TYPE,
+            NODE_READ_WIRE,
+            "local",
+            &endpoint,
+            "192.0.2.10:43127".parse().unwrap(),
+            uuid::Uuid::new_v4(),
+        )
+        .unwrap();
+        let resolved = info.as_resolved_service();
+        assert!(candidate_for(&resolved, NODE_READ_SERVICE_TYPE, NODE_READ_WIRE).is_some());
+        assert!(candidate_for(&resolved, LAN_SERVICE_TYPE, LEGACY_WIRE).is_none());
+        let legacy = sample("local", &endpoint, uuid::Uuid::new_v4());
+        assert!(candidate_for(&legacy, NODE_READ_SERVICE_TYPE, NODE_READ_WIRE).is_none());
     }
     #[test]
     fn advertisement_and_observation_keep_identity_but_never_grant_authentication() {

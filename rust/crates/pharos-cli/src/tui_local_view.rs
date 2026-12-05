@@ -7,20 +7,71 @@ use ratatui::{
 };
 use std::{sync::mpsc, thread};
 
-enum Command {
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum MachineRoute {
+    Local,
+    Lan(String),
+    Server(String),
+}
+#[derive(Clone, Copy)]
+enum LanKind {
     Inventory,
-    Usage(bool),
+    Usage,
+    History,
+}
+enum LanJob {
+    Discover,
+    Read {
+        id: String,
+        kind: LanKind,
+        session: Option<String>,
+        generation: u64,
+    },
+}
+#[derive(Debug)]
+enum LanReply {
+    Peers(Result<Vec<String>, String>),
+    Inventory(String, u64, Result<serde_json::Value, String>),
+    Usage(String, u64, Result<serde_json::Value, String>),
+    History(String, u64, Result<serde_json::Value, String>),
+}
+enum Command {
+    Inventory(u64),
+    Usage(u64, bool),
     History(u64, String),
 }
 enum Reply {
-    Inventory(Result<LocalInventory, String>),
-    Usage(Result<(serde_json::Value, serde_json::Value), String>),
+    Inventory(u64, Result<LocalInventory, String>),
+    Usage(u64, Result<(serde_json::Value, serde_json::Value), String>),
     History(u64, Result<serde_json::Value, String>),
+}
+fn parse_lan_peers(v: serde_json::Value) -> Result<Vec<String>, String> {
+    if v["source"] != "lan" {
+        return Err("Invalid LAN discovery response".into());
+    }
+    let mut ids = Vec::new();
+    for peer in v["peers"].as_array().ok_or("Invalid LAN peer list")? {
+        let id = peer["nodeId"]
+            .as_str()
+            .filter(|v| {
+                !v.is_empty()
+                    && v.len() <= 256
+                    && *v != "."
+                    && *v != ".."
+                    && !v.contains('/')
+                    && !v.chars().any(char::is_control)
+            })
+            .ok_or("Invalid LAN peer")?;
+        if !ids.iter().any(|v| v == id) {
+            ids.push(id.to_owned());
+        }
+    }
+    Ok(ids)
 }
 fn safe(value: &str) -> String {
     value
         .chars()
-        .filter(|c| !c.is_control() || *c == '\n' || *c == '\t')
+        .filter(|c| (!c.is_control() || *c == '\n' || *c == '\t') && !matches!(*c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
         .collect()
 }
 fn single_line(value: &str) -> String {
@@ -92,6 +143,7 @@ mod tests {
     fn machine_mouse_scroll_and_refresh_use_machine_state() {
         let (work, commands) = mpsc::channel();
         let (_, replies) = mpsc::channel();
+        let (lan_tx, lan_rx) = mpsc::channel();
         let mut view = LocalView {
             work,
             replies,
@@ -112,6 +164,12 @@ mod tests {
             nodes: Vec::new(),
             nodes_loaded: false,
             remote: None,
+            route: MachineRoute::Local,
+            lan_peers: Vec::new(),
+            lan_status: "LAN not checked".into(),
+            lan_busy: false,
+            lan_work: mpsc::sync_channel(2).0,
+            lan_rx,
             picker: false,
             picker_rect: Rect::default(),
             picker_offset: 0,
@@ -141,8 +199,8 @@ mod tests {
             modifiers: KeyModifiers::NONE,
         });
         view.handle(&refresh);
-        assert!(matches!(commands.try_recv(), Ok(Command::Usage(true))));
-        view.remote = Some("node-a".into());
+        assert!(matches!(commands.try_recv(), Ok(Command::Usage(_, true))));
+        view.set_route(MachineRoute::Server("node-a".into()));
         view.generation = 7;
         let empty = serde_json::json!({"sessions":[],"nextCursor":"next","sourceComplete":false,"transportStale":true});
         view.remote_inventory("node-b", 7, Ok(empty.clone()), false);
@@ -174,10 +232,85 @@ mod tests {
         );
         view.handle(&load);
         assert!(view.take_action().is_none());
+        lan_tx
+            .send(LanReply::Peers(Err("HTTP 404: requestRejected".into())))
+            .unwrap();
+        view.update();
+        assert_eq!(view.lan_status, "LAN unsupported");
+        view.set_route(MachineRoute::Lan("node-a".into()));
+        view.body = "keep".into();
+        lan_tx
+            .send(LanReply::History(
+                "node-a".into(),
+                6,
+                Ok(serde_json::json!([{"parts":[{"text":"stale"}]}])),
+            ))
+            .unwrap();
+        view.remote_history("node-a", 8, Ok(serde_json::json!([])));
+        view.update();
+        assert_eq!(view.body, "keep");
+        lan_tx
+            .send(LanReply::History("node-a".into(), 8, Err("denied".into())))
+            .unwrap();
+        view.update();
+        assert!(view.body.contains("LAN history unavailable"));
+        assert!(view.take_action().is_none());
+        let (bounded, _blocked_worker) = mpsc::sync_channel(1);
+        assert!(bounded.try_send(LanJob::Discover).is_ok());
+        view.lan_work = bounded;
+        view.lan_request("node-a".into(), LanKind::Usage, None, view.generation);
+        assert!(view.machine_body.contains("LAN busy"));
+        assert!(view.take_action().is_none());
         view.set_nodes(vec![("node-b".into(), "Remote B".into())]);
+        view.query = "old project".into();
+        view.scroll = 4;
+        view.machine_scroll = 5;
         view.pick(1);
+        assert_eq!(view.route, MachineRoute::Server("node-b".into()));
+        assert!(view.query.is_empty());
+        assert_eq!(view.scroll, 0);
+        assert_eq!(view.machine_scroll, 0);
         assert!(
             matches!(view.take_action(),Some(LocalAction::Inventory(ref node,None,9)) if node=="node-b")
+        );
+        let (worker, requests) = mpsc::sync_channel(2);
+        view.lan_work = worker;
+        view.lan_peers = vec!["node-a".into()];
+        view.picker = true;
+        terminal.draw(|f| view.draw(f, f.area())).unwrap();
+        view.handle(&Event::Mouse(crossterm::event::MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: view.picker_rect.x + 1,
+            row: view.picker_rect.y + 2,
+            modifiers: KeyModifiers::NONE,
+        }));
+        assert_eq!(view.route, MachineRoute::Lan("node-a".into()));
+        assert!(matches!(
+            requests.try_recv(),
+            Ok(LanJob::Read {
+                kind: LanKind::Inventory,
+                ..
+            })
+        ));
+        assert!(view.take_action().is_none());
+        view.picker = true;
+        view.handle(&Event::Key(crossterm::event::KeyEvent::new(
+            KeyCode::Char('2'),
+            KeyModifiers::NONE,
+        )));
+        assert_eq!(view.route, MachineRoute::Server("node-b".into()));
+        assert!(
+            matches!(view.take_action(), Some(LocalAction::Inventory(ref node, None, _)) if node == "node-b")
+        );
+    }
+    #[test]
+    fn lan_peers_require_explicit_source_and_safe_identity() {
+        let value = serde_json::json!({"source":"lan","peers":[{"nodeId":"ed25519:a"},{"nodeId":"ed25519:a"}]});
+        assert_eq!(parse_lan_peers(value).unwrap(), ["ed25519:a"]);
+        assert!(parse_lan_peers(serde_json::json!({"source":"server","peers":[]})).is_err());
+        assert!(
+            parse_lan_peers(serde_json::json!({"source":"lan","peers":[{"nodeId":"../bad"}]}))
+                .is_err()
         );
     }
     #[test]
@@ -267,6 +400,12 @@ pub(crate) struct LocalView {
     nodes: Vec<(String, String)>,
     nodes_loaded: bool,
     remote: Option<String>,
+    route: MachineRoute,
+    lan_peers: Vec<String>,
+    lan_status: String,
+    lan_busy: bool,
+    lan_work: mpsc::SyncSender<LanJob>,
+    lan_rx: mpsc::Receiver<LanReply>,
     picker: bool,
     picker_rect: Rect,
     picker_offset: usize,
@@ -278,6 +417,41 @@ pub(crate) struct LocalView {
 }
 impl LocalView {
     pub(crate) fn new() -> Self {
+        let (lan_tx, lan_rx) = mpsc::channel();
+        let (lan_work, lan_jobs) = mpsc::sync_channel(2);
+        let lan_replies = lan_tx.clone();
+        thread::spawn(move || {
+            while let Ok(job) = lan_jobs.recv() {
+                let node = LocalNode::installed();
+                let reply = match job {
+                    LanJob::Discover => LanReply::Peers(
+                        node.and_then(|n| n.lan_discover())
+                            .and_then(parse_lan_peers),
+                    ),
+                    LanJob::Read {
+                        id,
+                        kind,
+                        session,
+                        generation,
+                    } => {
+                        let result = match kind {
+                            LanKind::Inventory => node.and_then(|n| n.lan_sessions(&id)),
+                            LanKind::Usage => node.and_then(|n| n.lan_usage(&id)),
+                            LanKind::History => node
+                                .and_then(|n| n.lan_history(&id, session.as_deref().unwrap_or(""))),
+                        };
+                        match kind {
+                            LanKind::Inventory => LanReply::Inventory(id, generation, result),
+                            LanKind::Usage => LanReply::Usage(id, generation, result),
+                            LanKind::History => LanReply::History(id, generation, result),
+                        }
+                    }
+                };
+                if lan_replies.send(reply).is_err() {
+                    break;
+                }
+            }
+        });
         let (work, commands) = mpsc::channel::<Command>();
         let (sender, replies) = mpsc::channel::<Reply>();
         thread::spawn(move || {
@@ -285,23 +459,23 @@ impl LocalView {
             while let Ok(command) = commands.recv() {
                 let result = node.as_ref().map_err(Clone::clone);
                 match command {
-                    Command::Inventory => {
-                        let _ = sender.send(Reply::Inventory(result.and_then(|n| n.inventory())));
+                    Command::Inventory(g) => {
+                        let _ =
+                            sender.send(Reply::Inventory(g, result.and_then(|n| n.inventory())));
                     }
                     Command::History(g, id) => {
                         let _ = sender.send(Reply::History(g, result.and_then(|n| n.history(&id))));
                     }
-                    Command::Usage(refresh) => {
-                        let _ =
-                            sender
-                                .send(Reply::Usage(result.and_then(|n| {
-                                    Ok((n.local_host()?, n.machine_usage(refresh)?))
-                                })));
+                    Command::Usage(g, refresh) => {
+                        let _ = sender.send(Reply::Usage(
+                            g,
+                            result.and_then(|n| Ok((n.local_host()?, n.machine_usage(refresh)?))),
+                        ));
                     }
                 }
             }
         });
-        let _ = work.send(Command::Inventory);
+        let _ = work.send(Command::Inventory(0));
         Self {
             work,
             replies,
@@ -322,6 +496,12 @@ impl LocalView {
             nodes: Vec::new(),
             nodes_loaded: false,
             remote: None,
+            route: MachineRoute::Local,
+            lan_peers: Vec::new(),
+            lan_status: "LAN not checked".into(),
+            lan_busy: false,
+            lan_work,
+            lan_rx,
             picker: false,
             picker_rect: Rect::default(),
             picker_offset: 0,
@@ -339,6 +519,47 @@ impl LocalView {
         self.nodes_loaded = true;
         self.nodes = nodes;
     }
+    fn set_route(&mut self, route: MachineRoute) {
+        self.remote = match &route {
+            MachineRoute::Server(id) => Some(id.clone()),
+            _ => None,
+        };
+        self.route = route;
+    }
+    fn discover_lan(&mut self) {
+        if self.lan_busy {
+            return;
+        }
+        match self.lan_work.try_send(LanJob::Discover) {
+            Ok(()) => {
+                self.lan_busy = true;
+                self.lan_status = "LAN scanning…".into();
+            }
+            Err(_) => self.lan_status = "LAN busy · retry".into(),
+        }
+    }
+    fn lan_request(&mut self, id: String, kind: LanKind, session: Option<String>, generation: u64) {
+        if self
+            .lan_work
+            .try_send(LanJob::Read {
+                id,
+                kind,
+                session,
+                generation,
+            })
+            .is_err()
+        {
+            match kind {
+                LanKind::Usage => self.machine_body = "LAN busy · retry".into(),
+                _ => self.body = "LAN busy · retry".into(),
+            }
+        }
+    }
+    fn open_picker(&mut self) {
+        self.picker = true;
+        self.picker_offset = 0;
+        self.discover_lan();
+    }
     pub(crate) fn remote_inventory(
         &mut self,
         node: &str,
@@ -346,7 +567,10 @@ impl LocalView {
         result: Result<serde_json::Value, String>,
         append: bool,
     ) {
-        if self.remote.as_deref() != Some(node) || self.generation != g {
+        if self.route != MachineRoute::Server(node.into())
+            || self.remote.as_deref() != Some(node)
+            || self.generation != g
+        {
             return;
         }
         self.remote_loading = false;
@@ -398,7 +622,10 @@ impl LocalView {
         g: u64,
         result: Result<serde_json::Value, String>,
     ) {
-        if self.remote.as_deref() == Some(node) && self.generation == g {
+        if self.route == MachineRoute::Server(node.into())
+            && self.remote.as_deref() == Some(node)
+            && self.generation == g
+        {
             self.body = match result {
                 Ok(v) => history(&v).unwrap_or_else(|e| e),
                 Err(e) => format!("History unavailable: {}", safe(&e)),
@@ -412,7 +639,10 @@ impl LocalView {
         g: u64,
         result: Result<serde_json::Value, String>,
     ) {
-        if self.remote.as_deref() == Some(node) && self.generation == g {
+        if self.route == MachineRoute::Server(node.into())
+            && self.remote.as_deref() == Some(node)
+            && self.generation == g
+        {
             self.machine_body = match result {
                 Ok(v) => crate::tui_machine::usage_lines(node, &v)
                     .map(|v| v.join("\n"))
@@ -422,47 +652,83 @@ impl LocalView {
         }
     }
     fn pick(&mut self, index: usize) {
+        let server_start = 1 + self.lan_peers.len();
+        if index >= server_start + self.nodes.len() {
+            if !self.nodes_loaded && index == server_start + self.nodes.len() {
+                self.picker = false;
+                self.action = Some(LocalAction::NeedCloud);
+            }
+            return;
+        }
         self.picker = false;
         self.generation += 1;
         self.remote_cursor = None;
         self.remote_loading = false;
+        self.query.clear();
+        self.searching = false;
+        self.selected = 0;
+        self.scroll = 0;
+        self.machine_scroll = 0;
+        self.inventory = None;
+        self.body = "Loading Sessions…".into();
+        self.machine_body = "Loading Machine…".into();
         if index == 0 {
-            self.remote = None;
-            self.inventory = None;
-            let _ = self.work.send(Command::Inventory);
+            self.set_route(MachineRoute::Local);
+            let _ = self.work.send(Command::Inventory(self.generation));
             if self.machine {
-                let _ = self.work.send(Command::Usage(false));
+                let _ = self.work.send(Command::Usage(self.generation, false));
             }
-        } else if let Some((id, _)) = self.nodes.get(index - 1) {
+        } else if index < server_start {
+            let id = self.lan_peers[index - 1].clone();
+            self.set_route(MachineRoute::Lan(id.clone()));
+            self.lan_request(
+                id,
+                if self.machine {
+                    LanKind::Usage
+                } else {
+                    LanKind::Inventory
+                },
+                None,
+                self.generation,
+            );
+        } else if let Some((id, _)) = self.nodes.get(index - server_start) {
             let id = id.clone();
-            self.remote = Some(id.clone());
-            self.inventory = None;
-            self.body = "Loading remote Sessions…".into();
+            self.set_route(MachineRoute::Server(id.clone()));
             self.remote_loading = !self.machine;
             self.action = Some(if self.machine {
                 LocalAction::Usage(id, false, self.generation)
             } else {
                 LocalAction::Inventory(id, None, self.generation)
             });
-        } else if !self.nodes_loaded {
-            self.action = Some(LocalAction::NeedCloud);
         }
     }
     pub(crate) fn select_machine(&mut self) {
         self.machine = true;
         self.generation += 1;
-        if let Some(id) = &self.remote {
+        self.machine_body = "Loading Machine…".into();
+        self.machine_scroll = 0;
+        if let MachineRoute::Lan(id) = &self.route {
+            self.lan_request(id.clone(), LanKind::Usage, None, self.generation);
+        } else if let Some(id) = &self.remote {
             self.action = Some(LocalAction::Usage(id.clone(), false, self.generation));
         } else {
-            let _ = self.work.send(Command::Usage(false));
+            let _ = self.work.send(Command::Usage(self.generation, false));
         }
     }
     pub(crate) fn select_sessions(&mut self) {
         self.machine = false;
-        if let Some(id) = &self.remote {
+        if let MachineRoute::Lan(id) = &self.route {
+            self.generation += 1;
+            self.body = "Loading Sessions…".into();
+            self.lan_request(id.clone(), LanKind::Inventory, None, self.generation);
+        } else if let Some(id) = &self.remote {
             self.generation += 1;
             self.remote_loading = true;
             self.action = Some(LocalAction::Inventory(id.clone(), None, self.generation));
+        } else if self.inventory.is_none() {
+            let _ = self.work.send(Command::Inventory(self.generation));
+        } else if self.body == "Loading history…" {
+            self.body = "Select a Session".into();
         }
     }
     fn open_selected(&mut self) {
@@ -474,7 +740,14 @@ impl LocalView {
             self.generation += 1;
             self.remote_loading = false;
             self.body = "Loading history…".into();
-            if let Some(id) = &self.remote {
+            if let MachineRoute::Lan(id) = &self.route {
+                self.lan_request(
+                    id.clone(),
+                    LanKind::History,
+                    Some(row.id.clone()),
+                    self.generation,
+                );
+            } else if let Some(id) = &self.remote {
                 self.action = Some(LocalAction::History(
                     id.clone(),
                     row.id.clone(),
@@ -488,9 +761,90 @@ impl LocalView {
         }
     }
     pub(crate) fn update(&mut self) {
+        while let Ok(reply) = self.lan_rx.try_recv() {
+            match reply {
+                LanReply::Peers(Ok(ids)) => {
+                    self.lan_busy = false;
+                    self.lan_status = if ids.is_empty() {
+                        "No LAN peers".into()
+                    } else {
+                        "LAN".into()
+                    };
+                    self.lan_peers = ids;
+                }
+                LanReply::Peers(Err(error)) => {
+                    self.lan_busy = false;
+                    self.lan_peers.clear();
+                    self.lan_status = if error.starts_with("HTTP 404:") {
+                        "LAN unsupported"
+                    } else {
+                        "LAN unavailable"
+                    }
+                    .into();
+                }
+                LanReply::Inventory(id, g, result)
+                    if self.route == MachineRoute::Lan(id.clone()) && self.generation == g =>
+                {
+                    match result.and_then(|v| {
+                        if v["source"] != "lan" || v["serverNodeId"] != id {
+                            return Err("Invalid LAN identity".into());
+                        }
+                        let rows = crate::tui_local_node::parse_rows(&v)?;
+                        Ok((rows, v))
+                    }) {
+                        Ok((rows, v)) => {
+                            self.inventory = Some(LocalInventory {
+                                machine_id: id.clone(),
+                                machine_name: format!("LAN {}", single_line(&id)),
+                                rows,
+                                stale: v["inventoryStale"] == true,
+                            });
+                            self.body = "Select a Session".into();
+                            if v["sourceComplete"] != true {
+                                self.body
+                                    .push_str("\nSource completeness unknown or incomplete");
+                            }
+                            if v["transportStale"] == true {
+                                self.body.push_str("\nTransport is stale");
+                            }
+                            if v["inventoryStale"] == true {
+                                self.body.push_str("\nInventory is stale");
+                            }
+                        }
+                        Err(e) => {
+                            self.inventory = None;
+                            self.body = format!("LAN inventory unavailable: {}", safe(&e));
+                        }
+                    }
+                }
+                LanReply::Usage(id, g, result)
+                    if self.route == MachineRoute::Lan(id.clone()) && self.generation == g =>
+                {
+                    self.machine_body = result
+                        .and_then(|v| {
+                            if v["source"] != "lan" || v["serverNodeId"] != id {
+                                return Err("Invalid LAN identity".into());
+                            }
+                            crate::tui_machine::usage_lines(&id, &v).map(|v| v.join("\n"))
+                        })
+                        .unwrap_or_else(|e| format!("LAN usage unavailable: {}", safe(&e)));
+                }
+                LanReply::History(id, g, result)
+                    if self.route == MachineRoute::Lan(id.clone()) && self.generation == g =>
+                {
+                    self.body = result
+                        .and_then(|v| history(&v))
+                        .unwrap_or_else(|e| format!("LAN history unavailable: {}", safe(&e)));
+                    self.scroll = 0;
+                }
+                _ => {}
+            }
+        }
         while let Ok(reply) = self.replies.try_recv() {
             match reply {
-                Reply::Inventory(Ok(v)) if self.remote.is_none() => {
+                Reply::Inventory(g, Ok(v))
+                    if self.route == MachineRoute::Local && self.generation == g =>
+                {
                     self.body = if v.stale {
                         "Local inventory is stale"
                     } else {
@@ -500,23 +854,33 @@ impl LocalView {
                     self.inventory = Some(v);
                     self.selected = 0;
                 }
-                Reply::Inventory(Err(e)) if self.remote.is_none() => {
+                Reply::Inventory(g, Err(e))
+                    if self.route == MachineRoute::Local && self.generation == g =>
+                {
                     self.body = format!("Local Node unavailable: {}", safe(&e))
                 }
-                Reply::Usage(Ok((host, usage))) if self.remote.is_none() => {
+                Reply::Usage(g, Ok((host, usage)))
+                    if self.route == MachineRoute::Local && self.generation == g =>
+                {
                     let name = host["displayName"].as_str().unwrap_or("Local machine");
                     self.machine_body = crate::tui_machine::usage_lines(name, &usage)
                         .map(|v| v.join("\n"))
                         .unwrap_or_else(|e| format!("Usage unavailable: {}", safe(&e)));
                 }
-                Reply::Usage(Err(e)) if self.remote.is_none() => {
+                Reply::Usage(g, Err(e))
+                    if self.route == MachineRoute::Local && self.generation == g =>
+                {
                     self.machine_body = format!("Usage unavailable: {}", safe(&e))
                 }
-                Reply::History(g, Ok(v)) if g == self.generation && self.remote.is_none() => {
+                Reply::History(g, Ok(v))
+                    if g == self.generation && self.route == MachineRoute::Local =>
+                {
                     self.body = history(&v).unwrap_or_else(|e| e);
                     self.scroll = 0;
                 }
-                Reply::History(g, Err(e)) if g == self.generation && self.remote.is_none() => {
+                Reply::History(g, Err(e))
+                    if g == self.generation && self.route == MachineRoute::Local =>
+                {
                     self.body = format!("History unavailable: {}", safe(&e));
                     self.scroll = 0;
                 }
@@ -552,7 +916,7 @@ impl LocalView {
                     self.picker_offset = self
                         .picker_offset
                         .saturating_add(1)
-                        .min((self.nodes.len() + 1).saturating_sub(height));
+                        .min((self.nodes.len() + self.lan_peers.len() + 2).saturating_sub(height));
                     return;
                 }
                 MouseEventKind::Down(MouseButton::Left) if self.picker => {
@@ -565,19 +929,21 @@ impl LocalView {
                     return;
                 }
                 MouseEventKind::Down(MouseButton::Left) if self.node_rect.contains(pos) => {
-                    self.picker = true;
-                    self.picker_offset = 0;
+                    self.open_picker();
                     return;
                 }
                 MouseEventKind::Down(MouseButton::Left)
                     if self.machine && self.refresh_rect.contains(pos) =>
                 {
                     self.machine_body = "Refreshing Machine…".into();
-                    if let Some(id) = &self.remote {
+                    if let MachineRoute::Lan(id) = &self.route {
+                        self.generation += 1;
+                        self.lan_request(id.clone(), LanKind::Usage, None, self.generation);
+                    } else if let Some(id) = &self.remote {
                         self.generation += 1;
                         self.action = Some(LocalAction::Usage(id.clone(), true, self.generation));
                     } else {
-                        let _ = self.work.send(Command::Usage(true));
+                        let _ = self.work.send(Command::Usage(self.generation, true));
                     }
                 }
                 MouseEventKind::ScrollUp if self.machine && self.history_rect.contains(pos) => {
@@ -659,8 +1025,7 @@ impl LocalView {
         }
         match k.code {
             KeyCode::Char('n') => {
-                self.picker = true;
-                self.picker_offset = 0;
+                self.open_picker();
             }
             KeyCode::Char('m')
                 if self.remote.is_some()
@@ -677,11 +1042,21 @@ impl LocalView {
             KeyCode::Char('/') if !self.machine => self.searching = true,
             KeyCode::Char('r') if self.machine => {
                 self.machine_body = "Refreshing local Machine…".into();
-                if let Some(id) = &self.remote {
+                if let MachineRoute::Lan(id) = &self.route {
+                    self.generation += 1;
+                    self.lan_request(id.clone(), LanKind::Usage, None, self.generation);
+                } else if let Some(id) = &self.remote {
                     self.generation += 1;
                     self.action = Some(LocalAction::Usage(id.clone(), true, self.generation));
                 } else {
-                    let _ = self.work.send(Command::Usage(true));
+                    let _ = self.work.send(Command::Usage(self.generation, true));
+                }
+            }
+            KeyCode::Char('r') if matches!(self.route, MachineRoute::Lan(_)) => {
+                self.generation += 1;
+                self.body = "Loading Sessions…".into();
+                if let MachineRoute::Lan(id) = &self.route {
+                    self.lan_request(id.clone(), LanKind::Inventory, None, self.generation);
                 }
             }
             KeyCode::Char('r') if self.remote.is_some() => {
@@ -695,8 +1070,9 @@ impl LocalView {
                 ));
             }
             KeyCode::Char('r') => {
+                self.generation += 1;
                 self.body = "Loading local Node…".into();
-                let _ = self.work.send(Command::Inventory);
+                let _ = self.work.send(Command::Inventory(self.generation));
             }
             KeyCode::Up if !self.machine => self.selected = self.selected.saturating_sub(1),
             KeyCode::Down if !self.machine => {
@@ -732,22 +1108,24 @@ impl LocalView {
                 .as_ref()
                 .and_then(|id| self.nodes.iter().find(|(n, _)| n == id))
                 .map(|(_, n)| single_line(n))
-                .unwrap_or_else(|| "Local Machine".into());
+                .unwrap_or_else(|| match &self.route {
+                    MachineRoute::Lan(id) => format!("LAN {}", single_line(id)),
+                    _ => "Local Machine".into(),
+                });
             frame.render_widget(
                 Paragraph::new(format!("{} · Choose (n)", name)),
                 self.node_rect,
             );
             frame.render_widget(Paragraph::new("Refresh (r)"), self.refresh_rect);
-            let p =
-                Paragraph::new(self.machine_body.as_str())
-                    .wrap(Wrap { trim: false })
-                    .block(Block::default().borders(Borders::ALL).title(
-                        if self.remote.is_some() {
-                            "Remote Machine"
-                        } else {
-                            "Local Machine"
-                        },
-                    ));
+            let p = Paragraph::new(self.machine_body.as_str())
+                .wrap(Wrap { trim: false })
+                .block(Block::default().borders(Borders::ALL).title(
+                    if self.route != MachineRoute::Local {
+                        "Remote Machine"
+                    } else {
+                        "Local Machine"
+                    },
+                ));
             let lines = p
                 .line_count(parts[1].width.saturating_sub(2))
                 .saturating_sub(2);
@@ -787,27 +1165,25 @@ impl LocalView {
             .map(|v| single_line(&v.machine_name))
             .unwrap_or_else(|| "Local Node".into());
         frame.render_widget(
-            Paragraph::new(machine).block(
-                Block::default()
-                    .borders(Borders::ALL)
-                    .title(if self.remote.is_some() {
-                        "Machine · server"
-                    } else {
-                        "Machine · local"
-                    }),
-            ),
+            Paragraph::new(machine).block(Block::default().borders(Borders::ALL).title(
+                match self.route {
+                    MachineRoute::Local => "Machine · local",
+                    MachineRoute::Lan(_) => "Machine · LAN",
+                    MachineRoute::Server(_) => "Machine · server",
+                },
+            )),
             left[0],
         );
         frame.render_widget(
             Paragraph::new(self.query.as_str()).block(
-                Block::default()
-                    .borders(Borders::ALL)
-                    .title(match (self.searching, self.remote.is_some()) {
+                Block::default().borders(Borders::ALL).title(
+                    match (self.searching, self.remote.is_some()) {
                         (true, true) => "Search loaded · Esc",
                         (false, true) => "Search loaded · /",
                         (true, false) => "Search · Esc to finish",
                         (false, false) => "Search · /",
-                    }),
+                    },
+                ),
             ),
             left[1],
         );
@@ -857,25 +1233,29 @@ impl LocalView {
             area.y,
             area.width.min(45),
             area.height
-                .min((self.nodes.len() + 4).min(u16::MAX as usize) as u16),
+                .min((self.nodes.len() + self.lan_peers.len() + 5).min(u16::MAX as usize) as u16),
         );
         let mut lines = vec!["0 Local".to_string()];
         lines.extend(
-            self.nodes
+            self.lan_peers
                 .iter()
                 .enumerate()
-                .map(|(i, (_, name))| format!("{} {}", i + 1, single_line(name))),
+                .map(|(i, id)| format!("{} LAN {}", i + 1, single_line(id))),
         );
-        if self.nodes.is_empty() {
-            lines.push(
-                if self.nodes_loaded {
-                    "No remote machines"
-                } else {
-                    "1 Sign in to see remote machines"
-                }
-                .into(),
-            );
+        lines.extend(self.nodes.iter().enumerate().map(|(i, (_, name))| {
+            format!(
+                "{} Server {}",
+                i + 1 + self.lan_peers.len(),
+                single_line(name)
+            )
+        }));
+        if !self.nodes_loaded {
+            lines.push(format!(
+                "{} Sign in to Server",
+                1 + self.lan_peers.len() + self.nodes.len()
+            ));
         }
+        lines.push(single_line(&self.lan_status));
         frame.render_widget(ratatui::widgets::Clear, self.picker_rect);
         frame.render_widget(
             List::new(

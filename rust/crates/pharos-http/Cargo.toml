@@ -31,6 +31,9 @@ pharos-store-schema = { workspace = true }
 pharos-chat = { workspace = true }
 pharos-session = { workspace = true }
 pharos-mesh = { path = "../pharos-mesh" }
+pharos-iroh = { path = "../pharos-iroh" }
+iroh.workspace = true
+hex = "0.4"
 pharos-goals = { workspace = true }
 pharos-codex-adapter = { path = "../adapter-codex" }
 pharos-adapter-dsh = { workspace = true }
@@ -60,6 +63,7 @@ mach2 = "0.7"
 libc = "0.2"
 
 [dev-dependencies]
+ed25519-dalek = "2"
 tower-http.workspace = true
 rusqlite = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time", "net"] }

@@ -63,6 +63,21 @@ impl LocalNode {
         let path = parts.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         crate::owner_api::request("GET", &path, json!({}), &self.options).map_err(|(_, e)| e)
     }
+    pub(crate) fn lan_discover(&self) -> Result<Value, String> {
+        let path = ["node", "lan", "discovery"].map(str::to_string);
+        crate::owner_api::request("POST", &path, json!({"waitMs": 1000}), &self.options)
+            .map_err(|(_, e)| e)?;
+        self.get(&["node", "lan", "peers"])
+    }
+    pub(crate) fn lan_sessions(&self, id: &str) -> Result<Value, String> {
+        self.get(&["node", "lan", "peers", id, "sessions"])
+    }
+    pub(crate) fn lan_usage(&self, id: &str) -> Result<Value, String> {
+        self.get(&["node", "lan", "peers", id, "usage"])
+    }
+    pub(crate) fn lan_history(&self, id: &str, session: &str) -> Result<Value, String> {
+        self.get(&["node", "lan", "peers", id, "sessions", session, "history"])
+    }
     pub(crate) fn local_host(&self) -> Result<Value, String> {
         self.get(&["hosts", "local"])
     }
