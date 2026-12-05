@@ -283,6 +283,11 @@ impl LanDiscovery {
         let runtime =
             tokio::runtime::Handle::try_current().map_err(|_| LanDiscoveryError::Setup)?;
         let daemon = ServiceDaemon::new().map_err(|_| LanDiscoveryError::Setup)?;
+        // LAN candidates exclude loopback, so do not advertise or browse on it.
+        if daemon.disable_interface(vec![IfKind::LoopbackV4, IfKind::LoopbackV6]).is_err() {
+            let _ = daemon.shutdown();
+            return Err(LanDiscoveryError::Setup);
+        }
         let receiver = match daemon.monitor() {
             Ok(r) => r,
             Err(_) => {
