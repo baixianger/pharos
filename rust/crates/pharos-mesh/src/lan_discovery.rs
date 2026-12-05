@@ -4,7 +4,7 @@ use mdns_sd::{DaemonEvent, IfKind, ResolvedService, ServiceDaemon, ServiceEvent,
 use serde::Serialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    net::{IpAddr, SocketAddr},
+    net::SocketAddr,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -189,23 +189,35 @@ fn candidate_with_reason(
         return Err("hostname");
     }
     let mut addresses = BTreeSet::new();
+    let mut total = 0usize;
+    let mut ipv4 = 0usize;
+    let mut ipv6 = 0usize;
+    let mut loopback = 0usize;
+    let mut unspecified = 0usize;
+    let mut multicast = 0usize;
+    let mut family_match = 0usize;
     for address in info.get_addresses() {
-        let value = address.to_string();
-        let ip: IpAddr = value
-            .split('%')
-            .next()
-            .ok_or("address")?
-            .parse()
-            .map_err(|_| "address")?;
+        let ip = address.to_ip_addr();
+        total += 1;
+        ipv4 += usize::from(ip.is_ipv4());
+        ipv6 += usize::from(ip.is_ipv6());
+        loopback += usize::from(ip.is_loopback());
+        unspecified += usize::from(ip.is_unspecified());
+        multicast += usize::from(ip.is_multicast());
+        family_match += usize::from(ip.is_ipv4() == (family == "4"));
         if !ip.is_loopback()
             && !ip.is_unspecified()
             && !ip.is_multicast()
             && (ip.is_ipv4() == (family == "4"))
         {
-            addresses.insert(value);
+            // Preserve the interface scope in link-local IPv6 addresses.
+            addresses.insert(address.to_string());
         }
     }
     if addresses.is_empty() || addresses.len() > 32 {
+        tracing::debug!(target: "pharos_lan_probe", total, ipv4, ipv6, loopback,
+            unspecified, multicast, family_match, accepted_unique = addresses.len(),
+            "candidate_address_counts");
         return Err("address");
     }
     Ok(LanCandidate {
@@ -565,6 +577,19 @@ mod tests {
             candidate_with_reason(&info, LAN_SERVICE_TYPE, LEGACY_WIRE).unwrap_err(),
             "address"
         );
+    }
+    #[test]
+    fn address_filter_keeps_matching_unicast_only() {
+        let endpoint = pharos_iroh::SecretKey::generate().public().to_string();
+        let mut info = sample("owner", &endpoint, uuid::Uuid::new_v4());
+        info.addresses.clear();
+        for value in ["127.0.0.1", "0.0.0.0", "224.0.0.1", "2001:db8::1"] {
+            let ip: std::net::IpAddr = value.parse().unwrap();
+            info.addresses.insert(ip.into());
+        }
+        assert_eq!(candidate_with_reason(&info, LAN_SERVICE_TYPE, LEGACY_WIRE).unwrap_err(), "address");
+        info.addresses.insert("192.0.2.10".parse::<std::net::IpAddr>().unwrap().into());
+        assert_eq!(candidate(&info).unwrap().addresses, ["192.0.2.10"]);
     }
     #[test]
     fn duplicated_device_claims_are_observable_not_merged_into_a_trusted_owner() {
