@@ -85,9 +85,12 @@ receipt="$base/releases/$version/INSTALLATION.json"
 receipt_tmp="$base/releases/$version/.INSTALLATION.$$.json"
 if [ "$platform" = darwin-arm64 ]; then
   (set -C; printf '{}' > "$receipt_tmp") || fail 'Cannot create installation receipt'
+  # Empty {} is also OpenStep syntax; select a writable plist format explicitly.
+  plutil -convert xml1 "$receipt_tmp"
   plutil -insert schemaVersion -integer 1 "$receipt_tmp"
   plutil -insert manager -string shell "$receipt_tmp"
   plutil -insert entrypoint -string "$base/current/bin/pharos" "$receipt_tmp"
+  plutil -convert json "$receipt_tmp"
 else
   python3 -c 'import json,sys; f=open(sys.argv[1],"x"); json.dump({"schemaVersion":1,"manager":"shell","entrypoint":sys.argv[2]},f); f.close()' "$receipt_tmp" "$base/current/bin/pharos"
 fi

@@ -10,7 +10,7 @@ Supported build targets here are macOS Apple Silicon (`darwin-arm64`) and Linux 
 
 ## Cross-platform distribution plan
 
-One package contains the CLI, local Node and TUI. The macOS Apple Silicon 2.0.3 package introduces the TUI and update command. Linux native CI has exercised the user systemd service, but a public signed package and its release verification key are not yet available. Windows native compilation and tests have run in CI; a public package and installer are not yet available.
+One package contains the CLI, local Node and TUI. The macOS Apple Silicon 2.0.4 package introduces the TUI and update command. Linux native CI has exercised the user systemd service, but a public signed package and its release verification key are not yet available. Windows native compilation and tests have run in CI; a public package and installer are not yet available.
 
 | Platform | Installation direction | Default background manager |
 | --- | --- | --- |
@@ -24,7 +24,7 @@ Package installation must work without interactive account login. The explicit `
 
 Ordinary branch pushes run checks. `.github/workflows/client-release.yml` runs native preflight checks; tag-triggered client packaging and publication are not connected yet. For now, macOS release binaries are signed and notarized locally using the credential registry, then packaged and published. A GitHub artifact is a build result; GitHub Release publication and Homebrew/WinGet index updates are separate outcomes. Do not overwrite released version assets.
 
-The 2.0.3 client implements `pharos update` using recorded installation ownership. Shell and Homebrew installations record their manager; unknown ownership is refused. `--check` only checks for a newer stable release. `--apply` requires confirmation and defers if the Node is running or its offline state cannot be proved; it does not stop or restart the Node. After current work finishes, stop the Node, apply the update, then start it and check status. Update notices use fixed product-owned text and do not interrupt the current task. See [Node installation](node-installation.md#upgrade) and [ADR-0023 §9](adr/0023-desktop-client-and-local-first-data-routing.md).
+The 2.0.4 client implements `pharos update` using recorded installation ownership. Shell and Homebrew installations record their manager; unknown ownership is refused. `--check` only checks for a newer stable release. `--apply` requires confirmation and defers if the Node is running or its offline state cannot be proved; it does not stop or restart the Node. After current work finishes, stop the Node, apply the update, then start it and check status. Update notices use fixed product-owned text and do not interrupt the current task. See [Node installation](node-installation.md#upgrade) and [ADR-0023 §9](adr/0023-desktop-client-and-local-first-data-routing.md).
 
 Official references checked 2026-12-03:
 

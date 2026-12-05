@@ -4,7 +4,7 @@ summary: Install and upgrade the signed Apple Silicon CLI, Node and TUI on macOS
 
 # Install Node
 
-Apple Silicon, macOS 13 or later. Pick one installation method. This installs the Pharos CLI and Node; the 2.0.3 package also includes the TUI and update command. Provider CLIs and their accounts remain separate.
+Apple Silicon, macOS 13 or later. Pick one installation method. This installs the Pharos CLI and Node; the 2.0.4 package also includes the TUI and update command. Provider CLIs and their accounts remain separate.
 
 ## Shell
 
@@ -42,7 +42,7 @@ This Server-connected installer uses outbound WSS and does not start the separat
 
 ## Upgrade
 
-Version 2.0.2 does not have `pharos update`. To upgrade to 2.0.3, complete current work and stop the Node, then use the original installation method. For Homebrew, run `brew upgrade baixianger/pharos/pharos`. For a shell installation, run:
+Version 2.0.2 does not have `pharos update`. To upgrade to 2.0.4, complete current work and stop the Node, then use the original installation method. For Homebrew, run `brew upgrade baixianger/pharos/pharos`. For a shell installation, run:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/baixianger/pharos/main/Scripts/install.sh | PHAROS_INSTALL_ONLY=1 sh
@@ -50,7 +50,7 @@ curl -fsSL https://raw.githubusercontent.com/baixianger/pharos/main/Scripts/inst
 
 Then run `pharos-node start` and `pharos-node status`. Preserve the existing Node data and identity. New shell and Homebrew packages record their installation owner.
 
-From 2.0.3 onward, check without changing the installation:
+From 2.0.4 onward, check without changing the installation:
 
 ```sh
 pharos update --check

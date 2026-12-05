@@ -1,11 +1,11 @@
 ---
-summary: macOS client 2.0.3 adds the TUI and installer-owned updates; local creation and cloud read-only acceptance passed, while Bonjour discovery, other public platforms and new remote APIs remain limited.
+summary: macOS client 2.0.4 adds the TUI and installer-owned updates; local creation and cloud read-only acceptance passed, while Bonjour discovery, other public platforms and new remote APIs remain limited.
 ---
 
 # CLI / API / Core components
 
 
-## macOS 2.0.3 release acceptance（2026-12-05）
+## macOS 2.0.4 release acceptance（2026-12-05）
 
 The optimized Apple Silicon CLI at production source `be82a00a` is Developer ID signed and Apple notarization Accepted. Its exact signed SHA-256 is `d4c63834cd69e7bb270e2ec9377d6f0396dece206761b654b68944d3714c9362`. Real production-cloud read-only TUI acceptance matched conversation, run and context data, restored the terminal and revoked the owned login; it sent no messages or model requests ([receipt](../internal/evidence/client-release-20261205/runtime/release-cloud-tui-read.json)).
 
