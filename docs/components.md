@@ -57,6 +57,10 @@ CLI 精简构建的完整适用测试此前 177 项通过，1 项桌面权限检
 
 过滤原因诊断的本机回归为 5 项通过、1 项按声明忽略；随后显式执行真实 UDP 5353 检查 1/1 通过（[回执](../internal/evidence/lan-routing-20261205/legacy-mdns-pro-reasons/bonjour-core-proof.json)）。完整旧配对复验仍失败：激活返回 `mesh_runtime_unavailable`、另有激活等待超时，根因未定；当前已安装 Node 的 PID 与身份未改动（[日志](../internal/evidence/lan-routing-20261205/pairing-reason-native-pro.log)）。这些独立检查不能互相代替。
 
+`bc201da5` 的三平台原生检查及 OpenAPI 通过，Windows 实际执行 TUI 滚动快捷键用例（[审计](../internal/evidence/lan-routing-20261205/ci-bc-native-audit.json)）；macOS typed 联动再次通过，但 Bonjour 测试及独立复跑均在激活请求遇到 I/O 错误，未进入浏览阶段（[审计](../internal/evidence/lan-routing-20261205/ci-bc-macos-pairing-audit.json)）。因此尚未取得过滤原因，不能把上轮候选拒绝解释为已修复。
+
+本机真实 TCP 对照复现了 ureq 2.12.1 在 macOS 未消费请求体后关闭连接的传输缺陷：空体和服务端读完 JSON 的两组均 500/500 完整，未读 JSON 的一组 498/500 为 `Io/InvalidInput`（[源码与结果](../internal/evidence/lan-routing-20261205/ureq-closed-peer-probe02.json)、[上游修复](https://github.com/algesten/ureq/pull/1220)）。激活接口不使用请求体，CLI 已改为显式空体；其余 JSON 操作不变，不忽略 I/O 错误、不自动重放。真实请求体及残缺响应回归通过，本机 CLI 172 项通过、2 项忽略（[日志](../internal/evidence/lan-routing-20261205/cli-empty-body-full.log)）。该对照不等于已证明或修复 GitHub 的具体失败，原生 CI 仍须验证。
+
 ORCA 参考选择为 [stablyai/orca](https://github.com/stablyai/orca)，依据功能匹配，用户未给出明确仓库。保留逐设备授权与 runtime 持有会话的原则；其 [LAN 无云登录配对](https://orca.dev/docs/mobile)不满足 Pharos 本次同账户约束，不直接照搬。三路独立研究见 [内部报告](../internal/reviews/2026-12-05_orca-lan-research.md)。
 
 ## 本地端交付（2026-12-03）

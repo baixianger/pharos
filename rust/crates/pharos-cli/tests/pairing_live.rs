@@ -60,6 +60,9 @@ fn safe_cli_error(stderr: &[u8]) -> &'static str {
                 (Some("ConnectionFailed"),Some("TimedOut")) => "transport_connection_timeout",
                 (Some("ConnectionFailed"),_) => "transport_connection_failed",
                 (Some("Io"),Some("ConnectionReset")) => "transport_io_reset",
+                (Some("Io"),Some("ConnectionAborted")) => "transport_io_aborted",
+                (Some("Io"),Some("InvalidInput")) => "transport_io_invalid_input",
+                (Some("Io"),Some("WouldBlock")) => "transport_io_would_block",
                 (Some("Io"),Some("UnexpectedEof")) => "transport_io_eof",
                 (Some("Io"),Some("TimedOut")) => "transport_io_timeout",
                 (Some("Io"),Some("BrokenPipe")) => "transport_io_broken_pipe",
@@ -82,6 +85,8 @@ fn safe_diagnostic_excludes_untrusted_data() {
     assert_eq!(safe_activation_error(br#"{"error":{"message":"machine mesh activation unavailable; inspect runtime status before retrying"}}"#), "mesh_runtime_unavailable");
     assert_eq!(safe_cli_error(b"error: HTTP 503: unavailable"), "http_503");
     assert_eq!(safe_cli_error(b"error: HTTP transport failed (ConnectionFailed/ConnectionRefused/os:61); action outcome is unknown."), "transport_connection_refused");
+    assert_eq!(safe_cli_error(b"error: HTTP transport failed (Io/InvalidInput); action outcome is unknown."), "transport_io_invalid_input");
+    assert_eq!(safe_cli_error(b"error: HTTP transport failed (Io/private-payload); action outcome is unknown."), "transport_io_other");
     assert_eq!(safe_cli_error(b"error: HTTP transport failed (secret-token); action outcome is unknown."), "http_transport_other");
 }
 async fn cli(base: &str, token: &Path, home: &Path, args: &[&str]) -> Output {
