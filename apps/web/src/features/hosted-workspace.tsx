@@ -96,9 +96,9 @@ export function HostedWorkspace({ tenant, principal, intent, setIntent, onUnauth
     return collected
   }, retry: false, refetchInterval: 3000 })
   const task = useQuery({ queryKey: [...base, thread, 'task'], enabled: Boolean(thread), queryFn: ({ signal }) => client.getTask(tenant, thread, signal), retry: false, refetchInterval: 3000 })
-  const [historyEnd, setHistoryEnd] = useState(false)
+  const [historyEndThread, setHistoryEndThread] = useState<string | null>(null)
+  const historyEnd = historyEndThread === thread
   const [loadingHistory, setLoadingHistory] = useState(false)
-  useEffect(() => { setHistoryEnd(false) }, [thread])
   const loadThreadHistory = async () => {
     const first = messages.data?.[0]?.id
     if (!first || loadingHistory) return
@@ -109,7 +109,7 @@ export function HostedWorkspace({ tenant, principal, intent, setIntent, onUnauth
         const seen = new Set((old ?? []).map(item => item.id))
         return [...page.messages.filter(item => { if (seen.has(item.id)) return false; seen.add(item.id); return true }), ...(old ?? [])]
       })
-      if (!page.cursor) setHistoryEnd(true)
+      if (!page.cursor) setHistoryEndThread(thread)
     } catch { setError('Earlier messages unavailable') }
     finally { setLoadingHistory(false) }
   }
@@ -117,7 +117,7 @@ export function HostedWorkspace({ tenant, principal, intent, setIntent, onUnauth
   useEffect(() => {
     if (!channel) return
     const controller = new AbortController()
-    const key = [...base, channel, 'channel-messages']
+    const key = ['hosted', principal, tenant, accountRevision, channel, 'channel-messages']
     let running = false
     const catchUp = async () => {
       if (running) return
@@ -218,10 +218,13 @@ export function HostedWorkspace({ tenant, principal, intent, setIntent, onUnauth
       else setThread('')
     }
   }
-  useEffect(() => {
-    if (initialSelection?.threadId) return
-    setMainView(parseMainView(initialSelection?.panel))
-  }, [initialSelection?.panel, initialSelection?.threadId, channel])
+  const panelRoute = JSON.stringify([initialSelection?.panel, initialSelection?.threadId, channel])
+  const [previousPanelRoute, setPreviousPanelRoute] = useState(panelRoute)
+  if (previousPanelRoute !== panelRoute) {
+    setPreviousPanelRoute(panelRoute)
+    if (!initialSelection?.threadId) setMainView(parseMainView(initialSelection?.panel))
+  }
+
   function openReplies(rootId: string) {
     const match = threads.data?.find(item => item.rootMessageId === rootId)
     if (match) chooseThread(match.id)

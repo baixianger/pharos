@@ -17,8 +17,11 @@
 //! (ADR-0009, "推迟" table). Not wired into the Node worker yet.
 
 use std::fmt;
-use std::fs::{File, OpenOptions};
+use std::fs::File;
+#[cfg(unix)]
+use std::fs::OpenOptions;
 use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::sync::Mutex;
@@ -76,6 +79,7 @@ impl AuditLog {
         if !path.is_absolute() {
             return Err(AuditError::BadPath);
         }
+        #[cfg(unix)]
         match std::fs::symlink_metadata(path) {
             Ok(meta) => {
                 if !meta.is_file() || meta.permissions().mode() & 0o077 != 0 {
@@ -87,6 +91,7 @@ impl AuditLog {
         }
         // O_NOFOLLOW closes the gap between the check above and this open: if the
         // path is swapped for a symlink in between, the open fails with ELOOP.
+        #[cfg(unix)]
         let file = OpenOptions::new()
             .create(true)
             .append(true)
@@ -101,10 +106,24 @@ impl AuditLog {
                 }
             })?;
         // Re-check the file we actually opened, not the path.
+        #[cfg(unix)]
         let meta = file.metadata().map_err(AuditError::Io)?;
+        #[cfg(unix)]
         if !meta.is_file() || meta.permissions().mode() & 0o077 != 0 {
             return Err(AuditError::BadPath);
         }
+        #[cfg(unix)]
+        pharos_platform::verify_private_file(&file).map_err(|_| AuditError::BadPath)?;
+        #[cfg(windows)]
+        let file = pharos_platform::open_private_append(path).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::PermissionDenied
+                || error.kind() == std::io::ErrorKind::InvalidInput
+            {
+                AuditError::BadPath
+            } else {
+                AuditError::Io(error)
+            }
+        })?;
         Ok(Self {
             file: Mutex::new(file),
         })
@@ -175,6 +194,7 @@ mod tests {
         assert!(lines[0]["ts_ms"].as_u64().unwrap() > 0);
     }
 
+    #[cfg(unix)]
     #[test]
     fn new_log_is_private() {
         let dir = tempfile::tempdir().unwrap();
@@ -184,6 +204,7 @@ mod tests {
         assert_eq!(mode & 0o077, 0);
     }
 
+    #[cfg(unix)]
     #[test]
     fn unsafe_paths_are_refused() {
         let dir = tempfile::tempdir().unwrap();
@@ -205,12 +226,28 @@ mod tests {
             AuditLog::open(dir.path()),
             Err(AuditError::BadPath)
         ));
-        for (name, mode) in [("gwrite.jsonl", 0o620), ("gread.jsonl", 0o640), ("wread.jsonl", 0o604)] {
+        for (name, mode) in [
+            ("gwrite.jsonl", 0o620),
+            ("gread.jsonl", 0o640),
+            ("wread.jsonl", 0o604),
+        ] {
             let p = dir.path().join(name);
             fs::write(&p, b"").unwrap();
             fs::set_permissions(&p, fs::Permissions::from_mode(mode)).unwrap();
-            assert!(matches!(AuditLog::open(&p), Err(AuditError::BadPath)), "accepted {name}");
+            assert!(
+                matches!(AuditLog::open(&p), Err(AuditError::BadPath)),
+                "accepted {name}"
+            );
         }
+    }
+
+    #[test]
+    fn rejects_hardlinked_audit_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("audit.jsonl");
+        drop(AuditLog::open(&path).unwrap());
+        std::fs::hard_link(&path, dir.path().join("alias")).unwrap();
+        assert!(AuditLog::open(&path).is_err());
     }
 
     #[test]

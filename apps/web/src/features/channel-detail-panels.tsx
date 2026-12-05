@@ -18,7 +18,7 @@ import { createSuperAgentClient, DeskError, type DirectMessage, type SuperAgent 
 import { hostedTaskCategory, type HostedTask } from '@/data/hosted-collaboration'
 
 /** Channel-scoped Super Agent conversation; placeholder when unbound or API errors. */
-export function ChannelSuperAgentPanel({
+function ScopedSuperAgentPanel({
   tenant,
   channelId,
   channelName,
@@ -35,9 +35,6 @@ export function ChannelSuperAgentPanel({
   const [error, setError] = useState('')
   useEffect(() => {
     const controller = new AbortController()
-    setAgent(undefined)
-    setMessages(null)
-    setError('')
     void api.list(tenant, controller.signal).then(
       agents => {
         if (controller.signal.aborted) return
@@ -154,4 +151,8 @@ export function ChannelKanbanPanel({
       </div>
     </section>
   )
+}
+
+export function ChannelSuperAgentPanel(props: Parameters<typeof ScopedSuperAgentPanel>[0]) {
+  return <ScopedSuperAgentPanel key={JSON.stringify([props.tenant, props.channelId])} {...props} />
 }

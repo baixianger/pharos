@@ -9,10 +9,14 @@ Researched 2026-11-28, sources:
 - Official CLI / developer commands: https://learn.chatgpt.com/docs/developer-commands.md and https://developers.openai.com/codex/cli/reference (fetched 2026-11-28)
 - Official subagents: https://learn.chatgpt.com/docs/agent-configuration/subagents (fetched 2026-11-28)
 - openai/codex GitHub (main, fetched 2026-11-28): `codex-rs/hooks/src/schema.rs`; `codex-rs/app-server-protocol/src/protocol/v2/thread.rs`; `codex-rs/tui/src/token_usage.rs`; PRs #22782, #22873, #22882, #38456, #39092
-- Local CLI, read-only, on the company MacBook Pro: `codex-cli 0.172.0` (`codex --help`, `queue`/`resume`/`exec resume`/`app-server`/`app`/`features list`; hook-file presence only; no config writes, no rollout body reads, no secrets printed)
+- Local CLI, read-only, on the local MacBook Pro: `codex-cli 0.172.0` (`codex --help`, `queue`/`resume`/`exec resume`/`app-server`/`app`/`features list`; hook-file presence only; no config writes, no rollout body reads, no secrets printed)
 - Existing Pharos docs/adapters (read first, not re-derived): `docs/adr/0016-agent-status-via-hooks.md`, `docs/adr/0016-vendor-hook-status-mapping.md`, `docs/operations/agent-status-hooks.md`, `docs/examples/hooks/codex.status.hooks.json` (path: `examples/hooks/codex.status.hooks.json`), `docs/cli-daemon.md`, `docs/handoff.md`, `rust/crates/adapter-codex`, `rust/crates/pharos-cli/src/hook.rs`, `rust/crates/pharos-cli/src/session_commands.rs`
 
 This note records how Pharos (cloud Server + local Node + web) should integrate **OpenAI Codex** across CLI, app-server, and the desktop app. It does not change vendor configs and is not a commit.
+
+## Skill discovery paths (checked 2026-12-04)
+
+The current [OpenAI skill documentation](https://learn.chatgpt.com/docs/build-skills) lists `$HOME/.agents/skills` for user skills, repository `.agents/skills` directories, and admin and system sources; it supports symlinked skill directories. An older [OpenAI changelog](https://learn.chatgpt.com/docs/changelog) listed `~/.codex/skills`. The older reference alone does not establish that the current host discovers that path. Pharos checks the `pharos/SKILL.md` file at the current user location and at the legacy `$CODEX_HOME/skills` location separately, reporting file presence only; repository, admin, system, and plugin sources remain unobserved. Presence does not prove that the host loaded or can invoke a skill.
 
 ## Summary
 

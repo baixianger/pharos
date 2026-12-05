@@ -39,6 +39,18 @@ class GateTests(unittest.TestCase):
         del catalog['requirements']['AUTH']
         self.assertTrue(runner.validate(catalog))
 
+    def test_linux_installer_selection_is_platform_specific(self):
+        class Fake:
+            def __init__(self, value): self.value = value
+            def id(self): return self.value
+            def __call__(self, result): pass
+        linux = runner.LINUX_INSTALLER_CLASS + '.test_signed_package_installs_and_records_the_shell_owner'
+        other = 'test_other.Other.test_required'
+        suite = unittest.TestSuite([Fake(linux), Fake(other)])
+        self.assertEqual([other], [t.id() for t in runner.flatten(runner.select_tests(suite, 'deployment', 'Darwin'))])
+        self.assertEqual([linux, other], [t.id() for t in runner.flatten(runner.select_tests(suite, 'deployment', 'Linux'))])
+        self.assertEqual([linux, other], [t.id() for t in runner.flatten(runner.select_tests(suite, 'other', 'Darwin'))])
+
     def test_skip_is_not_pass(self):
         report = self.report(['a'], ['a']); report['skipped'] = ['a']
         self.assertTrue(runner.report_errors(report, ['a']))

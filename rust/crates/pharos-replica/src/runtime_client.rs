@@ -1,8 +1,11 @@
 //! Thin Unix JSON-RPC client against `pharos-meshd` / agent-runtime socket.
 
+#[cfg(unix)]
 use std::io::{Read, Write};
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::time::Duration;
 
 use thiserror::Error;
@@ -32,6 +35,7 @@ impl RuntimeClient {
     }
 
     /// Send one JSON-RPC request line and read one JSON response line.
+    #[cfg(unix)]
     pub fn call_raw(&self, request_json: &str) -> Result<String, RuntimeClientError> {
         let mut stream = UnixStream::connect(&self.socket)?;
         stream.set_read_timeout(Some(Duration::from_secs(15)))?;
@@ -64,5 +68,16 @@ impl RuntimeClient {
             .ok_or_else(|| RuntimeClientError::Rpc("empty response".into()))?
             .to_string();
         Ok(response)
+    }
+
+    #[cfg(not(unix))]
+    pub fn call_raw(&self, _request_json: &str) -> Result<String, RuntimeClientError> {
+        // This is the legacy agent-runtime Unix socket, never used by the
+        // standalone Node (which explicitly rejects runtime_socket on open).
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "legacy agent-runtime Unix socket unavailable; use Node Session API",
+        )
+        .into())
     }
 }

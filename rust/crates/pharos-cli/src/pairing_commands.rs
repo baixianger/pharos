@@ -217,7 +217,11 @@ fn execute(args: Vec<String>) -> Result<Value, (u8, String)> {
     if route_read {
         path.push(flags["--machine"].clone());
     }
-    let response = crate::owner_api::request(method, &path, body, &flags)?;
+    let response = if operation == "activate" {
+        crate::owner_api::request_without_body(method, &path, &flags)?
+    } else {
+        crate::owner_api::request(method, &path, body, &flags)?
+    };
     if let Some(file) = output.as_mut() {
         let data = serde_json::to_vec_pretty(&response)
             .map_err(|_| (1, "cannot encode private result".into()))?;

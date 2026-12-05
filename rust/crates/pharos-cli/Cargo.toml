@@ -27,6 +27,10 @@ required-features = ["daemon"]
 name = "chat_commands"
 required-features = ["daemon"]
 
+[[test]]
+name = "node_client"
+required-features = ["daemon"]
+
 [[example]]
 name = "chat_cli_acceptance"
 required-features = ["daemon"]
@@ -35,8 +39,12 @@ required-features = ["daemon"]
 pharos-api = { workspace = true }
 pharos-daemon = { workspace = true, optional = true }
 pharos-protocol = { workspace = true }
+pharos-platform = { workspace = true }
+uuid = { workspace = true }
+getrandom = "0.3"
 serde = { workspace = true }
 serde_json = { workspace = true }
+time = { workspace = true }
 ureq = { version = "2.12", features = ["json"] }
 url = "2"
 libc = "0.2"
@@ -49,8 +57,14 @@ rustls = { version = "0.23", default-features = false, features = ["std", "ring"
 webpki-roots = "1"
 
 tungstenite = { workspace = true }
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm_0_29", "unstable-rendered-line-info"] }
+crossterm = "0.29.0"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_SystemInformation"] }
 
 [dev-dependencies]
+tracing-subscriber.workspace = true
 pharos-chat = { path = "../pharos-chat" }
 axum = { workspace = true }
 tempfile = "3"

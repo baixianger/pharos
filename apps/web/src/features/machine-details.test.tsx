@@ -45,6 +45,23 @@ function reader(key: string): MachineReader {
 
 afterEach(cleanup)
 
+it('pages a selected workspace on the Server and preserves descendant rows and cursor scope', async () => {
+  const r = reader('workspace')
+  r.workspaceFiltering = true
+  const base = { nodeId: 'm1', inventoryStale: false, staleProviders: [], sourceComplete: false, snapshotId: 'snap', asOf: at }
+  const row = { nodeId: 'm1', sessionId: 'one', title: 'Nested work', workspacePath: '/work/pharos/sub', agentType: 'codex', status: 'idle', updatedAt: at }
+  r.sessions = vi.fn()
+    .mockResolvedValueOnce({ ...base, nextCursor: 'next', sessions: [row] })
+    .mockResolvedValueOnce({ ...base, nextCursor: null, sessions: [{ ...row, sessionId: 'two', title: 'Older nested work' }] })
+  render(<MachineDetails reader={r} displayName="Mac" onSelectSession={vi.fn()} pageQuery={{ mtab: 'sessions', mproject: JSON.stringify(['/work/pharos']) }} />)
+  expect(await screen.findByText('Nested work')).toBeTruthy()
+  expect(r.sessions).toHaveBeenNthCalledWith(1, expect.any(AbortSignal), { archived: 'include', limit: 100, workspacePath: '/work/pharos' })
+  expect(r.sessions).toHaveBeenCalledTimes(1)
+  await userEvent.click(screen.getByRole('button', { name: 'Load more' }))
+  expect(await screen.findByText('Older nested work')).toBeTruthy()
+  expect(r.sessions).toHaveBeenNthCalledWith(2, expect.any(AbortSignal), { archived: 'include', limit: 100, workspacePath: '/work/pharos', cursor: 'next' })
+})
+
 describe('MachineDetails', () => {
   it('renders poster metrics and opens a session from the Sessions tab', async () => {
     const select = vi.fn()

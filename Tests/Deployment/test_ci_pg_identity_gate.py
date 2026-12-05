@@ -108,6 +108,7 @@ class GateTests(unittest.TestCase):
                 return fake
             def sql_ok(sql, **kw):
                 if 'EXISTS(SELECT FROM pg_database' in sql: return '1' if preexisting else '0'
+                if "current_setting('server_version_num')" in sql: return '180007'
                 if 'extract(epoch FROM pg_conf_load_time())' in sql: return '100.0'
                 if 'SHOW hba_file' in sql: return '/var/lib/postgresql/18/docker/pg_hba.conf'
                 if sql.startswith('DROP DATABASE pharos_identity_test;'):
@@ -162,7 +163,9 @@ class GateTests(unittest.TestCase):
                 self.assertEqual([name for name,_ in execution].count(gate.FIXTURE),1)
                 self.assertEqual([name for name,_ in execution].count(gate.CONTROL),1)
                 self.assertEqual([name for name,_ in execution].count(gate.EXTRA_ROLE),1)
-                self.assertEqual(len(resets),2)
+                self.assertEqual([name for name,_ in execution].count(gate.BUSINESS_SEED),1)
+                self.assertEqual([name for name,_ in execution].count(gate.NODE_PEER),1)
+                self.assertEqual(len(resets),3)
                 self.assertTrue(all('FORCE' not in sql for sql in resets))
                 self.assertEqual([name for name,_ in execution].count(gate.ENV_TEST),3)
                 for name, value in gate.ENV_CASES.items():
@@ -175,6 +178,8 @@ class GateTests(unittest.TestCase):
                 self.assertNotIn(gate.EXTRA_ROLE, [name for name,_ in execution])
             elif fail_case == gate.CONTROL:
                 self.assertNotIn(gate.EXTRA_ROLE, [name for name,_ in execution])
+            elif fail_case == gate.BUSINESS_SEED:
+                self.assertNotIn(gate.NODE_PEER, [name for name,_ in execution])
 
     def test_synthetic_success_cleanup_and_exact_counts(self):
         self.exercise(False)
@@ -199,6 +204,9 @@ class GateTests(unittest.TestCase):
 
     def test_extra_role_fixture_failure_still_cleans(self):
         self.exercise(False,fail_case=gate.EXTRA_ROLE)
+
+    def test_node_seed_failure_still_cleans_and_stops_peer(self):
+        self.exercise(False,fail_case=gate.BUSINESS_SEED)
 
     def test_nonzero_exact_execution_fails(self):
         results = iter([types.SimpleNamespace(returncode=0,stdout=gate.CONTROL+': test\n',stderr=''),

@@ -83,12 +83,12 @@ fn matches_session(event: &Value, id: &str) -> bool {
 #[cfg(test)]
 mod websocket_tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
+    use std::io::Write;
     #[test]
     fn relays_real_owner_websocket_and_stops_on_close() {
         let temp = tempfile::tempdir().unwrap();
-        let token = temp.path().join("token"); std::fs::write(&token, "synthetic-owner-token").unwrap();
-        std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let token = temp.path().join("token");
+        pharos_platform::create_private_file(&token).unwrap().write_all(b"synthetic-owner-token").unwrap();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let server = std::thread::spawn(move || {

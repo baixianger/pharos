@@ -3,6 +3,7 @@ mod chat_openapi;
 mod kanban_openapi;
 mod node_directory_resolve_schema;
 mod node_ios_priority_openapi;
+mod node_lan_schema;
 mod node_receipt_schema;
 mod server_agent_schema;
 mod server_channel_stream_schema;
@@ -20,6 +21,7 @@ mod server_invitation_schema;
 mod server_nodes_openapi;
 mod server_native_human_schema;
 mod server_node_stream_schema;
+mod session_creation_schema;
 mod server_organization_schema;
 mod server_product_feedback_evidence_schema;
 mod server_superagent_schema;
@@ -95,6 +97,8 @@ pub fn openapi_json_for_profile(profile: OpenApiAuthProfile) -> serde_json::Valu
     node_directory_resolve_schema::install(&mut doc);
     node_receipt_schema::install(&mut doc);
     node_ios_priority_openapi::install(&mut doc);
+    node_lan_schema::install(&mut doc);
+    session_creation_schema::install(&mut doc, false);
     finalize(&mut doc);
     doc
 }
@@ -130,6 +134,7 @@ pub fn server_openapi_json() -> serde_json::Value {
     server_auth_schema::install(&mut doc);
     server_files_schema::install(&mut doc);
     server_node_stream_schema::install(&mut doc);
+    session_creation_schema::install(&mut doc, true);
     finalize(&mut doc);
     doc
 }

@@ -1,3 +1,7 @@
+---
+summary: Choose Web-independent or Node/Server integration development for the task; local backend deployment is supported, and runtime acceptance uses real processes and data.
+---
+
 # AGENTS.md — Pharos
 
 A **personal** workspace for coding agents across machines.
@@ -41,11 +45,30 @@ Install the `pharos` CLI once for `pharos serve`, `pharos serve --role node`, `p
 - OpenAPI: `Scripts/export_openapi.sh` (and `--check`); see `docs/api/openapi-workflow.md`.
 
 
-## Dev loop on the MacBook Pro (hard rule)
-- The dev stack runs on this Pro: Server (`pharos-server-host serve`, 127.0.0.1:52256, root `.tmp/pharos-tailscale`, see its `STATUS.txt`), Node daemon (`pharos serve`, 127.0.0.1:18790) plus `pharos node connect` to the Server, and the web dist served by the Server.
-- **Test against the real stack only.** No fixture pages, fixture routes or fixture data for verification or screenshots; data comes from the real Node/Server APIs. Missing data shows "—", never fake numbers.
-- **Need a Node or Server change? Compile and redeploy on this Pro** (it has plenty of capacity): `cargo build` the binaries, restart Server / Node / `node connect`, rebuild `apps/web` (Homebrew Node: `PATH=/opt/homebrew/bin:$PATH`) and redeploy the dist. Verify Node presence is online and `/usage`, `/inventory` return fresh data before calling a change done.
-- Tailscale may be off: use **127.0.0.1** only. The Server validates the Host header (400 otherwise); browser/curl checks go through a local Host-rewrite proxy (see `.tmp/headless/*shots*.mjs`). Never disable the Host check and never touch Tailscale config.
+## Development modes
+
+Choose the mode for the component being developed and state it at the start of the task. The Web-independent configuration applies to Web-only work; Node/Server work can use a local integration stack.
+
+### Web-independent development
+
+- Run only Web in development mode: `PATH=/opt/homebrew/bin:$PATH npm run dev` in `apps/web`, then open **http://127.0.0.1:5173**. Source edits update the page immediately; frontend-only work requires no publication or deployment to the Server machine.
+- Use the existing deployed Server at **https://pharos.constpi.com**, with Nodes using their normal installed background services and enrolled into that same Server/workspace. Vite forwards `/auth` and `/api`, including API WebSockets, to it. Sign in with the real workspace account. API writes affect that workspace. Node installation: [docs/node-installation.md](docs/node-installation.md).
+- Keep Server and Node on their existing deployments while changing Web. Replacing them with a local backend changes the task to integration development; it is not the Web-independent setup.
+
+### Node/Server integration development
+
+- **Server and Node may both be deployed on this same Mac** for local compilation, debugging and integration testing. A local deployment of the actual binaries is a valid real runtime. Publishing or deploying to the public Server is not a prerequisite for testing backend changes.
+- Build the changed Rust targets (`pharos-cli` for Node; `pharos-server-host` for Server), restart the relevant local services, and reconnect Node to that local Server. Web can be built and served by the local Server for integration checks. Use the active stack's configured ports, data roots and identities; follow [local Server setup](docs/deployment/server-refactor.md). Prior `.tmp` status files are historical evidence, not proof a stack is running. Do not revive retired launchers or reuse retired device credentials.
+- Verify the changed binary is the one running, Node is enrolled into the local Server/workspace, and the relevant APIs return fresh data. Public deployment and cross-machine acceptance are separate steps, performed when the task calls for them and with the required deployment authorization.
+
+### Verification in either mode
+
+- **Verify the data chain, not just HTTP200.** Check the intended Server/account/workspace, fresh Node heartbeat, actual Sessions and discovered project locations, and recent available samples for supported CPU/GPU/RAM/disk metrics. A local integration stack and an existing deployed stack are both valid; browser acceptance/screenshots use the actual APIs and data of the selected stack.
+- Old machine registrations, empty snapshots, `no_report`, `unavailable`, `unknown` and stale data do not establish a working connection. Missing/unsupported metrics show "—"; report the boundary and any offline/absent Node. Distinguish discovered project locations from registered Projects. Mock/fixture tests establish their own test scope, not runtime acceptance.
+- Verify hot updates in the browser after an actual source change when claiming live frontend editing. Preserve Host/Origin checks and TLS verification where applicable; local loopback Server setup uses its documented origin configuration. Never disable checks or change Tailscale configuration to make testing work.
+
+### Agent execution
+
 - Long agent CLI work (headless Codex/Cursor) runs inside **tmux** so the owner can attach (`tmux attach -t <session>`). Instructions, logs and REPORTs live in `.tmp/headless/` (not committed).
 - Headless Codex here runs under a managed sandbox: it can edit code and run tests/builds, but Chromium launch and `git commit` (`.git/index.lock`) are denied. The supervising agent takes the screenshots and makes the local commit after verifying. No push without the owner's say-so.
 

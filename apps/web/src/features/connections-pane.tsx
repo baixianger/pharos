@@ -19,13 +19,18 @@ export function ConnectionsPane({ tenantId }: { tenantId: string }) {
   const [hooks, setHooks] = useState<Hook[]>([])
   const [setup, setSetup] = useState<{ url: string; secret: string } | null>(null)
   const base = `/api/v1/tenants/${encodeURIComponent(tenantId)}/connections`
-  const refresh = useCallback(async () => {
-    const response = await fetch(base, { credentials: 'include', cache: 'no-store', redirect: 'error' })
+  const readConnections = useCallback(async (signal?: AbortSignal) => {
+    const response = await fetch(base, { credentials: 'include', cache: 'no-store', redirect: 'error', signal })
     if (!response.ok) throw new Error('Connections unavailable')
     const data = await response.json() as { connections: Connection[] }
-    setConnections(data.connections)
+    return data.connections
   }, [base])
-  useEffect(() => { void refresh().catch(() => setStatus('Connections unavailable')) }, [refresh])
+  const refresh = async () => { setConnections(await readConnections()) }
+  useEffect(() => {
+    const controller = new AbortController()
+    void readConnections(controller.signal).then(data => { if (!controller.signal.aborted) setConnections(data) }, () => { if (!controller.signal.aborted) setStatus('Connections unavailable') })
+    return () => controller.abort()
+  }, [readConnections])
   async function create(event: React.FormEvent) {
     event.preventDefault(); setBusy(true); setStatus('')
     try {

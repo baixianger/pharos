@@ -13,7 +13,7 @@ pub use frame::{
     FrameError, MeshStreamFrame, MeshStreamFrameKind, decode_frame, encode_frame, read_frame,
     write_frame,
 };
-pub use tcp::{MeshTcpEndpoint, MeshTcpError, TcpPeerAddress};
+pub use tcp::{MeshTcpEndpoint, MeshTcpError, TcpPeerAddress, PHAROS_NODE_READ_ALPN};
 pub use transport::MeshRequestHandler;
 pub use transport::{
     MeshIrohEndpoint, MeshIrohError, MeshTransportExchange, PHAROS_MESH_ALPN, PeerDial,

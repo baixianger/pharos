@@ -3,7 +3,7 @@ import { useQueries, useQuery } from '@tanstack/react-query'
 import { Button } from '@/components/ui/button'
 import { Empty, EmptyHeader, EmptyTitle } from '@/components/ui/empty'
 import { createHostedDirectoryClient, type DirectoryNode } from '@/data/hosted-directory'
-import { createHostedMachineReader, readAllOwnerSessions, type DiscoveredProject, type MachineReader } from '@/data/machine-read'
+import { createHostedMachineReader, type DiscoveredProject } from '@/data/machine-read'
 import type { MachinePageQuery } from '@/data/machine-page-query'
 import { createProjectRegistryClient, ProjectRegistryError, type TenantProject } from '@/data/project-registry'
 import { planRegistration, remoteIndex, type DiscoveredByNode } from '@/data/project-discovery'
@@ -97,28 +97,7 @@ function OwnedMachinePane({
   pageQuery?: MachinePageQuery
   onPageQueryChange?: (next: MachinePageQuery) => void
 }) {
-  const reader = useMemo<MachineReader>(() => {
-    const mirror = createHostedMachineReader(tenantId, node.nodeId)
-    return {
-      ...mirror,
-      async sessions(signal, query) {
-        if (!query || query.archived === 'include' || query.cursor) return mirror.sessions(signal, query)
-
-        // The Server mirror accepts only cursors. Read one full snapshot so
-        // archive matches beyond the first transport page are included.
-        const inventory = await readAllOwnerSessions(mirror, signal ?? new AbortController().signal)
-        const archived = query.archived === 'only'
-        const sessions = inventory.sessions.filter(row => (row.archived === true) === archived)
-        return {
-          ...inventory,
-          sessions,
-          // The total belongs to the unfiltered snapshot, not this archive view.
-          totalSessions: undefined,
-          snapshotRows: undefined,
-        }
-      },
-    }
-  }, [tenantId, node.nodeId])
+  const reader = useMemo(() => createHostedMachineReader(tenantId, node.nodeId), [tenantId, node.nodeId])
   // Remote → Project index spans every owned machine, so a repo registered on one
   // machine pulls the same remote on another machine into that Project.
   const nodes = useQuery({

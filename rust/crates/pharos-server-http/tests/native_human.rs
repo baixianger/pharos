@@ -4064,6 +4064,20 @@ async fn ephemeral_approval_disconnect_persists_unknown_and_never_replays() {
 mod native_structured_owner_proxy;
 #[path = "native_structured_private_scan.rs"]
 mod native_structured_private_scan;
+fn diagnostic_node_route(path: &str) -> &'static str {
+    if path.ends_with("/nodes/me/hitl/read/claim") { "node_read_claim" }
+    else if path.contains("/nodes/me/hitl/read/") && path.ends_with("/response") { "node_read_response" }
+    else if path.contains("/nodes/me/hitl-grants/") { "node_grant" }
+    else if path.ends_with("/nodes/me/hitl-cards") { "node_cards" }
+    else if path.ends_with("/nodes/me/hitl/claim") { "node_command_claim" }
+    else if path.contains("/nodes/me/hitl/") { "node_command" }
+    else { "other" }
+}
+#[test]
+fn diagnostic_node_route_never_returns_input() {
+    assert_eq!(diagnostic_node_route("/sensitive-token"), "other");
+    assert_eq!(diagnostic_node_route("/tenant/secret/nodes/me/hitl/read/claim"), "node_read_claim");
+}
 // Append to server-http/tests/native_human.rs. Staged candidate: uncompiled.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires pinned PHAROS_TEST_STRUCTURED_NODE_EXAMPLE, PHAROS_TEST_STRUCTURED_CLI, PHAROS_TEST_STRUCTURED_SOURCE_ROOT and PHAROS_TEST_STRUCTURED_EVIDENCE_PARENT"]
@@ -4251,11 +4265,46 @@ async fn native_structured_durable_typed_node_extended() {
         journal: &Path,
         log: &Path,
     ) {
+        fn category(line: &str) -> &'static str {
+            match line {
+                "node-hitl-worker: request failed or outcome uncertain" => "transport_uncertain",
+                "node-hitl-worker: invalid response" | "node-hitl-worker: response too large" => "response",
+                "node-hitl-worker: start uncertain" | "node-hitl-worker: expired command outcome unresolved" | "node-hitl-worker: start outcome unresolved; no redispatch" => "execution_uncertain",
+                "node-hitl-worker: read card stale" | "node-hitl-worker: read scope rejected" | "node-hitl-worker: command scope rejected" | "node-hitl-worker: read card is not answerable" => "scope_or_card",
+                "node-hitl-worker: worker locked" | "node-hitl-worker: lock unavailable" => "worker_lock",
+                "node-hitl-worker: grant rejected" | "node-hitl-worker: grant changed before start" | "node-hitl-worker: grant changed before answer" => "grant",
+                "node-hitl-worker: journal unavailable" | "node-hitl-worker: insecure journal" | "node-hitl-worker: journal write blocked" | "node-hitl-worker: journal sync" | "node-hitl-worker: journal rename" => "journal",
+                "node-hitl-worker: invalid server" | "node-hitl-worker: invalid origin" | "node-hitl-worker: invalid owner" | "node-hitl-worker: invalid owner token" | "node-hitl-worker: invalid tenant" | "node-hitl-worker: insecure private file" => "configuration",
+                _ => "unknown",
+            }
+        }
+        assert_eq!(category("secret /private/path"), "unknown");
+        let phase = match log.file_name().and_then(|s| s.to_str()) {
+            Some("worker-init.log") => "initial_grant",
+            Some("worker-read-true.log") => "read_true",
+            Some("worker-read-none.log") => "read_none",
+            Some("worker-read-false.log") => "read_false",
+            Some("worker-read-local.log") => "read_local",
+            Some("worker-read-server.log") => "read_server",
+            Some("worker-answer-local.log") => "answer_local",
+            Some("worker-answer-false.log") => "answer_false",
+            Some("worker-answer-true.log") => "answer_true",
+            Some("worker-answer-none.log") => "answer_none",
+            Some("worker-answer-server.log") => "answer_server",
+            Some("worker-repeat-false.log") => "answer_repeat",
+            _ => "unknown",
+        };
+        eprintln!("fixture_worker_phase={phase}");
         let mut child = spawn_worker(cli, device, grant, owner, token, journal, log);
-        assert!(
-            wait(&mut child, 45).success(),
-            "worker failed; private log retained under fixture root"
-        );
+        let status = wait(&mut child, 45);
+        if !status.success() {
+            let mut raw = String::new();
+            let class = match fs::File::open(log).and_then(|f| f.take(8192).read_to_string(&mut raw)) {
+                Ok(_) => raw.lines().map(category).find(|c| *c != "unknown").unwrap_or("unknown"),
+                Err(_) => "unknown",
+            };
+            panic!("worker failed: phase={phase}, exit={:?}, class={class}", status.code());
+        }
     }
     native_structured_owner_proxy::assert_framing_controls();
     let example = PathBuf::from(
@@ -4379,7 +4428,12 @@ async fn native_structured_durable_typed_node_extended() {
                 Arc::new(pharos_server::native_human_read::Relay::default()),
                 Some(service),
                 false,
-            ),
+            ).layer(axum::middleware::from_fn(|request: axum::extract::Request, next: axum::middleware::Next| async move {
+                let class=diagnostic_node_route(request.uri().path());
+                let response=next.run(request).await;
+                if class != "other" { eprintln!("fixture_server_http endpoint={class} status={}", response.status().as_u16()); }
+                response
+            })),
         )
         .await
         .unwrap()
@@ -4433,6 +4487,9 @@ async fn native_structured_durable_typed_node_extended() {
     reader.join().unwrap();
     let info: serde_json::Value = serde_json::from_str(&line).unwrap();
     let owner = info["base"].as_str().unwrap();
+    let owner_address: std::net::SocketAddr = owner.strip_prefix("http://").and_then(|v| v.strip_suffix('/')).expect("loopback owner base").parse().expect("loopback owner address");
+    assert!(owner_address.ip().is_loopback());
+    let observed_owner = native_structured_owner_proxy::OwnerProxy::start_observed(owner_address).expect("owner diagnostic proxy");
     let binding = serde_json::json!({"grantId":"g1","revision":1,"tenant":tenant.as_str(),"channel":ch,"nodeId":node,"sessionRef":"shared","ownerPrincipal":"alice"});
     let client = reqwest::Client::builder()
         .no_proxy()
@@ -4534,7 +4591,7 @@ async fn native_structured_durable_typed_node_extended() {
             &cli,
             &device,
             &grant,
-            owner,
+            &observed_owner.base,
             &token,
             &journal,
             &root.as_path().join(format!("worker-read-{label}.log")),

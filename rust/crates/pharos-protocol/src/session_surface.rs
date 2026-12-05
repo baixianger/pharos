@@ -1462,7 +1462,7 @@ mod tests {
     #[test]
     fn contract_version_is_additive_one() {
         // Chat contracts changed; the independent Session surface remains v1.
-        assert_eq!(crate::CONTRACTS_VERSION, "0.6.0");
+        assert_eq!(crate::CONTRACTS_VERSION, "0.7.0");
         assert_eq!(SESSION_SURFACE_CONTRACT_VERSION, 1);
     }
 

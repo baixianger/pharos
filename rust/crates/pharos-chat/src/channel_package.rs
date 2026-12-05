@@ -33,7 +33,10 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+#[cfg(windows)]
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
 pub const FORMAT: &str = "pharos-channel-package";
@@ -240,17 +243,44 @@ fn check_structure(package: &ChannelPackage) -> Result<(), PackageError> {
 }
 
 fn write_private(path: &Path, bytes: &[u8]) -> Result<(), PackageError> {
+    #[cfg(unix)]
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
         .open(path)?;
+    #[cfg(windows)]
+    let mut file = pharos_platform::create_private_file(path)?;
     file.write_all(bytes)?;
     file.sync_all()?;
     Ok(())
 }
 
-/// Write `package` into a new directory `dir` (must not exist; created 0700).
+#[cfg(unix)]
+fn create_package_dir(dir: &Path) -> std::io::Result<()> {
+    fs::DirBuilder::new().mode(0o700).create(dir)
+}
+
+#[cfg(windows)]
+fn create_package_dir(dir: &Path) -> std::io::Result<()> {
+    pharos_platform::create_new_private_dir(dir)
+}
+
+#[cfg(unix)]
+fn sync_directory(dir: &Path) -> std::io::Result<()> {
+    File::open(dir)?.sync_all()
+}
+
+#[cfg(windows)]
+fn sync_directory(_dir: &Path) -> std::io::Result<()> {
+    // Individual files are flushed, but directory-entry durability is not
+    // guaranteed: std has no Windows equivalent of Unix directory fsync.
+    Ok(())
+}
+
+/// Write `package` into a new private directory `dir` (must not exist).
+/// On Windows the parent must already have a private ACL; otherwise returns
+/// `BadDirectory`. Unix creates the directory with mode 0700.
 /// `blob` returns the bytes for a blob id; each is re-hashed before it is
 /// written, so a wrong or tampered source can never produce a package that
 /// fails verification later.
@@ -262,6 +292,11 @@ pub fn write_package(
 ) -> Result<(), PackageError> {
     if !dir.is_absolute() || fs::symlink_metadata(dir).is_ok() {
         return Err(PackageError::BadDirectory);
+    }
+    #[cfg(windows)]
+    {
+        let parent = dir.parent().ok_or(PackageError::BadDirectory)?;
+        pharos_platform::verify_private_dir(parent).map_err(|_| PackageError::BadDirectory)?;
     }
     check_structure(package)?;
     // Gather every blob first so a failure leaves nothing on disk.
@@ -314,20 +349,20 @@ pub fn write_package(
     }
     let manifest_bytes = serde_json::to_vec_pretty(&manifest)
         .map_err(|_| PackageError::Invalid("manifest not serializable"))?;
-    fs::DirBuilder::new().mode(0o700).create(dir)?;
+    create_package_dir(dir)?;
     let written = (|| -> Result<(), PackageError> {
         let blob_dir = dir.join("blobs");
-        fs::DirBuilder::new().mode(0o700).create(&blob_dir)?;
+        create_package_dir(&blob_dir)?;
         for (name, bytes, _) in &sections {
             write_private(&dir.join(name), bytes)?;
         }
         for (id, bytes) in &blobs {
             write_private(&blob_dir.join(id), bytes)?;
         }
-        File::open(&blob_dir)?.sync_all()?;
+        sync_directory(&blob_dir)?;
         // The manifest goes last: its presence marks a complete package.
         write_private(&dir.join("manifest.json"), &manifest_bytes)?;
-        File::open(dir)?.sync_all()?;
+        sync_directory(dir)?;
         Ok(())
     })();
     if written.is_err() {
@@ -337,16 +372,36 @@ pub fn write_package(
     written
 }
 
+fn is_plain_dir(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    if meta.file_attributes() & 0x400 != 0 { // FILE_ATTRIBUTE_REPARSE_POINT
+        return false;
+    }
+    meta.is_dir()
+}
+
 /// Open a regular file without following a symlink swapped in after the check:
-/// `lstat` first, then compare the opened handle's identity against it.
+/// Unix compares handle identity; Windows opens the reparse point itself and
+/// rejects it. Package checksums verify the content read from the handle.
 fn read_regular(path: &Path, limit: u64) -> Result<Vec<u8>, PackageError> {
     let before = fs::symlink_metadata(path)?;
     if !before.is_file() || before.len() > limit {
         return Err(PackageError::Invalid("not a regular file or too large"));
     }
+    #[cfg(unix)]
     let file = File::open(path)?;
+    #[cfg(windows)]
+    let file = OpenOptions::new()
+        .read(true)
+        // FILE_FLAG_OPEN_REPARSE_POINT: inspect the object, never its target.
+        .custom_flags(0x0020_0000)
+        .open(path)?;
     let opened = file.metadata()?;
-    if !opened.is_file() || opened.dev() != before.dev() || opened.ino() != before.ino() {
+    #[cfg(unix)]
+    let changed = opened.dev() != before.dev() || opened.ino() != before.ino();
+    #[cfg(windows)]
+    let changed = opened.file_attributes() & 0x400 != 0; // FILE_ATTRIBUTE_REPARSE_POINT
+    if !opened.is_file() || changed {
         return Err(PackageError::Invalid("file changed while reading"));
     }
     let mut bytes = Vec::with_capacity(opened.len().min(limit) as usize);
@@ -387,7 +442,7 @@ pub fn read_package(dir: &Path) -> Result<ChannelPackage, PackageError> {
     }
     // A symlink is refused; a copied or unpacked package may have any mode.
     let meta = fs::symlink_metadata(dir).map_err(|_| PackageError::BadDirectory)?;
-    if !meta.is_dir() {
+    if !is_plain_dir(&meta) {
         return Err(PackageError::BadDirectory);
     }
     let manifest: Manifest = serde_json::from_slice(&read_regular(&dir.join("manifest.json"), 1 << 20)?)
@@ -423,7 +478,7 @@ pub fn read_package(dir: &Path) -> Result<ChannelPackage, PackageError> {
     }
     let blob_dir = dir.join("blobs");
     let blob_meta = fs::symlink_metadata(&blob_dir).map_err(|_| PackageError::Invalid("blobs"))?;
-    if !blob_meta.is_dir() {
+    if !is_plain_dir(&blob_meta) {
         return Err(PackageError::Invalid("blobs"));
     }
     let mut present = BTreeSet::new();
@@ -451,7 +506,7 @@ pub fn read_package(dir: &Path) -> Result<ChannelPackage, PackageError> {
 /// Bytes of one blob of a package that [`read_package`] already verified.
 pub fn read_blob(dir: &Path, id: &str) -> Result<Vec<u8>, PackageError> {
     let id = BlobId::parse(id).map_err(|_| PackageError::Invalid("blob id"))?;
-    if !fs::symlink_metadata(dir.join("blobs"))?.is_dir() {
+    if !is_plain_dir(&fs::symlink_metadata(dir.join("blobs"))?) {
         return Err(PackageError::Invalid("blobs"));
     }
     let bytes = read_regular(&dir.join("blobs").join(id.as_str()), DEFAULT_MAX_BLOB_BYTES)?;
@@ -464,6 +519,7 @@ pub fn read_blob(dir: &Path, id: &str) -> Result<Vec<u8>, PackageError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     const NOW: i64 = 1_800_000_000_000;
@@ -539,9 +595,21 @@ mod tests {
         .unwrap();
     }
 
+    fn private_test_base(guard: &tempfile::TempDir) -> std::path::PathBuf {
+        let base = fs::canonicalize(guard.path()).unwrap();
+        #[cfg(windows)]
+        {
+            let base = base.join("private");
+            pharos_platform::create_private_dir(&base).unwrap();
+            base
+        }
+        #[cfg(unix)]
+        { base }
+    }
+
     fn fixture() -> (tempfile::TempDir, std::path::PathBuf, ChannelPackage, BTreeMap<String, Vec<u8>>) {
         let guard = tempfile::tempdir().unwrap();
-        let base = fs::canonicalize(guard.path()).unwrap();
+        let base = private_test_base(&guard);
         let dir = base.join("pkg");
         let (package, blobs) = sample();
         export(&dir, &package, &blobs);
@@ -558,6 +626,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn package_files_are_private() {
         let (_guard, dir, _package, _blobs) = fixture();
@@ -565,6 +634,16 @@ mod tests {
             let mode = fs::metadata(dir.join(entry)).unwrap().permissions().mode();
             assert_eq!(mode & 0o077, 0, "{entry} is not private");
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_export_creates_private_files_and_directories() {
+        let (_guard, dir, package, _) = fixture();
+        pharos_platform::verify_private_dir(&dir).unwrap();
+        pharos_platform::verify_private_dir(&dir.join("blobs")).unwrap();
+        pharos_platform::open_private_file(&dir.join("manifest.json")).unwrap();
+        assert_eq!(read_package(&dir).unwrap(), package);
     }
 
     #[test]
@@ -603,7 +682,7 @@ mod tests {
     #[test]
     fn dangling_references_are_rejected_at_write_time() {
         let guard = tempfile::tempdir().unwrap();
-        let base = fs::canonicalize(guard.path()).unwrap();
+        let base = private_test_base(&guard);
         let (mut package, blobs) = sample();
         package.messages[0].file_ids = vec!["nope".into()];
         let result = write_package(&base.join("a"), &package, NOW, &mut |id| {
@@ -629,7 +708,7 @@ mod tests {
     #[test]
     fn a_blob_source_that_returns_wrong_bytes_is_refused() {
         let guard = tempfile::tempdir().unwrap();
-        let base = fs::canonicalize(guard.path()).unwrap();
+        let base = private_test_base(&guard);
         let (package, _blobs) = sample();
         let result = write_package(&base.join("pkg"), &package, NOW, &mut |_| {
             Ok(b"not the right bytes".to_vec())
@@ -641,7 +720,7 @@ mod tests {
     #[test]
     fn unsafe_names_ids_and_destinations_are_refused() {
         let guard = tempfile::tempdir().unwrap();
-        let base = fs::canonicalize(guard.path()).unwrap();
+        let base = private_test_base(&guard);
         for bad_name in ["../escape.pdf", "a/b.pdf", "..", ""] {
             let (mut package, blobs) = sample();
             package.files[0].name = bad_name.into();
@@ -666,6 +745,7 @@ mod tests {
         ));
     }
 
+    #[cfg(unix)]
     #[test]
     fn symlinked_directories_are_refused_but_copied_modes_are_fine() {
         let (_guard, dir, package, _blobs) = fixture();
@@ -677,6 +757,7 @@ mod tests {
         assert_eq!(read_package(&dir).unwrap(), package);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_blob_replaced_by_a_symlink_is_refused() {
         let (_guard, dir, _package, blobs) = fixture();
@@ -709,7 +790,7 @@ mod tests {
     #[test]
     fn failed_writes_leave_no_directory_and_oversized_versions_are_refused() {
         let guard = tempfile::tempdir().unwrap();
-        let base = fs::canonicalize(guard.path()).unwrap();
+        let base = private_test_base(&guard);
         let (mut package, blobs) = sample();
         // A blob source that fails after the structure checks passed.
         let result = write_package(&base.join("fail"), &package, NOW, &mut |_| {

@@ -5,6 +5,7 @@ import datetime
 import hashlib
 import json
 import os
+import platform
 from pathlib import Path
 import subprocess
 import sys
@@ -82,11 +83,25 @@ def source_identity():
         return {'error': type(exc).__name__}
 
 
-def worker(spec):
+LINUX_INSTALLER_CLASS = "test_install_linux.LinuxInstallerTests"
+
+def select_tests(suite, suite_name, system):
+    tests = list(flatten(suite))
+    if suite_name == "deployment" and system == "Darwin":
+        return unittest.TestSuite(t for t in tests if t.id().rsplit(".", 1)[0] != LINUX_INSTALLER_CLASS)
+    return unittest.TestSuite(tests)
+
+
+def worker(spec, suite_name):
     loader = unittest.TestLoader()
     sys.path.insert(0, str(ROOT))
     suite = loader.discover(str(ROOT / spec['directory']), pattern=spec['pattern'])
+    discovered = [t.id() for t in flatten(suite)]
+    suite = select_tests(suite, suite_name, platform.system())
     ids = [t.id() for t in flatten(suite)]
+    required = list(spec['required'])
+    if suite_name == 'deployment' and platform.system() == 'Linux':
+        required.append(LINUX_INSTALLER_CLASS + '.test_signed_package_installs_and_records_the_shell_owner')
     class Result(unittest.TextTestResult):
         def __init__(self, *args, **kwargs):
             super().__init__(*args, **kwargs); self.ids = []
@@ -94,12 +109,13 @@ def worker(spec):
             self.ids.append(test.id()); super().startTest(test)
     result = unittest.TextTestRunner(stream=sys.stderr, verbosity=1, resultclass=Result).run(suite)
     report = {'collected': ids, 'executed': result.ids,
+              'notApplicable': [i for i in discovered if i not in ids],
               'failures': [t.id() for t, _ in result.failures], 'errors': [t.id() for t, _ in result.errors],
               'skipped': [t.id() for t, _ in result.skipped],
               'expectedFailures': [t.id() for t, _ in result.expectedFailures],
               'unexpectedSuccesses': [t.id() for t in result.unexpectedSuccesses]}
     print(json.dumps(report))
-    return 0 if not report_errors(report, ids) else 1
+    return 0 if not report_errors(report, ids, required) else 1
 
 
 def main():
@@ -115,7 +131,7 @@ def main():
     if a.action == 'validate': print('Catalog references valid; no tests executed.'); return 0
     if a.action == '_worker':
         if a.suite not in catalog['suites'] or catalog['suites'][a.suite]['kind'] != 'unittest': return 2
-        return worker(catalog['suites'][a.suite])
+        return worker(catalog['suites'][a.suite], a.suite)
     if a.action == 'list': print(json.dumps(catalog, indent=2)); return 0
     if a.profile not in catalog['profiles'] or not a.output: print('Known --profile and new --output required', file=sys.stderr); return 2
     output = Path(a.output)

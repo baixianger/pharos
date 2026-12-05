@@ -6,6 +6,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+pharos-platform.workspace = true
 pharos-api.workspace = true
 pharos-protocol.workspace = true
 serde_json.workspace = true

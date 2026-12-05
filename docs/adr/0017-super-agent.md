@@ -1,10 +1,10 @@
 ---
-summary: Super Agent 仅作托管 Server 付费增值；一 Channel 一实例，创建时直接填厂商/模型/提示词（无角色模板/租户目录/版本），口碑 v1 仅展示完成质量标签与完成率；自托管无 Super Agent。为提议，尚无实现。
+summary: Super Agent 仅作托管 Server 付费增值；一 Channel 一实例，创建时直接填厂商/模型/提示词（无角色模板/租户目录/版本），口碑 v1 仅展示完成质量标签与完成率；保留原始提议，当前实现边界见 RFC-008。
 ---
 
 # Super Agent
 
-状态：**提议（Proposed）**，未实现。承接 Channel 协作与托管边界（[ADR-0008](0008-outbound-wss-node-and-capability-policy.md)、[ADR-0009](0009-hosted-threat-model.md)、[ADR-0013](0013-channel-inbound-webhook.md)、[ADR-0015](0015-chat-wake-via-node.md)），把"谁在 Channel 里统筹派活"说清楚。
+状态：**历史提议（Proposed）**。本文的“未实现”描述保留原提议时的范围；2026-12-05 源码已有 per-Channel `Coordinator`、模型/业务端口和持久运行状态。当前执行与独立部署边界见 [RFC-008](../RFC-008-INDEPENDENT-SUPERAGENT-SERVICE.md)，不能以本页旧状态判断完成度。承接 Channel 协作与托管边界（[ADR-0008](0008-outbound-wss-node-and-capability-policy.md)、[ADR-0009](0009-hosted-threat-model.md)、[ADR-0013](0013-channel-inbound-webhook.md)、[ADR-0015](0015-chat-wake-via-node.md)），把"谁在 Channel 里统筹派活"说清楚。
 
 ## 现状
 

@@ -164,7 +164,31 @@ it('offers a new frame after history recovery fails without retrying a stop', as
   fireEvent.load(first);const nonce=(post.mock.calls[0][0] as {nonce:string}).nonce
   act(()=>{channels[0].port1.onmessage?.({data:{type:'ready',nonce}} as MessageEvent);channels[0].port1.onmessage?.({data:{type:'recovery-status',sessionId:'s',ok:false}} as MessageEvent)})
   expect(screen.getByText('Unable to recover session history.')).toBeTruthy()
+  expect(first.hidden).toBe(true)
   fireEvent.click(screen.getByRole('button',{name:'Retry'}))
   expect(screen.getByTitle('Session')).not.toBe(first);expect(live.close).toHaveBeenCalledOnce()
+  expect((screen.getByTitle('Session') as HTMLIFrameElement).hidden).toBe(false)
   expect(live.invoke.mock.calls.filter(([method])=>method==='stopSession')).toHaveLength(0)
+})
+
+it('keeps an explicit unsupported-history result and stops the failed frame without attaching', async () => {
+  vi.stubGlobal('MessageChannel', Channel)
+  render(<SessionWorkspace connection={connection} selection={selection} frameUrl="/dsh-session/index.html" />)
+  const frame = screen.getByTitle('Session') as HTMLIFrameElement
+  const post = vi.spyOn(frame.contentWindow!, 'postMessage')
+  const live = clients.at(-1)!
+  live.invoke.mockRejectedValue(Object.assign(new Error('unsupported'), { code: 'historyUnsupported' }))
+  fireEvent.load(frame)
+  const { nonce } = post.mock.calls[0][0] as { nonce: string }
+  act(() => {
+    channels[0].port1.onmessage?.({ data: { type: 'ready', nonce } } as MessageEvent)
+    channels[0].port1.onmessage?.({ data: { type: 'call', id: 1, method: 'history', args: ['s'] } } as MessageEvent)
+  })
+  expect(await screen.findByText('History unavailable for this agent.')).toBeTruthy()
+  act(() => channels[0].port1.onmessage?.({ data: { type: 'recovery-status', sessionId: 's', ok: false } } as MessageEvent))
+  expect(screen.getByText('History unavailable for this agent.')).toBeTruthy()
+  expect(frame.hidden).toBe(true)
+  expect(channels[0].port1.close).toHaveBeenCalledOnce()
+  act(() => channels[0].port1.onmessage?.({ data: { type: 'call', id: 2, method: 'sendMessage', args: ['s', 'blocked'] } } as MessageEvent))
+  expect(live.invoke.mock.calls.map(([method]) => method)).toEqual(['history'])
 })

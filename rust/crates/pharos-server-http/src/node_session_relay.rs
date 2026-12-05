@@ -35,6 +35,7 @@ async fn execute<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync +
     let serial = NEXT_OPERATION.fetch_add(1, Ordering::Relaxed);
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
     let op = format!("interactive-{nanos:x}-{serial:x}");
+    let history = matches!(request, NodeSessionRequest::History { .. });
     match state.hub.session_request(&state.connections, &binding, &op, request).await {
         Ok(value) => success(value),
         Err(NodeOperationBridgeError::OutcomeUnknown) => {
@@ -48,8 +49,29 @@ async fn execute<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync +
         Err(NodeOperationBridgeError::CapabilityDisabled) => error(E::Forbidden),
         Err(NodeOperationBridgeError::NodeRejected { code: Some(NodeStreamErrorCode::CapabilityDisabled | NodeStreamErrorCode::OutsideAuthorizedRoots | NodeStreamErrorCode::OwnerDenied), .. }) => error(E::Forbidden),
         Err(NodeOperationBridgeError::NodeRejected { code: Some(NodeStreamErrorCode::InvalidRequest | NodeStreamErrorCode::InvalidPath), .. }) => error(E::Invalid),
-        Err(NodeOperationBridgeError::NodeRejected { code, .. }) => (StatusCode::BAD_GATEWAY, [(header::CACHE_CONTROL, "no-store")], Json(json!({"error":{"code": code.map(|c| c.as_str()).unwrap_or("executionFailed")}}))).into_response(),
+        Err(NodeOperationBridgeError::NodeRejected { code, message }) => rejected_response(history, code, message.as_deref()),
         Err(_) => error(E::Unavailable),
+    }
+}
+
+fn rejected_response(history: bool, code: Option<NodeStreamErrorCode>, message: Option<&str>) -> Response {
+    if history && matches!(code, Some(NodeStreamErrorCode::ExecutionFailed)) && message == Some("historyUnsupported") {
+        return (StatusCode::NOT_IMPLEMENTED, [(header::CACHE_CONTROL, "no-store")], Json(json!({"error":{"code":"historyUnsupported"}}))).into_response();
+    }
+    (StatusCode::BAD_GATEWAY, [(header::CACHE_CONTROL, "no-store")], Json(json!({"error":{"code": code.map(|c| c.as_str()).unwrap_or("executionFailed")}}))).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn history_sentinel_is_scoped_and_old_nodes_keep_generic_failure() {
+        assert_eq!(rejected_response(true, Some(NodeStreamErrorCode::ExecutionFailed), Some("historyUnsupported")).status(), StatusCode::NOT_IMPLEMENTED);
+        assert_eq!(rejected_response(true, Some(NodeStreamErrorCode::ExecutionFailed), Some("owner read failed")).status(), StatusCode::BAD_GATEWAY);
+        assert_eq!(rejected_response(false, Some(NodeStreamErrorCode::ExecutionFailed), Some("historyUnsupported")).status(), StatusCode::BAD_GATEWAY);
+        assert_eq!(rejected_response(true, None, Some("historyUnsupported")).status(), StatusCode::BAD_GATEWAY);
+        assert_eq!(rejected_response(true, Some(NodeStreamErrorCode::ExecutionFailed), Some("historyUnsupported-secret")).status(), StatusCode::BAD_GATEWAY);
     }
 }
 

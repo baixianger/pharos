@@ -468,6 +468,12 @@ async fn create_session(
     State(state): State<NodeState>,
     Json(body): Json<CreateSessionRequest>,
 ) -> ApiResult<Json<serde_json::Value>> {
+    if let Some(host_id) = body.host_id.as_deref() {
+        let local = state.hosts.get_host("local")?;
+        if host_id != "local" && host_id != local.host_id {
+            return Err(ApiError::host_not_found(host_id));
+        }
+    }
     let session = state.sessions.create_session(body).await?;
     Ok(Json(serde_json::to_value(session).expect("serialize")))
 }

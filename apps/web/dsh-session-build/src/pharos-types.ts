@@ -15,8 +15,6 @@ export interface PharosReplayData {
 }
 
 declare global {
-  // eslint-disable-next-line no-var
   var __PHAROS_REPLAY__: PharosReplayData | undefined
-  // eslint-disable-next-line no-var
   var __pharosHostGateway: unknown
 }

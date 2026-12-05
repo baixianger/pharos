@@ -1,6 +1,7 @@
 //! Durable SQLite bookkeeping for session lifecycle (archive / restore / delete
 //! tombstones & idempotency. Legacy general stores and Node-local v4 use separate schemas.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -186,7 +187,7 @@ impl LifecycleStore {
     pub fn interrupt_claim_conflicted(&self, operation: &str) -> Result<bool, SessionError> {
         if !interrupt_id_valid(operation) {return Err(interrupt_conflict());}
         let db=self.conn.lock().map_err(|_|interrupt_storage())?;
-        let row:Option<(Option<bool>,bool)>=db.query_row("SELECT (SELECT r.fingerprint FROM session_request_receipts r WHERE r.session_id=own.session_id AND r.request_id=own.request_id)=own.request_fingerprint, EXISTS(SELECT 1 FROM session_interrupt_operations winner WHERE winner.session_id=own.session_id AND winner.request_id=own.request_id AND winner.request_fingerprint=own.request_fingerprint AND winner.operation_id<>own.operation_id AND winner.turn_id IS NOT NULL) FROM session_interrupt_operations own WHERE own.operation_id=?1 AND own.state='pending'",[operation],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|_|interrupt_storage())?;
+        let row:Option<(Option<bool>,bool)>=db.query_row("SELECT (SELECT r.fingerprint FROM session_request_receipts r WHERE r.session_id=own.session_id AND r.request_id=own.request_id)=own.request_fingerprint, CASE WHEN own.state='pending' THEN EXISTS(SELECT 1 FROM session_interrupt_operations winner WHERE winner.session_id=own.session_id AND winner.request_id=own.request_id AND winner.request_fingerprint=own.request_fingerprint AND winner.operation_id<>own.operation_id AND winner.turn_id IS NOT NULL) ELSE 0 END FROM session_interrupt_operations own WHERE own.operation_id=?1",[operation],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|_|interrupt_storage())?;
         match row {Some((Some(true),claimed))=>Ok(claimed),_=>Err(interrupt_conflict())}
     }
     pub fn interrupt_receipt(
@@ -621,6 +622,24 @@ impl LifecycleStore {
         )
         .optional()
         .map_err(|error| SessionError::new(format!("lifecycle get: {error}")))
+    }
+
+    /// Read current lifecycle flags together for one inventory construction.
+    /// A missing record remains distinct from an explicitly unarchived one.
+    pub(crate) fn list_inventory_lifecycle(
+        &self,
+    ) -> Result<HashMap<String, (bool, Option<String>, bool)>, SessionError> {
+        let conn = self.conn.lock()
+            .map_err(|_| SessionError::new("lifecycle db lock poisoned"))?;
+        let mut stmt = conn.prepare(&format!(
+            "SELECT session_id, archived, archived_at, deleted FROM {}",
+            tables::SESSION_LIFECYCLE
+        )).map_err(|error| SessionError::new(format!("lifecycle inventory prepare: {error}")))?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get(0)?, (row.get(1)?, row.get(2)?, row.get(3)?)))
+        }).map_err(|error| SessionError::new(format!("lifecycle inventory query: {error}")))?;
+        rows.collect::<Result<HashMap<_, _>, _>>()
+            .map_err(|error| SessionError::new(format!("lifecycle inventory collect: {error}")))
     }
 
     pub fn is_deleted(&self, session_id: &str) -> Result<bool, SessionError> {
@@ -2123,6 +2142,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn inventory_lifecycle_propagates_database_failure() {
+        let store = LifecycleStore::open_in_memory().unwrap();
+        store.conn.lock().unwrap().execute(
+            &format!("DROP TABLE {}", tables::SESSION_LIFECYCLE), [],
+        ).unwrap();
+        assert!(store.list_inventory_lifecycle().is_err());
+    }
+
+    #[test]
     fn node_request_receipt_survives_reopen_and_rejects_reuse() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("node.sqlite");
@@ -2956,6 +2984,20 @@ mod durable_interrupt_tests {
         assert!(db.claim_interrupt("unknown","s","r3","t3").is_err());
         {let raw=db.conn.lock().unwrap();raw.execute("UPDATE session_request_receipts SET fingerprint='tampered',state='terminal',turn_json=?1 WHERE session_id='s' AND request_id='r3'",[serde_json::to_string(&completed("s","t3")).unwrap()]).unwrap();}
         assert!(db.reconcile_interrupt_terminal("unknown").is_err());
+    }
+
+    #[test]
+    fn conflict_check_accepts_same_operation_after_it_advances() {
+        let store = LifecycleStore::open_in_memory().unwrap();
+        store.admit_session_request("s", "r", "f").unwrap();
+        let snapshot = store.admit_interrupt("op", "s", "r").unwrap();
+        assert_eq!(snapshot.state, InterruptState::Pending);
+        let permit = store.claim_interrupt("op", "s", "r", "t").unwrap();
+        assert!(!store.interrupt_claim_conflicted("op").unwrap());
+        permit.dispatched().unwrap();
+        assert!(!store.interrupt_claim_conflicted("op").unwrap());
+        { let db = store.conn.lock().unwrap(); db.execute("UPDATE session_request_receipts SET fingerprint='changed' WHERE session_id='s' AND request_id='r'", []).unwrap(); }
+        assert!(store.interrupt_claim_conflicted("op").is_err());
     }
 
     #[test]

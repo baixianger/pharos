@@ -22,13 +22,89 @@ fn private_file(path: &Path, body: &[u8]) {
     file.write_all(body).unwrap();
     file.sync_all().unwrap();
 }
+fn safe_activation_error(body: &[u8]) -> &'static str {
+    let Ok(value)=serde_json::from_slice::<Value>(body) else { return "unknown" };
+    match value.pointer("/error/message").and_then(Value::as_str) {
+        Some("machine mesh activation unavailable; inspect runtime status before retrying") => "mesh_runtime_unavailable",
+        Some("machine mesh identity unavailable") => "identity_unavailable",
+        Some("paired machine records unavailable") => "peer_records_unavailable",
+        Some("machine mesh controller is closed") => "controller_closed",
+        Some("mesh activation outcome unverified; inspect status") => "activation_task_unverified",
+        Some("machine identity changed during activation") | Some("paired machines changed during activation") | Some("machine configuration changed during activation; reconcile explicitly") => "configuration_changed",
+        _ => "unknown",
+    }
+}
+fn safe_cli_phase(args: &[String]) -> &'static str {
+    match (args.first().map(String::as_str), args.get(1).map(String::as_str)) {
+        (Some("pairing"), Some("activate")) => "pairing_activate",
+        (Some("pairing"), Some("invite")) => "pairing_invite",
+        (Some("pairing"), Some("join")) => "pairing_join",
+        (Some("pairing"), Some("publish")) => "pairing_publish",
+        (Some("pairing"), Some("route")) => "pairing_route",
+        (Some("machine"), Some("discover")) => "machine_discover",
+        (Some("session"), Some("get")) => "session_get",
+        (Some("session"), Some("send")) => "session_send",
+        _ => "other",
+    }
+}
+fn safe_cli_error(stderr: &[u8]) -> &'static str {
+    let Ok(stderr) = std::str::from_utf8(stderr) else { return "unknown" };
+    for line in stderr.lines() {
+        let line = line.strip_prefix("error: ").or_else(|| line.strip_prefix("pharos: ")).unwrap_or(line);
+        for (prefix, class) in [("HTTP 401:", "http_401"), ("HTTP 403:", "http_403"), ("HTTP 404:", "http_404"), ("HTTP 409:", "http_409"), ("HTTP 500:", "http_500"), ("HTTP 503:", "http_503")] { if line.starts_with(prefix) { return class; } }
+        if line.starts_with("HTTP ") && line.as_bytes().get(5..8).is_some_and(|s| s.iter().all(u8::is_ascii_digit)) { return "http_other"; }
+        if let Some(detail) = line.strip_prefix("HTTP transport failed (").and_then(|s| s.split_once(')').map(|(detail, _)| detail)) {
+            let mut pieces=detail.split('/');
+            return match (pieces.next(),pieces.next()) {
+                (Some("ConnectionFailed"),Some("ConnectionRefused")) => "transport_connection_refused",
+                (Some("ConnectionFailed"),Some("TimedOut")) => "transport_connection_timeout",
+                (Some("ConnectionFailed"),_) => "transport_connection_failed",
+                (Some("Io"),Some("ConnectionReset")) => "transport_io_reset",
+                (Some("Io"),Some("ConnectionAborted")) => "transport_io_aborted",
+                (Some("Io"),Some("InvalidInput")) => "transport_io_invalid_input",
+                (Some("Io"),Some("WouldBlock")) => "transport_io_would_block",
+                (Some("Io"),Some("UnexpectedEof")) => "transport_io_eof",
+                (Some("Io"),Some("TimedOut")) => "transport_io_timeout",
+                (Some("Io"),Some("BrokenPipe")) => "transport_io_broken_pipe",
+                (Some("Io"),_) => "transport_io_other",
+                (Some("BadStatus"),_) | (Some("BadHeader"),_) => "transport_http_framing",
+                (Some("Dns"),_) => "transport_dns",
+                _ => "http_transport_other",
+            };
+        }
+        if line == "invalid API response; inspect owner state before retrying an action" { return "invalid_response"; }
+    }
+    "unknown"
+}
+#[test]
+fn safe_diagnostic_excludes_untrusted_data() {
+    assert_eq!(safe_cli_phase(&["pairing".into(), "activate".into(), "secret".into()]), "pairing_activate");
+    assert_eq!(safe_cli_phase(&["private-token".into()]), "other");
+    assert_eq!(safe_cli_error(b"private-token /private/path"), "unknown");
+    assert_eq!(safe_activation_error(br#"{"error":{"message":"private-token /private/path"}}"#), "unknown");
+    assert_eq!(safe_activation_error(br#"{"error":{"message":"machine mesh activation unavailable; inspect runtime status before retrying"}}"#), "mesh_runtime_unavailable");
+    assert_eq!(safe_cli_error(b"error: HTTP 503: unavailable"), "http_503");
+    assert_eq!(safe_cli_error(b"error: HTTP transport failed (ConnectionFailed/ConnectionRefused/os:61); action outcome is unknown."), "transport_connection_refused");
+    assert_eq!(safe_cli_error(b"error: HTTP transport failed (Io/InvalidInput); action outcome is unknown."), "transport_io_invalid_input");
+    assert_eq!(safe_cli_error(b"error: HTTP transport failed (Io/private-payload); action outcome is unknown."), "transport_io_other");
+    assert_eq!(safe_cli_error(b"error: HTTP transport failed (secret-token); action outcome is unknown."), "http_transport_other");
+}
 async fn cli(base: &str, token: &Path, home: &Path, args: &[&str]) -> Output {
     let base = base.to_owned();
     let token = token.to_owned();
     let home = home.to_owned();
     let args: Vec<_> = args.iter().map(|s| s.to_string()).collect();
     tokio::task::spawn_blocking(move || {
-        Command::new(env!("CARGO_BIN_EXE_pharos"))
+        let phase = safe_cli_phase(&args);
+        let binary = match std::env::var_os("PHAROS_PAIRING_TEST_CLI") {
+            Some(path) => {
+                let path = std::path::PathBuf::from(path);
+                assert!(path.is_absolute() && path.is_file(), "PHAROS_PAIRING_TEST_CLI must be an absolute regular file");
+                path
+            }
+            None => std::path::PathBuf::from(env!("CARGO_BIN_EXE_pharos")),
+        };
+        let output = Command::new(binary)
             .env_clear()
             .env("HOME", home)
             .args(args)
@@ -39,7 +115,11 @@ async fn cli(base: &str, token: &Path, home: &Path, args: &[&str]) -> Output {
                 token.to_str().unwrap(),
             ])
             .output()
-            .unwrap()
+            .unwrap();
+        if !output.status.success() {
+            eprintln!("pairing_cli_failure phase={phase} exit={:?} class={}", output.status.code(), safe_cli_error(&output.stderr));
+        }
+        output
     })
     .await
     .unwrap()
@@ -66,7 +146,22 @@ async fn server(
     let app = pharos_daemon::api_router_with_token(
         state.clone(),
         Some(pharos_daemon::AuthToken::new(TOKEN).unwrap()),
-    );
+    ).layer(axum::middleware::from_fn(|request: axum::extract::Request, next: axum::middleware::Next| async move {
+        let observe=request.uri().path()=="/api/v1/pairing/activate";
+        let response=next.run(request).await;
+        if !observe || response.status().is_success() {return response;}
+        let (parts,body)=response.into_parts();
+        match axum::body::to_bytes(body,65536).await {
+            Ok(bytes) => {
+                eprintln!("fixture_pairing_activation status={} class={}",parts.status.as_u16(),safe_activation_error(&bytes));
+                axum::response::Response::from_parts(parts,axum::body::Body::from(bytes))
+            },
+            Err(_) => {
+                eprintln!("fixture_pairing_activation status={} class=unreadable",parts.status.as_u16());
+                axum::response::Response::from_parts(parts,axum::body::Body::empty())
+            },
+        }
+    }));
     let (stop, stopped) = tokio::sync::oneshot::channel();
     let handle = tokio::spawn(async move {
         axum::serve(listener, app)
@@ -753,6 +848,12 @@ async fn durable_join_survives_failed_activation_and_replayed_contact_cannot_res
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ordinary_bonjour_discovery_does_not_enroll_or_select_routes() {
+    let initialized = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::new("off,pharos_lan_probe=debug"))
+        .with_ansi(false)
+        .without_time()
+        .try_init().is_ok();
+    eprintln!("fixture_lan_probe_subscriber_initialized={initialized}");
     let root = tempfile::tempdir().unwrap();
     let a = root.path().join("a");
     let b = root.path().join("b");
@@ -769,6 +870,36 @@ async fn ordinary_bonjour_discovery_does_not_enroll_or_select_routes() {
     let before = ca.status().await;
     assert_eq!(before.state, "unbound");
     assert!(before.endpoint_id.is_none());
+    // Emit only static labels and aggregate state if actual discovery fails.
+    macro_rules! require_discovered {
+        ($observation:expr, $phase:literal) => {{
+            let rows = $observation["candidates"].as_array().unwrap();
+            let found = rows.iter().find(|c| c["machineId"] == owner);
+            if found.is_none() {
+                let status = cb.status().await;
+                let error = match status.bonjour_error.or_else(|| status.bonjour.as_ref().and_then(|b| b.error)) {
+                    None => "none",
+                    Some("bonjourSetupUnavailable") => "setup_unavailable",
+                    Some("bonjourAdvertisementUnavailable") => "advertisement_unavailable",
+                    Some("bonjourNetworkError") => "network_error",
+                    Some("bonjourNameConflict") => "name_conflict",
+                    Some("bonjourStateUnavailable") => "state_unavailable",
+                    Some("bonjourShutdownUnverified") => "shutdown_unverified",
+                    Some(_) => "other",
+                };
+                let advertised = status.bonjour.as_ref().is_some_and(|b| b.advertisement.is_some());
+                let announced = status.bonjour.as_ref().is_some_and(|b| b.announcement_observed);
+                let family = match status.transport.as_ref().and_then(|t| t.tcp_local_address) {
+                    Some(addr) if addr.is_ipv4() => "ipv4",
+                    Some(_) => "ipv6",
+                    None => "none",
+                };
+                let complete = $observation["windowComplete"].as_bool();
+                panic!("actual B advertisement not discovered: phase={}, error={}, advertised={}, announced={}, window_complete={:?}, candidates={}, listener_family={}", $phase, error, advertised, announced, complete, rows.len(), family);
+            }
+            found.unwrap()
+        }};
+    }
     let unsigned = ok_json(
         &cli(
             &ua,
@@ -778,12 +909,7 @@ async fn ordinary_bonjour_discovery_does_not_enroll_or_select_routes() {
         )
         .await,
     );
-    let observed = unsigned["candidates"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|c| c["machineId"] == owner)
-        .expect("actual B advertisement not discovered");
+    let observed = require_discovered!(unsigned, "unpaired");
     assert_eq!(observed["pairingMatch"], "unpaired");
     assert_eq!(observed["authenticated"], false);
     assert_eq!(observed["reachability"], "unverified");
@@ -890,12 +1016,7 @@ async fn ordinary_bonjour_discovery_does_not_enroll_or_select_routes() {
         )
         .await,
     );
-    let observed = paired["candidates"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|c| c["machineId"] == owner)
-        .unwrap();
+    let observed = require_discovered!(paired, "paired");
     assert_eq!(observed["pairingMatch"], "matchesPairedRecord");
     assert_eq!(observed["authenticated"], false);
     assert_eq!(

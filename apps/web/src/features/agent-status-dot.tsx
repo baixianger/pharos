@@ -43,7 +43,7 @@ export function AgentStatusDot({
 }
 
 /** Compact hosted poller — display-only; never gates auth/delivery/approval. */
-export function HostedAgentStatusDot({
+function PolledAgentStatusDot({
   tenant,
   nodeId,
   sessionId,
@@ -67,12 +67,15 @@ export function HostedAgentStatusDot({
         () => { if (alive) setState('unknown') },
       )
     }
-    setState(null)
     load()
     const timer = window.setInterval(load, pollMs)
     return () => { alive = false; controller.abort(); window.clearInterval(timer) }
   }, [key, tenant, nodeId, sessionId, pollMs])
   return <AgentStatusDot state={state ?? 'unknown'} className={className} title={state === null ? 'unknown…' : undefined} />
+}
+
+export function HostedAgentStatusDot(props: Parameters<typeof PolledAgentStatusDot>[0]) {
+  return <PolledAgentStatusDot key={JSON.stringify([props.tenant, props.nodeId, props.sessionId])} {...props} />
 }
 
 export function MemberAgentStatusDot({

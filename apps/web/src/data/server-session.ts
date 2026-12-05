@@ -13,6 +13,7 @@ export function createServerSession(scope: ServerSessionScope, selection: Sessio
   const controller = new AbortController()
   const streams = new Set<() => void>()
   let active: { requestId: string; operationId: string | null; stopped: boolean } | null = null
+  let historyRead: Promise<unknown> | null = null
   async function key() { const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(submissionScope)); return `pharos.server-session.${Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('')}` }
   async function request(path: string, body?: unknown): Promise<unknown> {
     const response = await fetcher(`${prefix}${path}`, { method: body === undefined ? 'GET' : 'POST', credentials: 'include', cache: 'no-store', redirect: 'error', signal: controller.signal, ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }) })
@@ -27,7 +28,12 @@ export function createServerSession(scope: ServerSessionScope, selection: Sessio
     if (method === 'listSessions') return [scope.session]
     if (args[0] !== selection.sessionId) throw new Error('Session scope mismatch')
     switch (method) {
-      case 'history': return request('/history')
+      case 'history': {
+        // The frame's transcript, projections and recovery may ask together.
+        // Share only the in-flight read; a later recovery must see fresh turns.
+        if (!historyRead) historyRead = request('/history').finally(() => { historyRead = null })
+        return historyRead
+      }
       case 'recoverInteractions': return []
       case 'surface': return null
       case 'progress': case 'config': case 'interactions': throw new Error('Unsupported server session operation')

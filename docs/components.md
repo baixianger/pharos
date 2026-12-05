@@ -1,13 +1,92 @@
 ---
-summary: Current test-server acceptance covers Node stream v2, durable owner operations and bounded core flows; historical mesh and database slices remain version-specific, while cloud MCP OAuth is reserved.
+summary: macOS client 2.0.4 adds the TUI and installer-owned updates; local creation and cloud read-only acceptance passed, while Bonjour discovery, other public platforms and new remote APIs remain limited.
 ---
 
 # CLI / API / Core components
 
 
-## 当前测试部署（2026-12-02）
+## macOS 2.0.4 release acceptance（2026-12-05）
 
-当前实际栈为远端测试 Server `https://pharos.constpi.com`（Linux image `d00e9e124ce2…`，功能源码 `b32a551d`）与真实 Mac Node。本轮通过上下文统计和压缩透明化的本机/远端实际验收，见[专项报告](../internal/reviews/2026-12-02_superagent-context-transparency.md)。目标是 test-ready；各行只覆盖注明的版本与场景，Web/移动皮肤、完整客户端代码生成及 product-ready 不在本轮。
+The optimized Apple Silicon CLI at production source `be82a00a` is Developer ID signed and Apple notarization Accepted. Its exact signed SHA-256 is `d4c63834cd69e7bb270e2ec9377d6f0396dece206761b654b68944d3714c9362`. Real production-cloud read-only TUI acceptance matched conversation, run and context data, restored the terminal and revoked the owned login; it sent no messages or model requests ([receipt](../internal/evidence/client-release-20261205/runtime/release-cloud-tui-read.json)).
+
+The earlier `69871547` candidate passed fresh-Node owner API and mouse/keyboard TUI creation of an empty native Codex Session in a real Git worktree in the headless macOS VM. Owned Sessions were archived, Nodes stopped and temporary tokens removed; no model requests were sent ([owner API](../internal/evidence/client-release-20261205/runtime/guest-acceptance-report.json), [TUI](../internal/evidence/client-release-20261205/runtime/guest-tui-report.json)). Subsequent production changes only add address diagnostics and exclude loopback discovery interfaces; these earlier receipts retain their source boundary.
+
+Known failure: the complete legacy Bonjour pairing test did not discover its peer in GitHub macOS CI or the VM. The VM also failed the independent standard-port multicast control; the physical Mac passed that lower-level control but failed full pairing earlier at activation. The cause remains unproven. CI retains its failed result and assertions; this release does not claim automatic LAN discovery acceptance. Ordinary Server-connected setup does not activate that separate paired-machine transport. Physical two-machine LAN, native Windows/Linux public installers and new remote Session APIs against the existing cloud remain unverified.
+
+## Rust TUI（2026-12-04）
+
+以下是工作分支 `0b9141f8` 的验证结果，不代表公开版本或云端部署。固定程序 SHA `f82a4afc…` 及源码摘要见[构建回执](../internal/evidence/morning-implementation-20261204/tui-final-candidate-confirmed/manifest.json)。下方 12 月 3 日的平台记录保留其当时版本边界。
+
+| 组件 | 实现方 | 参考与决策 | 回归检查 | 状态与证据 |
+|---|---|---|---|---|
+| 本机 Session / Machine | CLI `tui_local_node`、`tui_local_view`、`tui_machine` | **adopt now** 直连 Node owner API；平铺 Session、按选择读历史；[数据路由](tui.md) | Rust TUI 单测、真实 Node 与 PTY 字段比对、鼠标事件、终端恢复 | **passed** Mac 固定候选的列表/搜索、CPU/GPU/RAM/Disk 与真实数据一致，云请求和消息发送均为零；[回执](../internal/evidence/morning-implementation-20261204/tui-confirmed-local-live-acceptance.json)。所选历史返回 502，正常历史读取 **unverified** |
+| 云端协作与故障隔离 | `tui_cloud_auth`、`tui_remote`、`tui_console` | **adopt now** 按需登录、既有授权/发送收据；Ratatui 0.30.2 / Crossterm 0.29.0；[依赖声明](../THIRD_PARTY_NOTICES.md) | 认证取消/提交边界单测、503 后本机继续操作、真实 Server Channel/Thread 回读 | **passed** [503 隔离](../internal/evidence/morning-implementation-20261204/tui-confirmed-503-acceptance.json)、[云目录与远端 Machine](../internal/evidence/morning-implementation-20261204/tui-confirmed-cloud-read-acceptance.json)、[测试 Server 收发](../internal/evidence/morning-implementation-20261204/tui-confirmed-loopback-reply.json)。远端 Session 新参数在线返回 400，完整链路 **unverified**；测试 Server 为固定旧源码 `aefe23f5` |
+| Windows 原生本地客户端 | 同一 Rust CLI / Node 包，Windows private-state adapter | **keep** 统一核心和版本、平台服务外围适配；不依赖 Node.js | Windows full-bin、device-session 发布/不覆盖、owned-child 回归 | **passed** `0b9141f8` 原生 CLI 100 项、子进程 2 项；[CI](https://github.com/baixianger/pharos/actions/runs/47428691978)、[原始产物](../internal/evidence/morning-implementation-20261204/ci-0b914-windows-artifact.zip)。交互式终端和公开发布 **unverified** |
+
+Super Agent 后续补齐版本 `8759cb16` 的默认 CLI bin 测试 **passed** 156 项、1 项按声明忽略；真实云端只读的对话、最近运行状态、上下文输入/窗口/百分比与 UTC 观测时间均匹配 API，未创建消息或模型运行。[验收回执](../internal/evidence/morning-implementation-20261204/tui-context-superagent-read.json)。Compaction 此次为空值，仅验证缺省展示。该补齐只修改 Super Agent 显示路径，上述本机和 Channel/Thread 结果保留其原始版本边界。
+
+后续 `cf05884a` 补齐登录中途退出的清理等待：终端先恢复，再等待临时会话撤销；已提交的登录保留。默认 CLI bin 测试 158 项通过、2 项按声明忽略，离线迁移集成测试 1 项通过；[日志](../internal/evidence/morning-implementation-20261204/tui-auth-exit-integration-tests.log)。真实 Server `aefe23f5` 与固定 CLI `6132a810…` 的设备登录/PTY 验收通过：Server 已签发令牌后取消，终端先恢复、进程等待撤销，随后令牌返回 401；接受并显示实际 Channel 目录后退出，登录仍有效，显式注销后返回 401。临时 Server、注册项和目录均清理，未发送生产消息或启动模型：[回执](../internal/evidence/morning-implementation-20261204/tui-auth-exit-acceptance.json)。正常默认安装目录下的本机直连也已通过，无额外目录配置、无云请求：[回执](../internal/evidence/morning-implementation-20261204/tui-default-install-local-acceptance.json)。
+
+后续 `ac6bed38` 固定 CLI `bc78f2bf…` 经真实临时 Server `c8a9084a`、新连接器和已安装 Node 通过 Server 路径验收：两页各 100 条且不重复，第二页独有标题可找到，来源标签与按已载入页搜索正确，CPU/GPU/RAM/Disk 与**同一硬件采样时间**的 API 值一致；历史返回明确的 501 `historyUnsupported`，终端恢复及独立登录注销通过。[TUI 回执](../internal/evidence/morning-implementation-20261204/tui-remote-live-acceptance.json)。这是同一台物理 Mac 中转，库存仍标记 stale/incomplete；未以此声称双机、全新 Node 优化或历史恢复已完成。临时 Node 注册已撤销、自有 Server/连接器及凭据根已清理，已安装 Node PID、身份和原 device 保持：[清理回执](../internal/evidence/morning-implementation-20261204/local-session-acceptance-tui-live.json)。
+
+`72939fc6` 补齐鼠标上下文、发送和权限控件，固定 CLI `f5448ec0…` 默认 bin 测试 159 项通过、2 项按声明忽略。真实临时 Server 的 Channel/Thread 点击发送在 120×32 和 80×24 终端均通过，每条消息只新增一次、作者正确、空发送无效果、终端状态恢复；[回执](../internal/evidence/morning-implementation-20261204/tui-mouse-live-acceptance.json)。真实云端 Super Agent 的鼠标权限选择、缺 Thread 阻止确认、确认及取消通过只读验收，消息与最新 run 均未变化；[回执](../internal/evidence/morning-implementation-20261204/tui-sa-mouse-readonly.json)。
+
+真实已安装 Node 上新建的 Codex safe 会话完成一次纯文本问答；该固定 TUI 默认本机、选中后完整显示与 API 一致的助手回答，云请求为零；[显示回执](../internal/evidence/morning-implementation-20261204/tui-managed-history-pty.json)。验收后只归档该新会话，原 Node PID、身份和 device 保持；[生命周期回执](../internal/evidence/morning-implementation-20261204/tui-managed-history-report.json)。这验证 Pharos-managed 历史，不改变外部 discovered 历史的不可读边界。本机缓存的 6 个 provider 额度窗口也与界面匹配，未强制刷新；[额度回执](../internal/evidence/morning-implementation-20261204/tui-quota-readonly.json)。
+
+Web `6b440dd1` 消费了同一有界接口：Machine 摘要 3 条，Project 展开后才按 location 读，选定 Session 独立查 metadata，Machine 手动续页 100 条，旧 Owner 直连分支仍全量。436 项测试、lint 和构建通过，真实页面观察到两页 200 个不同 ID、第二页旧 Session 正确选中、390px 标题不裁切及正确配对目标；未把 501 当成功历史。[冻结与构建产物](../internal/evidence/morning-review-20261204/web-api-phase-freeze.json)、[交接及实测边界](../internal/handoffs/frontend-sessions/20261204-223958_codex-bounded-api.md)。
+
+CLI 精简构建的完整适用测试此前 177 项通过，1 项桌面权限检查按声明忽略。整个项目不能据此称为全绿：额外执行的旧 mesh `pairing_live` 四项在当前执行环境的 Iroh 1.4.1 网络监视器创建处被拒绝（`PermissionDenied`），并非已证明协议故障。`9f3a1583` 原生 Mac CI 的三项配对/激活测试通过，Bonjour 发现测试五秒内未发现 B，原因尚未确定：[原始日志](../internal/evidence/morning-implementation-20261204/ci-9f-macos-pairing.zip)。另有一次 chat transport 测试偶发失败尚未定位。PR `5dae43f0` 的 CI 还记录了 macOS 迁移锁冲突和 Linux 服务端登录测试超时；前者已以显式释放离线迁移锁修复并通过 13 项 schema 测试，后者根因未知。原失败日志保留于本轮 evidence，不以重复通过覆盖。
+
+`c8a9084a` 和 `9f3a1583` 原生客户端三平台 CI 通过；`c8a9084a` 主 CI 的 macOS 迁移/storage 步骤也通过，Linux 登录步骤本轮已越过，但这不证明此前超时的根因。macOS typed Node 联动测试仍以 worker 非零退出失败；`56e8939d` 仅补静态阶段/安全分类，`9f3a1583` 的该项被前置 Bonjour 失败跳过，尚未把该失败标为已修复。后续工作流让独立门禁在成功初始化后各自执行，保留失败状态；Bonjour 失败时仅输出白名单状态和计数，并额外单独运行作比较，不以比较结果覆盖四项门禁的失败。诊断测试已编译并发现四项，真实新一轮结果待验。
+
+`9f3a1583` 主 CI 的 Linux identity/Server、两个平台 contracts/storage、Web 和两种架构 Linux 构建全部通过；[Linux 原始日志](../internal/evidence/morning-implementation-20261204/ci-9f-linux-identity.log) 包含真实 hosted identity 和 typed Node 联动成功。Windows 原生产物也已独立核对对应 PR 的合并提交：102 项 CLI、2 项 owned-child 及私有文件/存储/进程检查通过；[来源与结果审计](../internal/evidence/morning-implementation-20261204/ci-9f-windows-audit.json)。这不替代后续鼠标改动的原生 CI，也不将之前失败的根因认定为已解决。
+
+`ce669827` 的后续 CI 已结束：原生 Windows/preflight、OpenAPI、Web 与 Linux 检查成功；macOS typed Node 联动实际运行并通过，没有被 Bonjour 失败跳过。macOS Bonjour 在独立复跑中仍为零候选，原因未定，不能据此认定 GitHub 禁止 multicast。[主 CI](https://github.com/baixianger/pharos/actions/runs/47446841509)、[原生客户端](https://github.com/baixianger/pharos/actions/runs/47446841648)、[Windows 产物审计](../internal/evidence/morning-implementation-20261204/ci-ce-windows-audit.json)。这些结果取代前文的“待验”状态，不抹去原失败，也不证明其偶发故障根因已经修复。
+
+## 同账户 LAN 只读路径（2026-12-05，实现验收中）
+
+| 组件 | 实现方 | 参考与决策 | 回归检查 | 状态与证据 |
+|---|---|---|---|---|
+| Node 专用只读 TLS | `pharos-iroh::MeshTcpEndpoint::bind_node_read` | **adopt now** 复用已登记机器密钥，固定独立 ALPN；[ADR-0023 §10](adr/0023-desktop-client-and-local-first-data-routing.md) | mTLS、陌生密钥、双向协议隔离、旧协议授权撤销、handler deadline | **passed** 7 项本机真实 TLS 检查；[日志](../internal/evidence/lan-routing-20261205/transport-tests.log)。Windows/macOS/Linux 原生 TLS 回归通过，见下方产物审计；物理双机 **unverified** |
+| 账户与机器绑定 | Server Node peer-authorization + Node fresh verifier | **adopt now** exact origin/tenant/principal，双方 active enrollment/membership；无管理员或共享权限例外 | 跨账户、撤销、重登记、旧凭据、重复机器身份、两后端一致性 | **passed** SQLite HTTP 与真实 Server/Node/TLS 联合拒绝测试；[联合日志](../internal/evidence/lan-routing-20261205/backend-lan-joint-latest.log)。新增 `PgNodePeerReader` 在 PostgreSQL 18 独立实测通过，见下方 ded 证据；旧 catalog/ACL 封印与原初始化源码逐字保持，不能用旧 receipt 证明新查询 |
+| Node/TUI LAN 路由 | Node-owned listener / mDNS profile / local owner API / TUI picker | **adopt now** 只读、来源明确、拒绝后不换路；[TUI](tui.md) | discovery 提示与授权分离、Session/Machine/History、切换时旧响应丢弃 | **passed** CLI 160 项及 Node LAN 3 项本机测试；[CLI 日志](../internal/evidence/lan-routing-20261205/cli-full-tests.log)、[Node 日志](../internal/evidence/lan-routing-20261205/node-lan-tests-final.log)。单 Mac 真实 mDNS 双端发现通过，[回执](../internal/evidence/lan-routing-20261205/node-read-mdns-probe.json)。固定 CLI `8ee4c1ac…` 对已安装 2.0.2 的真实 PTY 通过：旧 Node 的 `LAN unsupported`、本机读和鼠标可用、云请求为零；[回执](../internal/evidence/lan-routing-20261205/tui-legacy-node-pty-02.json)。物理双机和新 LAN 路径 TUI 联动 **unverified**；安装中的 2.0.2 不含该功能 |
+
+`ded0839d` 原生 CI：Linux PostgreSQL 18 的 Node peer 回归 1 项通过、阶段完成并清理成功；Windows 原生 CLI 105 项、owned-child 2 项、实际路径授权及 TLS 2 项通过。macOS pairing 激活失败，根因未知，typed read_local 的结果仍不确定；不得称为已修复。[结果](../internal/evidence/lan-routing-20261205/ci-ded-lan-acceptance.json)。这些结果不替代物理双机或 Linux→Windows 全链路验收。
+
+共享 Session 创建候选使用 0.7.0 合同，本地 Node 提供目录、Agent 和 worktree 准备读取，worktree 创建真实 Git 工作树。OpenAPI gate、共享 DTO 3 项、真实 worktree 1 项和 Node 准备路由 1 项通过；CLI 169 项通过、2 项忽略，后续 TUI 定向 6 项通过。新 Node 与 TUI 的真实进程创建验收及 Super Agent 创建工具接线仍未完成；先升级 Node，再升级 Server，旧 2.0.2 不支持新合同。[验收日志](../internal/evidence/lan-routing-20261205/session-creation-openapi-gate.log)。
+
+`e8cef6ab` 的三平台原生客户端 CI 与 OpenAPI CI 已通过。Windows 产物绑定到包含该 head 的精确 PR merge：CLI 112 项、owned-child 2 项、真实 worktree 1 项、Node 准备读取 1 项和 TLS 2 项通过（[产物审计](../internal/evidence/lan-routing-20261205/ci-e8-windows-audit.json)）。Mac/Linux 的相同 worktree、准备读取及 TLS 检查也实际通过；Linux 真实 systemd 验收确认登记、心跳、setup 退出后存活、连接器恢复和保留身份卸载，物理重启未测（[审计](../internal/evidence/lan-routing-20261205/ci-e8-unix-native-audit.json)）。首次 Windows 库测试入口在执行前遇到既有 Unix-only 测试编译错误；独立入口直接测试同一生产模块，完整客户端编译仍保留。
+
+固定 `a96d3c04` 候选已在旧 Node 2.0.2 上通过真实 PTY 的准备接口失败显示、阻止创建、Machine 继续可用和终端恢复，云请求及消息为零（[回执](../internal/evidence/lan-routing-20261205/session-create-legacy-pty-03.json)）。当前工具两次 `launchctl bootout` 在改动服务前返回 I/O 错误，旧 PID 99889 和身份文件未变（[回执](../internal/evidence/lan-routing-20261205/session-create-live-04.json)）。完整的新 Node/TUI 创建验收待普通终端运行。
+
+`2e056725` 的三平台原生客户端与 OpenAPI CI 通过；三个准备接口对缺失/错误凭据的 401 回归均实际 1/1 通过，Linux 服务验收再次通过，登出及物理重启未测（[产物审计](../internal/evidence/lan-routing-20261205/ci-2e-native-audit.json)）。本机 CLI 后续 171 项通过、2 项忽略，包含 TUI 滚动后快捷键与提示一致的检查（[日志](../internal/evidence/lan-routing-20261205/cli-final-console.log)）。
+
+完整 typed Node 链本机及 `2e056725` 的 GitHub macOS 均实际 1/1 通过；同一 macOS job 的 Bonjour 检查仍失败，不能算完整 CI 全绿。日志首次确认至少收到一条 `service_resolved`，随后 `candidate_rejected`；尚不知该广播是否来自预期 B，不能归因于 CI 完全禁用 multicast。独立复跑则在激活时发生 HTTP transport 错误（[审计](../internal/evidence/lan-routing-20261205/ci-2e-macos-audit.json)）。后续诊断仅增加固定过滤原因和浏览起止信号，保持原窗口、断言和授权。本机实际 UDP 5353 的旧 profile 浏览、取消及关闭 1/1 通过（[回执](../internal/evidence/lan-routing-20261205/legacy-mdns-pro-current/bonjour-core-proof.json)），不替代 GitHub 或物理双机验收。
+
+过滤原因诊断的本机回归为 5 项通过、1 项按声明忽略；随后显式执行真实 UDP 5353 检查 1/1 通过（[回执](../internal/evidence/lan-routing-20261205/legacy-mdns-pro-reasons/bonjour-core-proof.json)）。完整旧配对复验仍失败：激活返回 `mesh_runtime_unavailable`、另有激活等待超时，根因未定；当前已安装 Node 的 PID 与身份未改动（[日志](../internal/evidence/lan-routing-20261205/pairing-reason-native-pro.log)）。这些独立检查不能互相代替。
+
+`bc201da5` 的三平台原生检查及 OpenAPI 通过，Windows 实际执行 TUI 滚动快捷键用例（[审计](../internal/evidence/lan-routing-20261205/ci-bc-native-audit.json)）；macOS typed 联动再次通过，但 Bonjour 测试及独立复跑均在激活请求遇到 I/O 错误，未进入浏览阶段（[审计](../internal/evidence/lan-routing-20261205/ci-bc-macos-pairing-audit.json)）。因此尚未取得过滤原因，不能把上轮候选拒绝解释为已修复。
+
+本机真实 TCP 对照复现了 ureq 2.12.1 在 macOS 未消费请求体后关闭连接的传输缺陷：空体和服务端读完 JSON 的两组均 500/500 完整，未读 JSON 的一组 498/500 为 `Io/InvalidInput`（[源码与结果](../internal/evidence/lan-routing-20261205/ureq-closed-peer-probe02.json)、[上游修复](https://github.com/algesten/ureq/pull/1220)）。激活接口不使用请求体，CLI 已改为显式空体；其余 JSON 操作不变，不忽略 I/O 错误、不自动重放。真实请求体及残缺响应回归通过，本机 CLI 172 项通过、2 项忽略（[日志](../internal/evidence/lan-routing-20261205/cli-empty-body-full.log)）。该对照不等于已证明或修复 GitHub 的具体失败，原生 CI 仍须验证。
+
+ORCA 参考选择为 [stablyai/orca](https://github.com/stablyai/orca)，依据功能匹配，用户未给出明确仓库。保留逐设备授权与 runtime 持有会话的原则；其 [LAN 无云登录配对](https://orca.dev/docs/mobile)不满足 Pharos 本次同账户约束，不直接照搬。三路独立研究见 [内部报告](../internal/reviews/2026-12-05_orca-lan-research.md)。
+
+## 本地端交付（2026-12-03）
+
+公开本地端仍为2.0.2（Apple Silicon macOS）；工作分支中的跨平台适配不代表已发布。平台差异见 [quirks](client-platform-quirks.md)，统一版本与交付单位见 [ADR-0023 §9](adr/0023-desktop-client-and-local-first-data-routing.md)。12月3日云端切换与验收另见[生产部署报告](../internal/reviews/2026-12-03_production-review-fixes.md)，下方12月2日记录不代表当前云端镜像。
+
+| 组件 | 实现方 | 参考与决策 | 回归检查 | 状态与证据 |
+|---|---|---|---|---|
+| macOS 本地端安装 | `Scripts/install.sh`、`pharos-node`、个人 Homebrew tap | **keep** 同一签名包、用户服务；不静默登录 | 真实安装、登记、服务存活、强制断线恢复、撤销及卸载 | **passed** 2.0.2真实验收，[安装回执](../internal/evidence/node-installer-20261203/homebrew-acceptance.json)、[服务回执](../internal/evidence/node-installer-20261203/homebrew-service-proof.json)；物理退出/重新登录 **unverified**。新旧Brew服务标签拒绝重复安装的修正，before/after回归 **passed**，尚未发布 |
+| 私有 Node 状态文件 | `pharos-platform`，Node root/token调用方 | **experimental** Unix UID/mode/no-follow与Windows SID/DACL/reparse适配；SDK绑定`windows-sys`0.61.2（既有锁定版本），不用read-only属性冒充权限 | `cargo test -p pharos-platform --lib`；原生Node daemon回归 | **passed** a35e433d的[原生CI](https://github.com/baixianger/pharos/actions/runs/47198174227)：Windows、Mac26、Ubuntu各4项，内容/硬链接/覆盖拒绝、宽权限拒绝、符号链接或junction/设备路径拒绝、旧reader与原子替换；Mac/Linux各8项Node接线通过。[结果](../internal/evidence/client-distribution-20261203/native-platform-acceptance.json)。该轮完整 Windows Node 编译 **failed**，后续原生完整客户端检查已通过，见上方 12 月 5 日 CI；交互式终端仍未验收 |
+| Windows进程与主机租约 | `daemon_lease`、`process_identity`、`http_worker/windows_process` | **adopt now** Windows全局对象、创建时间身份与私有Job Object；不按名字/PID强杀陌生进程 | `Tests/Platform/*windows.rs`、原生creation identity测试 | **passed** [Windows原生job](https://github.com/baixianger/pharos/actions/runs/47192754527)：独占、跨线程/崩溃释放、子树清理、无关进程保留；该轮完整 Windows 客户端构建 **failed**；后续原生构建与定向检查见上方 12 月 5 日 CI |
+| 进程内供应商监督控制 | `http_worker/control`、同一Node内的监督线程 | **adopt now** 有界Rust通道与typed reply，替代线程间Unix socket；不增加Windows管道协议/外部凭据入口 | control独占/队列超时/丢回执/代际隔离；实际进程树、退出确认与同一join保留 | **passed** Mac本地23项监督回归，[日志](../internal/evidence/client-distribution-20261203/control-refactor-macos.log)；该轮新版本 Windows/Linux 原生运行 **unverified**；后续原生 CI 结果见上方 12 月 5 日记录。旧socket专用的SIGPIPE/字节解析检查随协议删除，退出/超时/丢确认行为继续覆盖 |
+| Linux用户服务 | `Scripts/pharos-node`、Linux包内helper | **adopt next** `systemd --user`、显式setup、保留身份；不自动开启linger | `test_node_linux_service.py`、systemd原生unit解析 | **passed** Linux Docker上6项helper接线/拒绝与unit解析；[日志](../internal/evidence/client-distribution-20261203/linux-service-wiring-after.log)。CLI/systemctl接线使用替身，真实服务/账号配对 **unverified**；公开SH入口仍仅macOS |
+| 安装渠道升级与提醒 | CLI `update_commands`、安装来源receipt | **experimental** 固定非阻断提示、明确同意、Node运行时延后，渠道归属不猜测 | `update_notice`真实CLI测试、update模块单测、升级后可执行文件checksum验证 | **passed** a35e433d的[Mac/Linux原生完整CLI](https://github.com/baixianger/pharos/actions/runs/47198174227)：各5项升级单测、2项实际CLI提醒/运行中延后集成；含升级后实际可执行文件checksum验证。[结果](../internal/evidence/client-distribution-20261203/native-platform-acceptance.json)。真实渠道升级与公开发布 **unverified** |
+
+## 历史测试部署（2026-12-02）
+
+当次验收栈为远端测试 Server `https://pharos.constpi.com`（Linux image `d00e9e124ce2…`，功能源码 `b32a551d`）与真实 Mac Node。本轮通过上下文统计和压缩透明化的本机/远端实际验收，见[专项报告](../internal/reviews/2026-12-02_superagent-context-transparency.md)。目标是 test-ready；各行只覆盖注明的版本与场景，Web/移动皮肤、完整客户端代码生成及 product-ready 不在本轮。
 
 | 组件 | 实现方 | 参考与决策 | 回归检查 | 状态与证据 |
 |---|---|---|---|---|

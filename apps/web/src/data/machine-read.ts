@@ -179,8 +179,9 @@ export function parseMachineProjects(value: unknown, expectedNodeId: string): Ma
   if (new Set(projects.map(p => p.path)).size !== projects.length) return invalid()
   return { nodeId, observation: observation(x.observation), projects }
 }
-export type InventoryQuery = { archived: 'hide' | 'include' | 'only'; limit: number; cursor?: string }
-export type MachineReader = { scopeKey: string; nodeId: string; usage: (refresh?: boolean, signal?: AbortSignal) => Promise<MachineUsage>; sessions: (signal?: AbortSignal, query?: InventoryQuery) => Promise<MachineInventory>; projects?: (signal?: AbortSignal) => Promise<MachineProjects> }
+export type InventoryQuery = { archived: 'hide' | 'include' | 'only'; limit: number; cursor?: string; /** Literal Server mirror workspace filter. */ workspacePath?: string }
+export type MachineReader = { scopeKey: string; nodeId: string; workspaceFiltering?: boolean; usage: (refresh?: boolean, signal?: AbortSignal) => Promise<MachineUsage>; sessions: (signal?: AbortSignal, query?: InventoryQuery) => Promise<MachineInventory>; projects?: (signal?: AbortSignal) => Promise<MachineProjects> }
+export type HostedMachineReader = MachineReader & { session: (sessionId: string, signal?: AbortSignal) => Promise<MachineInventory> }
 export function createOwnerMachineReader(connection: OwnerConnection, fetcher: typeof fetch = fetch): MachineReader {
   let url: URL
   try { url = new URL(connection.endpoint) } catch { return invalid() }
@@ -203,7 +204,7 @@ export function createOwnerMachineReader(connection: OwnerConnection, fetcher: t
 }
 
 /** Server-mirrored machine reads (Node → WSS → Server). Same-origin session cookie. */
-export function createHostedMachineReader(tenantId: string, nodeId: string, fetcher: typeof fetch = fetch): MachineReader {
+export function createHostedMachineReader(tenantId: string, nodeId: string, fetcher: typeof fetch = fetch): HostedMachineReader {
   if (!tenantId.trim() || !nodeId.trim() || tenantId === '.' || tenantId === '..' || nodeId === '.' || nodeId === '..') return invalid()
   const scopeKey = JSON.stringify(['hosted-machine', tenantId, nodeId])
   const base = `/api/v1/tenants/${encodeURIComponent(tenantId)}/nodes/${encodeURIComponent(nodeId)}`
@@ -220,10 +221,22 @@ export function createHostedMachineReader(tenantId: string, nodeId: string, fetc
   return {
     scopeKey,
     nodeId,
-    usage: async (_refresh = false, signal) => parseMachineUsage(await get(`${base}/usage`, signal), nodeId),
+    workspaceFiltering: true,
+    usage: async (...args) => parseMachineUsage(await get(`${base}/usage`, args[1]), nodeId),
     sessions: async (signal, query) => {
-      const params = query?.cursor ? `?${new URLSearchParams({ cursor: query.cursor })}` : ''
+      const params = query ? `?${new URLSearchParams({
+        archived: query.archived,
+        limit: String(query.limit),
+        ...(query.workspacePath !== undefined ? { workspacePath: query.workspacePath } : {}),
+        ...(query.cursor ? { cursor: query.cursor } : {}),
+      })}` : ''
       return parseMachineInventory(await get(`${base}/inventory${params}`, signal), nodeId)
+    },
+    session: async (sessionId, signal) => {
+      if (!sessionId.trim() || sessionId === '.' || sessionId === '..') return invalid()
+      const inventory = parseMachineInventory(await get(`${base}/sessions/${encodeURIComponent(sessionId)}`, signal), nodeId)
+      if (inventory.sessions.length !== 1 || inventory.sessions[0].sessionId !== sessionId || inventory.nextCursor !== null) return invalid()
+      return inventory
     },
     projects: async (signal) => parseMachineProjects(await get(`${base}/discovered-projects`, signal), nodeId),
   }

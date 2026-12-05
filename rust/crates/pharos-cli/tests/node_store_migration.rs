@@ -42,12 +42,12 @@ fn lifecycle_migration_requires_stopped_confirmation_and_preserves_v1_backup() {
         String::from_utf8_lossy(&result.stderr)
     );
     let current = rusqlite::Connection::open(&db).unwrap();
-    // migrate-lifecycle advances the retained v1 store all the way to current Lifecycle v3.
+    // migrate-lifecycle advances the retained v1 store all the way to current Lifecycle v4.
     assert_eq!(
         current
             .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
-        3
+        4
     );
     assert_eq!(
         current
@@ -56,6 +56,8 @@ fn lifecycle_migration_requires_stopped_confirmation_and_preserves_v1_backup() {
             .unwrap(),
         1
     );
+    let proofs: i64 = current.query_row("SELECT count(*) FROM claude_unsubmitted_sessions", [], |r| r.get(0)).unwrap();
+    assert_eq!(proofs, 0);
     let saved = rusqlite::Connection::open(&backup).unwrap();
     assert_eq!(
         saved

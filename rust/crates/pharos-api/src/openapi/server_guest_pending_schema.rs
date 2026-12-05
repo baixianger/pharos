@@ -28,7 +28,7 @@ pub(super) fn install(doc: &mut Value) {
         let mut op = json!({"operationId":id,"x-pharos-role":"server","x-pharos-schema-status":"incomplete",
             "description":"Available only when Guest Channels are enabled. A current User cookie session is required; Authorization headers are rejected. A revoke requires host membership; decline requires the invited identity and current issuer membership. The handler validates the Idempotency-Key but does not read a request body.",
             "security":[{"ServerSessionCookie":[]},{"ServerSecureSessionCookie":[]}],
-            "parameters":[{"name":"Origin","in":"header","required":true,"schema":{"type":"string"},"description":"Exactly one trusted Origin."},{"name":"Idempotency-Key","in":"header","required":true,"schema":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9_.~-]+$","not":{"enum":[".",".."]}},"description":"Exactly one URL-unreserved ASCII value. The handler validates this key; this route does not expose a key-scoped receipt."}],
+            "parameters":[{"name":"Origin","in":"header","required":true,"schema":{"type":"string"},"description":"Exactly one trusted Origin."},{"name":"Idempotency-Key","in":"header","required":true,"schema":{"type":"string","minLength":1,"maxLength":128,"pattern":"^(?!\\.{1,2}$)[A-Za-z0-9_.~-]+$"},"description":"Exactly one URL-unreserved ASCII value. The handler validates this key; this route does not expose a key-scoped receipt."}],
             "responses":{"200":{"description":"Invitation updated","content":{"application/json":{"schema":{"type":"object","required":[field],"properties":{(field):{"const":true}}}}}}}});
         for (status, code) in [
             ("400", "invalidRequest"),

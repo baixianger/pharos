@@ -1,6 +1,8 @@
 //! First-time Node enrollment, composed from the existing device and Node commands.
 use serde_json::Value;
-use std::{fs, io::{self, IsTerminal, Write}, os::unix::fs::{DirBuilderExt, MetadataExt}, path::{Path, PathBuf}, time::{SystemTime, UNIX_EPOCH}};
+use std::{fs, io::{self, IsTerminal, Write}, path::{Path, PathBuf}, time::{SystemTime, UNIX_EPOCH}};
+#[cfg(unix)]
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 
 const DEFAULT_SERVER: &str = "https://pharos.constpi.com";
 
@@ -11,20 +13,30 @@ use std::process::{Command, Stdio};
 pub(crate) fn open_browser(uri: &str) {
     #[cfg(target_os = "macos")]
     let program = "open";
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(all(unix, not(target_os = "macos")))]
     let program = "xdg-open";
-    let _ = Command::new(program).arg(uri).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    #[cfg(windows)]
+    let program = "rundll32.exe";
+    let mut command = Command::new(program);
+    #[cfg(windows)]
+    command.arg("url.dll,FileProtocolHandler");
+    let _ = command.arg(uri).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
 }
 
 #[cfg(test)]
 pub(crate) fn open_browser(_uri: &str) {}
 
+#[cfg(unix)]
 fn home() -> Result<PathBuf, String> {
     let home = std::env::var_os("HOME").map(PathBuf::from).ok_or("HOME is not set")?;
     if !home.is_absolute() { return Err("HOME must be absolute".into()); }
     Ok(home)
 }
 fn config_dir() -> Result<PathBuf, String> {
+    #[cfg(windows)]
+    { return windows_node_root(std::env::var_os("PHAROS_NODE_HOME"), std::env::var_os("LOCALAPPDATA")).map(|p| p.join("config/pharos/node")); }
+    #[cfg(unix)]
+    {
     if let Some(value) = std::env::var_os("XDG_CONFIG_HOME") {
         let base=PathBuf::from(value); if !base.is_absolute() {return Err("XDG_CONFIG_HOME must be absolute".into())}
         return Ok(base.join("pharos/node"));
@@ -33,6 +45,18 @@ fn config_dir() -> Result<PathBuf, String> {
     { Ok(home()?.join("Library/Application Support/Pharos/node")) }
     #[cfg(not(target_os = "macos"))]
     { Ok(home()?.join(".config/pharos/node")) }
+    }
+}
+#[cfg(windows)]
+fn windows_node_root(override_root: Option<std::ffi::OsString>, local: Option<std::ffi::OsString>) -> Result<PathBuf, String> {
+    if let Some(value) = override_root {
+        let path = PathBuf::from(value);
+        if !path.is_absolute() { return Err("PHAROS_NODE_HOME must be absolute".into()); }
+        return Ok(path);
+    }
+    let path = local.map(PathBuf::from).ok_or("LOCALAPPDATA is not set")?;
+    if !path.is_absolute() { return Err("LOCALAPPDATA must be absolute".into()); }
+    Ok(path.join("PharosNode"))
 }
 fn mesh_dir() -> Result<PathBuf, String> {
     if let Some(value) = std::env::var_os("PHAROS_DATA_DIR") {
@@ -40,9 +64,12 @@ fn mesh_dir() -> Result<PathBuf, String> {
     }
     #[cfg(target_os = "macos")]
     { Ok(home()?.join("Library/Application Support/Pharos/mesh")) }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    { windows_node_root(std::env::var_os("PHAROS_NODE_HOME"), std::env::var_os("LOCALAPPDATA")).map(|p| p.join("runtime")) }
+    #[cfg(all(unix, not(target_os = "macos")))]
     { let base=match std::env::var_os("XDG_DATA_HOME") {Some(v)=>{let p=PathBuf::from(v); if !p.is_absolute(){return Err("XDG_DATA_HOME must be absolute".into())} p},None=>home()?.join(".local/share")}; Ok(base.join("pharos/mesh")) }
 }
+#[cfg(unix)]
 fn private_dir(path: &Path) -> Result<(), String> {
     let mut builder=fs::DirBuilder::new(); builder.recursive(true).mode(0o700);
     builder.create(path).map_err(|_| "cannot create private Node configuration directory")?;
@@ -52,6 +79,11 @@ fn private_dir(path: &Path) -> Result<(), String> {
     let m=fs::symlink_metadata(path).map_err(|_| "cannot inspect Node configuration directory")?;
     if !m.is_dir() || m.file_type().is_symlink() || m.uid()!=unsafe{libc::geteuid()} || m.mode() & 0o077 != 0 {return Err("insecure Node configuration directory".into());}
     Ok(())
+}
+#[cfg(windows)]
+fn private_dir(path: &Path) -> Result<(), String> {
+    pharos_platform::create_private_dir(path)
+        .map_err(|_| "cannot create secure Node configuration directory".into())
 }
 fn opt(args: &[String], name: &str) -> Option<String> {
     args.windows(2).find(|v|v[0]==name).map(|v|v[1].clone())
@@ -161,6 +193,28 @@ pub(crate) fn connect(mut args: Vec<String>) -> Result<Value, String> {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[cfg(windows)]
+    #[test] fn windows_node_root_requires_absolute_path() {
+        assert!(windows_node_root(None, None).is_err());
+        assert!(windows_node_root(None, Some("relative".into())).is_err());
+        assert!(windows_node_root(Some("relative".into()), None).is_err());
+        assert_eq!(windows_node_root(None, Some(r"C:\Users\Pai\AppData\Local".into())).unwrap(), PathBuf::from(r"C:\Users\Pai\AppData\Local\PharosNode"));
+        assert_eq!(windows_node_root(Some(r"D:\Node".into()), None).unwrap(), PathBuf::from(r"D:\Node"));
+    }
+    #[cfg(windows)]
+    #[test] fn windows_private_directory_rejects_reparse_point() {
+        let root = std::env::temp_dir().join(format!("pharos-onboarding-{}-{}", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        pharos_platform::create_private_dir(&root).unwrap();
+        let target = root.join("target");
+        private_dir(&target).unwrap();
+        let alias = root.join("alias");
+        let status = std::process::Command::new("cmd.exe")
+            .args(["/C", "mklink", "/J"]).arg(&alias).arg(&target).status().unwrap();
+        assert!(status.success(), "junction creation must succeed for this test");
+        assert!(private_dir(&alias).is_err());
+        fs::remove_dir(&alias).unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
     #[test] fn enrollment_only_rejects_conflicting_modes_before_side_effects() {
         for args in [vec!["--enroll-only","--once"],vec!["--enroll-only","--device-file","/unused"],vec!["--enroll-only","--enroll-only"]] {
             assert!(connect(args.into_iter().map(str::to_string).collect()).is_err());

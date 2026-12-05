@@ -1,10 +1,21 @@
 #!/bin/bash
-# User-owned macOS Node service; credentials never appear in service arguments.
+# User-owned macOS/Linux Node service; credentials never appear in service arguments.
 set -euo pipefail
 umask 077
 die() { echo "pharos-node: $*" >&2; exit 1; }
-[[ $(uname -s) == Darwin ]] || die "This release supports macOS only"
-root=${PHAROS_NODE_HOME:-"$HOME/Library/Application Support/PharosNode"}
+platform=$(uname -s)
+case $platform in
+  Darwin) default_root="$HOME/Library/Application Support/PharosNode" ;;
+  Linux)
+    command -v python3 >/dev/null || die "Python 3 is required for Linux service configuration"
+    command -v systemctl >/dev/null || die "systemd user services are required"
+    [[ ${PHAROS_SERVICE_MANAGER:-} != homebrew ]] || die "Linux Homebrew service support is not released"
+    default_root="${XDG_STATE_HOME:-$HOME/.local/state}/pharos-node"
+    ;;
+  *) die "This service helper supports macOS and Linux" ;;
+esac
+root=${PHAROS_NODE_HOME:-"$default_root"}
+[[ $root != *$'\n'* && $root != *$'\r'* ]] || die "Node home must not contain line breaks"
 [[ $root == /* && ! -L $root ]] || die "Node home must be an absolute, non-symlink directory"
 binary=${PHAROS_BINARY:-"$(cd "$(dirname "$0")" && pwd)/pharos"}
 [[ -x $binary ]] || die "pharos binary not found"
@@ -16,6 +27,9 @@ receipt="$root/connection.json"
 label=me.pai.pharos.node
 plist="$HOME/Library/LaunchAgents/$label.plist"
 domain="gui/$(id -u)"
+if [[ $platform == Linux ]]; then
+  plist="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/pharos-node.service"
+fi
 endpoint=http://127.0.0.1:18790
 daemon_pid=; connect_pid=
 cleanup() {
@@ -29,17 +43,31 @@ private_dir() {
   [[ ! -L $1 && ( ! -e $1 || ( -d $1 && -O $1 ) ) ]] || die "Unsafe Node directory: $1"
   mkdir -p "$1"; chmod 700 "$1"
 }
-loaded() { launchctl print "$domain/$label" >/dev/null 2>&1; }
+loaded() {
+  if [[ $platform == Linux ]]; then systemctl --user cat pharos-node.service >/dev/null 2>&1
+  else launchctl print "$domain/$label" >/dev/null 2>&1; fi
+}
 homebrew_loaded() {
+  [[ $platform == Darwin ]] || return 1
   launchctl print "$domain/sh.brew.pharos" >/dev/null 2>&1 ||
     launchctl print "$domain/homebrew.mxcl.pharos" >/dev/null 2>&1
 }
+validate_linux_service() {
+  [[ -f $plist && ! -L $plist && -O $plist ]] || die "Unknown service configuration; inspect $plist"
+  grep -Fx "# Pharos Node home: $root" "$plist" >/dev/null || die "Existing service uses another Node home; migrate it explicitly"
+}
 stop_service() {
-  if [[ ${PHAROS_SERVICE_MANAGER:-} == homebrew ]]; then brew services stop baixianger/pharos/pharos
+  if [[ $platform == Linux ]]; then
+    if loaded; then validate_linux_service; systemctl --user stop pharos-node.service; fi
+  elif [[ ${PHAROS_SERVICE_MANAGER:-} == homebrew ]]; then brew services stop baixianger/pharos/pharos
   elif loaded; then launchctl bootout "$domain" "$plist"; fi
 }
 start_service() {
-  if [[ ${PHAROS_SERVICE_MANAGER:-} == homebrew ]]; then brew services start baixianger/pharos/pharos
+  if [[ $platform == Linux ]]; then
+    validate_linux_service
+    systemctl --user daemon-reload
+    systemctl --user enable --now pharos-node.service
+  elif [[ ${PHAROS_SERVICE_MANAGER:-} == homebrew ]]; then brew services start baixianger/pharos/pharos
   else
     [[ -f $plist && ! -L $plist && -O $plist ]] || die "Run pharos-node setup first"
     loaded || launchctl bootstrap "$domain" "$plist"
@@ -52,7 +80,7 @@ node_health() {
     curl -fsS --max-time 2 --config - "$endpoint/api/v1/hosts" >/dev/null 2>&1
 }
 start_daemon() {
-  if /usr/bin/nc -z 127.0.0.1 18790 >/dev/null 2>&1; then echo "Port 18790 is already in use" >&2; return 1; fi
+  if [[ $platform == Darwin ]] && /usr/bin/nc -z 127.0.0.1 18790 >/dev/null 2>&1; then echo "Port 18790 is already in use" >&2; return 1; fi
   XDG_CONFIG_HOME="$config_home" "$binary" serve --role node --disable-control --node-data-dir "$root/runtime" --owner-token-file "$token" --session-adapter auto &
   daemon_pid=$!
   local n
@@ -64,11 +92,15 @@ start_daemon() {
   echo "Node runtime did not become ready" >&2; return 1
 }
 connect() { XDG_CONFIG_HOME="$config_home" "$binary" node connect --node-dir "$root/runtime" --policy-file "$root/node-policy.json" --owner-base "$endpoint" --owner-token-file "$token" "$@"; }
+json_value() {
+  if [[ $platform == Darwin ]]; then plutil -extract "$1" raw -o - "$2"
+  else python3 -c 'import json,sys; v=json.load(open(sys.argv[2]))[sys.argv[1]]; assert type(v) in (str,int); print(v)' "$1" "$2"; fi
+}
 connected() {
   [[ -f $receipt && ! -L $receipt && -O $receipt ]] || return 1
   local pid expires now
-  pid=$(plutil -extract pid raw -o - "$receipt" 2>/dev/null) || return 1
-  expires=$(plutil -extract expiresAt raw -o - "$receipt" 2>/dev/null) || return 1
+  pid=$(json_value pid "$receipt" 2>/dev/null) || return 1
+  expires=$(json_value expiresAt "$receipt" 2>/dev/null) || return 1
   [[ $pid =~ ^[0-9]+$ && $expires =~ ^[0-9]+$ ]] || return 1
   now=$(date +%s)
   (( now <= expires )) && kill -0 "$pid" 2>/dev/null
@@ -78,9 +110,9 @@ status() {
   connected || die "Server heartbeat unavailable; Node may be reconnecting"
   [[ -f $device && ! -L $device && -O $device ]] || die "Node is not enrolled"
   local base origin tenant
-  base=$(plutil -extract base raw -o - "$device")
-  origin=$(plutil -extract origin raw -o - "$device")
-  tenant=$(plutil -extract tenant raw -o - "$device")
+  base=$(json_value base "$device")
+  origin=$(json_value origin "$device")
+  tenant=$(json_value tenant "$device")
   XDG_CONFIG_HOME="$config_home" "$binary" node status --base-url "$base" --origin "$origin" --tenant "$tenant" --device-file "$device" >/dev/null
   echo "Node online · Server authenticated · heartbeat current"
 }
@@ -89,11 +121,18 @@ case ${1:-help} in
   setup)
     shift
     [[ -t 0 ]] || die "Run pharos-node setup in an interactive terminal"
+    if [[ $platform == Linux ]]; then
+      systemctl --user show-environment >/dev/null || die "systemd user manager unavailable; log in as the intended Node user"
+    fi
     private_dir "$root"; private_dir "$config_home"
     if [[ -e $plist || -L $plist ]]; then
       [[ -f $plist && ! -L $plist && -O $plist ]] || die "Unknown service configuration; inspect $plist"
-      saved_root=$(plutil -extract EnvironmentVariables.PHAROS_NODE_HOME raw -o - "$plist" 2>/dev/null) || die "Unknown service configuration; inspect $plist"
-      [[ $saved_root == "$root" ]] || die "Existing service uses another Node home; migrate it explicitly"
+      if [[ $platform == Linux ]]; then
+        grep -Fx "# Pharos Node home: $root" "$plist" >/dev/null || die "Existing service uses another Node home; migrate it explicitly"
+      else
+        saved_root=$(plutil -extract EnvironmentVariables.PHAROS_NODE_HOME raw -o - "$plist" 2>/dev/null) || die "Unknown service configuration; inspect $plist"
+        [[ $saved_root == "$root" ]] || die "Existing service uses another Node home; migrate it explicitly"
+      fi
     elif loaded; then
       die "An unknown Pharos service is loaded; stop it before setup"
     fi
@@ -102,6 +141,7 @@ case ${1:-help} in
     elif homebrew_loaded; then
       die "Stop the Homebrew service before switching to the shell installer"
     fi
+    if node_health; then die "Node is already running; finish current work and stop it explicitly before setup"; fi
     stop_service
     if [[ ! -e $token && ! -L $token ]]; then
       (set -o noclobber; /usr/bin/openssl rand -base64 32 > "$token")
@@ -113,7 +153,28 @@ case ${1:-help} in
     connect --enroll-only "$@"
     cleanup
     if [[ ${PHAROS_SERVICE_MANAGER:-} != homebrew && ! -e $plist && ! -L $plist ]]; then
-      mkdir -p "$HOME/Library/LaunchAgents"
+      mkdir -p "$(dirname "$plist")"
+      if [[ $platform == Linux ]]; then
+        python3 - "$plist" "$root" "$(cd "$(dirname "$0")" && pwd)/pharos-node" "$binary" "$PATH" <<'PYUNIT'
+import sys
+path,root,helper,binary,search=sys.argv[1:]
+def quote(value, command=False):
+    if any(ord(c)<32 for c in value): raise SystemExit('Control character in service configuration')
+    if command: value=value.replace('$','$$')
+    return '"'+value.replace('\\','\\\\').replace('"','\\"').replace('%','%%')+'"'
+unit='\n'.join([
+    '# Pharos Node home: '+root,
+    '[Unit]', 'Description=Pharos Node', 'After=network-online.target',
+    '[Service]', 'Type=exec', 'ExecStart='+quote(helper, command=True)+' run',
+    'Environment='+quote('PHAROS_NODE_HOME='+root),
+    'Environment='+quote('PHAROS_BINARY='+binary),
+    'Environment='+quote('PATH='+search),
+    'Restart=on-failure', 'RestartSec=10', 'TimeoutStopSec=30', 'KillMode=mixed',
+    '[Install]', 'WantedBy=default.target', '',
+])
+with open(path,'x') as out: out.write(unit)
+PYUNIT
+      else
       cat > "$plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -127,6 +188,7 @@ case ${1:-help} in
 </dict></plist>
 EOF
       plutil -lint "$plist" >/dev/null
+      fi
     fi
     start_service
     echo "Waiting for the first Server heartbeat…"
@@ -151,7 +213,11 @@ EOF
   restart) stop_service; start_service ;;
   stop|uninstall)
     stop_service
-    if [[ $1 == uninstall && ${PHAROS_SERVICE_MANAGER:-} != homebrew && -f $plist && ! -L $plist && -O $plist ]]; then rm -- "$plist"; fi
+    if [[ $1 == uninstall && ${PHAROS_SERVICE_MANAGER:-} != homebrew && -f $plist && ! -L $plist && -O $plist ]]; then
+      if [[ $platform == Linux ]]; then validate_linux_service; systemctl --user disable pharos-node.service; fi
+      rm -- "$plist"
+      if [[ $platform == Linux ]]; then systemctl --user daemon-reload; fi
+    fi
     echo "Service stopped; Node identity and data preserved."
     ;;
   *) echo "pharos-node setup [--tenant ID] | status | start | restart | stop | uninstall" ;;

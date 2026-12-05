@@ -33,7 +33,6 @@ function OwnerAgentStatusLabel({ connection, sessionId, pollMs = 15_000 }: Omit<
         () => { if (alive) setState('unknown') },
       )
     }
-    setState(null)
     load()
     const timer = window.setInterval(load, pollMs)
     return () => { alive = false; controller.abort(); window.clearInterval(timer) }
@@ -56,7 +55,6 @@ function HostedAgentStatusLabel({ tenant, nodeId, sessionId, pollMs = 15_000 }: 
         () => { if (alive) setState('unknown') },
       )
     }
-    setState(null)
     load()
     const timer = window.setInterval(load, pollMs)
     return () => { alive = false; controller.abort(); window.clearInterval(timer) }
@@ -67,6 +65,6 @@ function HostedAgentStatusLabel({ tenant, nodeId, sessionId, pollMs = 15_000 }: 
 
 export function AgentStatusLabel(props: AgentStatusLabelProps) {
   if (props.mode === 'static') return <Label state={toAgentDisplayState(props.displayState)} />
-  if (props.mode === 'owner') return <OwnerAgentStatusLabel connection={props.connection} sessionId={props.sessionId} pollMs={props.pollMs} />
-  return <HostedAgentStatusLabel tenant={props.tenant} nodeId={props.nodeId} sessionId={props.sessionId} pollMs={props.pollMs} />
+  if (props.mode === 'owner') return <OwnerAgentStatusLabel key={JSON.stringify([props.connection.endpoint, props.connection.principalId, props.connection.nodeId, props.connection.authorizationRevision, props.sessionId])} connection={props.connection} sessionId={props.sessionId} pollMs={props.pollMs} />
+  return <HostedAgentStatusLabel key={JSON.stringify([props.tenant, props.nodeId, props.sessionId])} tenant={props.tenant} nodeId={props.nodeId} sessionId={props.sessionId} pollMs={props.pollMs} />
 }

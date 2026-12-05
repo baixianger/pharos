@@ -1,8 +1,28 @@
 ---
-summary: Web工作区采用按钮栏、上下文Sidebar和主内容三栏；UI由既有Web会话单独负责，全部控件组合shadcn基础组件，保留现有blocks并参考Cue交互。
+summary: Web采用共享Base UI组件和按需上下文导航；本地Web连接真实部署，侧栏每顶层组最多三条，瞬时反馈统一Sonner。早期身份与demo记录不代表当前配置。
 ---
 
 # Web工作区
+
+## 当前规则（2026-12-04）
+
+开发模式以 [AGENTS.md](../../AGENTS.md#development-modes) 和 [Web README](../../apps/web/README.md) 为准：Web独立开发只在本地运行Web，连接既有部署Server和正常安装的Node；Node/Server集成开发可运行本机真实服务。当前Web验证不使用fixture页面或数据。
+
+页面组合 [共享UI目录](../../apps/web/src/components/ui/README.md) 的组件与命名变体。交互primitive为Base UI，禁止新增Radix。颜色、边框、间距和圆角只由集中tokens定义。界面以标签、值、控件和状态为主；无重复副标题或说明段落。列表默认平铺，只有实际交互才需要卡片。
+
+Sessions侧栏在当前分组下，每个顶层Machine或Project合计最多显示三条最近的非归档Session，不按嵌套子组分别计算。More进入对应Machine的Sessions页，并保留Project过滤。选择以 `(nodeId, sessionId)` URL为准；较旧或归档的深链接不因侧栏没有该条目而自动切换。可用元数据复用同一授权范围的缓存；库存状态仅供显示，不能宣称Agent此刻在线。侧栏不为每条历史Session轮询实时状态或上下文。
+
+Hosted导航使用[业务分页与单条元数据接口](../api/hosted-node-sessions.md)：Machine取最近三条；Project先显示登记/发现的位置目录，展开后才按location过滤取最近三条，跨机器合并后仍最多三条。父目录包含独立子Project时跳过属于子Project的行，拿够三条即停止，最多扫描二十个小页；达到上限显示不可用并保留More入口，不能假装完整或空。重叠位置按Node/Session去重。已拥有Machine的列表以过滤后的镜像为准，不能用未过滤的共享目录补回归档或更古早条目。Project目录不能保证覆盖未知/缺失workspace；All sessions始终可进入无Project过滤的Machine列表。单个URL选择直接读metadata，Machine详情由Load more翻页，单个workspace过滤随每页发送；其他表格条件作用于已加载行。不做能力探测失败后全量回退。旧owner来源仍独立全量读取，读完镜像页不代表原生历史完整或可恢复。共享WorkspaceHeader统一固定高度、标题单行截断与控件空间，窄屏不能让长Session名挤出页头。
+
+旧Server镜像接口仍可能需要完整库存后才能得到准确分组；三条展示不等于上游已按需读取。Server的recent/过滤和单条lookup只有部署并验收后才能接入。镜像截断、Provider来源不完整、机器掉线是不同状态，不能用游标结束证明历史完整。历史失败显示一个恢复入口，不能继续显示Loading或让失效iframe保留可用composer的假象；不自动attach用户会话。
+
+Sonner统一处理复制、保存、刷新成功和非阻断的单次操作失败。首次加载留在内容区域；字段校验留在字段旁；持续阻断、审批、未知写入结果留一个可恢复状态。后台轮询不循环弹提示，同一事件不重复使用toast、banner和badge。规则及组件属性见共享UI目录。
+
+添加机器提供目标机器上的安装和当前工作空间配对命令，真实心跳之后才有在线机器。只展示已交付的平台。移除是撤销此工作空间的设备凭据，本机文件和历史保留；响应未知时保留“未确认”并刷新核查，不自动重发DELETE。
+
+Super Agent沿原生React聊天界面组合，运行记录、授权和诊断按需展开；独立Session保留隔离DSH工作面。这两者共享产品规则，不共享执行身份。
+
+以下章节保留2026-11-22初期决策和验收背景；其中旧目录、radix-nova、demo、身份合成host和旧会话归属属于历史记录，不作为当前运行或组件配置的指令。
 
 ## 用户已确认的方向
 

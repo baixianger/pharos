@@ -23,6 +23,8 @@ FIXTURE = 'identity::postgres_store_tests::pg_identity_real_fixture'
 ENV_TEST = 'identity::postgres_trace_tests::pg_identity_rejects_ambient_pg_env'
 CONTROL = 'control::tests::pg_control_real_membership_and_idempotency'
 EXTRA_ROLE = 'control::tests::pg_control_rejects_explicit_migration_membership'
+BUSINESS_SEED = 'business::fixture_seed::fresh_v3_business_fixture'
+NODE_PEER = 'nodes::pg_node::tests::peer_ci::pg_node_peer_ci'
 ENV_CASES = {'PGHOSTADDR':'127.0.0.1', 'PGOPTIONS':'-c application_name=synthetic_env_probe', 'PGSSLMODE':'disable'}
 REPORT = {'ok': False, 'stage': 'start', 'tests': [], 'cleanup': 'not_started'}
 
@@ -209,6 +211,9 @@ def main():
             check(time.monotonic() < deadline, 'postgres readiness timeout')
             time.sleep(1)
         stage('preflight')
+        version = sql_ok("SELECT current_setting('server_version_num');\n")
+        check(version.isdigit() and 180000 <= int(version) < 190000, 'PostgreSQL 18 required')
+        REPORT['postgres_version_num'] = int(version)
         absent = sql_ok("SELECT (EXISTS(SELECT FROM pg_database WHERE datname='pharos_identity_test') OR EXISTS(SELECT FROM pg_roles WHERE rolname IN ('pharos_identity_migrator','pharos_identity_app','pharos_control_test_role')))::int;\n")
         check(absent == '0', 'fixture names already exist')
         hba = sql_ok('SHOW hba_file;\n')
@@ -280,6 +285,15 @@ def main():
         sql_ok("CREATE ROLE pharos_control_test_role NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;\nGRANT pharos_control_test_role TO pharos_identity_migrator;\n", passfile=admin_pass)
         stage('extra_role_fixture')
         exact(binary, EXTRA_ROLE, {'PHAROS_PG_IDENTITY_CONFIG':str(config)}, 'extra_role_fixture')
+        stage('node_peer_fresh_database')
+        sql_ok('REVOKE pharos_control_test_role FROM pharos_identity_migrator;\nDROP ROLE pharos_control_test_role;\n', passfile=admin_pass)
+        fresh_database()
+        peer_config = directory/'node-peer.json'
+        private_write(peer_config, json.dumps(config_data))
+        stage('node_peer_business_seed')
+        exact(binary, BUSINESS_SEED, {'PHAROS_PG_BUSINESS_CONFIG':str(peer_config)}, 'node_peer_business_seed')
+        stage('node_peer_fixture')
+        exact(binary, NODE_PEER, {'PHAROS_PG_BUSINESS_CONFIG':str(peer_config)}, 'node_peer_fixture')
         check(hashlib.sha256(binary.read_bytes()).hexdigest() == digest, 'test artifact changed')
         check(source_digest() == source_hash, 'source changed during test')
         completed = True

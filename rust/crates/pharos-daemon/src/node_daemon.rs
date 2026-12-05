@@ -123,11 +123,16 @@ pub(crate) struct NodeDaemonOwned {
     lease: Option<Arc<pharos_mesh::HostDaemonLease>>,
     runtime: Option<pharos_http::NodeRuntime>,
     control: Option<NodeControlGuard>,
+    lan: Option<Arc<pharos_http::node_lan::NodeLan>>,
     provider_clean: bool,
     provider_cleanup: Arc<dyn Fn() + Send + Sync>,
 }
 impl NodeDaemonOwned {
     pub(crate) async fn stop_producers(&mut self) -> std::io::Result<()> {
+        if let Some(lan) = self.lan.as_ref() {
+            lan.shutdown().await;
+        }
+        self.lan.take();
         let result = if let Some(control) = self.control.as_mut() {
             control.shutdown().await
         } else {
@@ -156,7 +161,7 @@ impl NodeDaemonOwned {
             if let Some(runtime) = owned.runtime.take() {
                 runtime.finish().await;
             }
-            if owned.control.is_none() && owned.provider_clean {
+            if owned.control.is_none() && owned.lan.is_none() && owned.provider_clean {
                 owned.lease.take();
             }
         });
@@ -168,16 +173,20 @@ impl NodeDaemonOwned {
 impl Drop for NodeDaemonOwned {
     fn drop(&mut self) {
         let control = self.control.take();
+        let lan = self.lan.take();
         let runtime = self.runtime.take();
         let lease = self.lease.take();
         let provider_clean = self.provider_clean;
         let provider_cleanup = self.provider_cleanup.clone();
-        if control.is_none() && runtime.is_none() && provider_clean {
+        if control.is_none() && lan.is_none() && runtime.is_none() && provider_clean {
             drop(lease);
             return;
         }
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             handle.spawn(async move {
+                if let Some(lan) = lan {
+                    lan.shutdown().await;
+                }
                 let mut failed_control = None;
                 if let Some(mut control) = control {
                     if control.shutdown().await.is_err() {
@@ -220,6 +229,9 @@ impl Drop for NodeDaemonOwned {
             });
         } else {
             // No executor remains to prove asynchronous resource shutdown.
+            if let Some(lan) = lan {
+                std::mem::forget(lan);
+            }
             if let Some(control) = control {
                 std::mem::forget(control);
             }
@@ -247,6 +259,7 @@ async fn run_with_lease(
         lease: Some(lease),
         runtime: None,
         control: None,
+        lan: None,
         provider_clean: false,
         provider_cleanup: Arc::new(pharos_agent_session::http_worker::shutdown_owned_servers),
     };
@@ -301,10 +314,22 @@ async fn run_with_lease(
         );
     }
     owned.runtime = Some(pharos_http::NodeRuntime::start(&state)?);
+    // The existing enrollment key authenticates a dedicated read-only listener.
+    // Missing enrollment stays inactive and is retried in the same Node process.
+    let lan = pharos_http::node_lan::NodeLan::start(
+        state.clone(),
+        pharos_http::node_lan_authority::LanIdentity {
+            device_path: lan_device_path(&options.data_dir),
+            data_dir: options.data_dir.clone(),
+            local_node_id: identity.device_id.clone(),
+        },
+        std::net::SocketAddr::from(([0, 0, 0, 0], 0)),
+    ).await;
+    owned.lan = Some(lan.clone());
     // Bind hosted control to the server ID derived from this daemon's actual
     // signing key, not its different local UUID or a request-supplied ID.
     let owner_router = compose_hosted_directory(
-        pharos_http::node_router(state.clone()),
+        pharos_http::node_router(state.clone()).merge(pharos_http::node_lan::router(lan)),
         state.clone(),
         &options.data_dir,
         &identity,
@@ -334,6 +359,21 @@ async fn run_with_lease(
     )
     .await?;
     Ok(())
+}
+
+fn lan_device_path(data_dir: &Path) -> PathBuf {
+    // The installer sets XDG_CONFIG_HOME (Unix) / PHAROS_NODE_HOME (Windows).
+    // An explicit hosted binding takes precedence; no credential bytes enter argv.
+    if let Some(path) = std::env::var_os("PHAROS_NODE_DEVICE_FILE") {
+        return PathBuf::from(path);
+    }
+    if let Some(root) = std::env::var_os("PHAROS_NODE_HOME") {
+        return PathBuf::from(root).join("config/pharos/node/device.json");
+    }
+    if let Some(root) = std::env::var_os("XDG_CONFIG_HOME") {
+        return PathBuf::from(root).join("pharos/node/device.json");
+    }
+    data_dir.parent().unwrap_or(data_dir).join("config/pharos/node/device.json")
 }
 
 async fn shutdown_signal() {
@@ -401,17 +441,10 @@ async fn open_control(
 
 /// Create/accept a private dedicated root, refusing legacy and unrelated roots.
 fn prepare_root(path: &Path) -> Result<(), Error> {
-    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     if path.as_os_str().is_empty() {
         return Err("Node data root is empty".into());
     }
-    let mut builder = std::fs::DirBuilder::new();
-    builder.recursive(true).mode(0o700);
-    builder.create(path)?;
-    let metadata = std::fs::symlink_metadata(path)?;
-    if !metadata.file_type().is_dir() || metadata.permissions().mode() & 0o077 != 0 {
-        return Err("Node data root must be a private real directory".into());
-    }
+    pharos_platform::create_private_dir(path)?;
     let root = path.canonicalize()?;
     if let Ok(legacy) =
         crate::default_data_dir().and_then(|p| p.canonicalize().map_err(|e| e.to_string()))
@@ -443,32 +476,11 @@ fn prepare_root(path: &Path) -> Result<(), Error> {
 }
 
 fn read_owner_token(path: &Path) -> Result<crate::AuthToken, Error> {
-    use std::{
-        io::Read,
-        os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
-    };
-    // O_NOFOLLOW is platform-specific; refuse unsupported Unix targets.
-    #[cfg(target_os = "macos")]
-    const NOFOLLOW: i32 = 0x100 | 0x4;
-    #[cfg(target_os = "linux")]
-    const NOFOLLOW: i32 = 0x20000 | 0x800;
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    compile_error!("Node owner token open requires an O_NOFOLLOW value for this target");
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(NOFOLLOW)
-        .open(path)
+    use std::io::Read;
+    let file = pharos_platform::open_private_file(path)
         .map_err(|_| "cannot open Node owner token as a private regular file")?;
-    let metadata = file.metadata()?;
-    unsafe extern "C" {
-        fn geteuid() -> std::os::raw::c_uint;
-    }
-    if !metadata.file_type().is_file()
-        || metadata.uid() != unsafe { geteuid() }
-        || metadata.permissions().mode() & 0o077 != 0
-        || metadata.len() > 8192
-    {
-        return Err("Node owner token must be owned by this user, regular, mode 0600 or narrower and at most 8192 bytes".into());
+    if file.metadata()?.len() > 8192 {
+        return Err("Node owner token exceeds 8192 bytes".into());
     }
     let mut value = String::new();
     file.take(8193).read_to_string(&mut value)?;
@@ -543,7 +555,8 @@ async fn directory_no_store(
         ["", "api", "v1", "sessions", _, "interrupt-request"]
             | ["", "api", "v1", "sessions", _, "interrupt-operations", _]
     );
-    let sensitive = interrupt
+    let sensitive = path.starts_with("/api/v1/node/lan/")
+        || interrupt
         || matches!(
             path,
             "/api/v1/node/directory/resolve" | "/api/v1/node/directory/resolve-node"
@@ -730,28 +743,26 @@ mod tests {
     #[tokio::test]
     async fn directory_auth_failures_are_never_cacheable() {
         use tower::ServiceExt;
-        let inner = Router::new().route(
+        for path in [
             "/api/v1/node/directory/resolve",
-            axum::routing::post(|| async { "ok" }),
-        );
-        let app =
-            with_node_owner_directory_auth(inner, crate::AuthToken::new("synthetic").unwrap());
-        let response = app
-            .oneshot(
-                Request::post("/api/v1/node/directory/resolve")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-        assert_eq!(
-            response
-                .headers()
-                .get(axum::http::header::CACHE_CONTROL)
-                .unwrap(),
-            "no-store"
-        );
+            "/api/v1/node/lan/discovery",
+            "/api/v1/node/lan/peers",
+            "/api/v1/node/lan/peers/unknown/sessions",
+        ] {
+            let inner = Router::new().route(path, axum::routing::post(|| async { "ok" }));
+            let app =
+                with_node_owner_directory_auth(inner, crate::AuthToken::new("synthetic").unwrap());
+            let response = app
+                .oneshot(Request::post(path).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{path}");
+            assert_eq!(
+                response.headers().get(axum::http::header::CACHE_CONTROL).unwrap(),
+                "no-store",
+                "{path}"
+            );
+        }
     }
 
     #[test]
@@ -889,6 +900,7 @@ mod tests {
             lease: None,
             runtime: None,
             control: None,
+            lan: None,
             provider_clean: false,
             provider_cleanup: Arc::new(move || {
                 let _ = sender.send(());
@@ -1031,6 +1043,7 @@ mod tests {
                 lease: None,
                 runtime: Some(runtime),
                 control: None,
+                lan: None,
                 provider_clean: false,
                 provider_cleanup: Arc::new(
                     pharos_agent_session::http_worker::shutdown_owned_servers,

@@ -4,12 +4,12 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    fs::OpenOptions,
     io::Read,
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
+#[cfg(unix)]
+use std::{fs::OpenOptions, os::unix::fs::{MetadataExt, OpenOptionsExt}};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -627,18 +627,27 @@ pub fn read_private_bytes(path: &Path) -> Result<Vec<u8>, &'static str> {
     if !path.is_absolute() {
         return Err("private path must be absolute");
     }
+    #[cfg(unix)]
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)
         .map_err(|_| "cannot read HITL grant")?;
+    #[cfg(windows)]
+    let file = pharos_platform::open_private_file(path)
+        .map_err(|_| "cannot read HITL grant")?;
     let meta = file.metadata().map_err(|_| "cannot inspect HITL grant")?;
+    #[cfg(unix)]
     if !meta.is_file()
         || meta.uid() != unsafe { libc::geteuid() }
         || meta.mode() & 0o077 != 0
         || meta.nlink() != 1
         || meta.len() > 65536
     {
+        return Err("insecure HITL grant");
+    }
+    #[cfg(windows)]
+    if meta.len() > 65536 {
         return Err("insecure HITL grant");
     }
     let mut bytes = Vec::new();
@@ -651,9 +660,27 @@ pub fn read_private_bytes(path: &Path) -> Result<Vec<u8>, &'static str> {
     Ok(bytes)
 }
 
+#[cfg(all(test, windows))]
+mod windows_private_tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn reads_private_file_and_refuses_oversized_input() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("grant.json");
+        let mut file = pharos_platform::create_private_file(&path).unwrap();
+        file.write_all(b"private").unwrap();
+        assert_eq!(read_private_bytes(&path).unwrap(), b"private");
+        file.write_all(&vec![0; 65536]).unwrap();
+        assert!(read_private_bytes(&path).is_err());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     fn grant() -> HitlGrant {
         HitlGrant {
@@ -686,7 +713,12 @@ mod tests {
         }
     }
     fn write(path: &Path, g: &HitlGrant) {
+        #[cfg(windows)]
+        if !path.exists() {
+            pharos_platform::create_private_file(path).unwrap();
+        }
         std::fs::write(path, serde_json::to_vec(g).unwrap()).unwrap();
+        #[cfg(unix)]
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
     #[test]
@@ -761,6 +793,7 @@ mod tests {
                 .is_err()
         );
     }
+    #[cfg(unix)]
     #[test]
     fn expired_or_public_grants_are_rejected() {
         let dir = tempfile::tempdir().unwrap();

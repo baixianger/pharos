@@ -2,6 +2,7 @@
 
 use std::env;
 use std::process::ExitCode;
+mod agent_onboarding;
 mod chat_commands;
 mod hook;
 mod human_commands;
@@ -16,8 +17,19 @@ mod owner_api;
 mod pairing_commands;
 mod session_commands;
 mod tenant_commands;
+mod tui_console;
+mod tui_cloud_auth;
+mod tui_local_node;
+mod tui_local_view;
+mod tui_machine;
+mod tui_remote;
+mod update_commands;
 
 fn main() -> ExitCode {
+    #[cfg(windows)]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--internal-owned-child")) {
+        run_owned_child();
+    }
     #[cfg(feature = "daemon")]
     match pharos_daemon::daemon::run_guarded_child_if_requested() {
         Ok(true) => return ExitCode::SUCCESS,
@@ -28,12 +40,16 @@ fn main() -> ExitCode {
         }
     }
     let raw_args: Vec<String> = env::args().skip(1).collect();
+    if raw_args.as_slice() == ["--internal-update-refresh"] {
+        return update_commands::internal_refresh();
+    }
     if raw_args.first().map(String::as_str) == Some("hook") {
         return hook::run(&raw_args[1..]);
     }
     if hook::is_retired_hook(&raw_args) {
         return hook::retired();
     }
+    update_commands::maybe_notice(&raw_args);
     let mut args = raw_args;
     if args.is_empty() {
         return usage(
@@ -43,10 +59,11 @@ fn main() -> ExitCode {
     let cmd = args.remove(0);
     match cmd.as_str() {
         "--version" | "-V" if args.is_empty() => {
-            println!("pharos {}", env!("CARGO_PKG_VERSION"));
+            println!("pharos {}", update_commands::display_version());
             ExitCode::SUCCESS
         }
         "serve" => run_serve(args),
+        "tui" => tui_console::run(args),
         "channel" => chat_commands::run(false, args),
         "thread" => chat_commands::run(true, args),
         "machine" => session_commands::run(true, args),
@@ -54,6 +71,7 @@ fn main() -> ExitCode {
         "pairing" => pairing_commands::run(args),
         "identity" => tenant_commands::run(true, args),
         "node" => tenant_commands::run_node(args),
+        "update" => update_commands::run(&args),
         "node-worker" => node_worker::run(args),
         "node-hitl-worker" => node_worker::hitl::run(args),
         "node-directory" => node_worker::directory::run(args),
@@ -68,6 +86,20 @@ fn main() -> ExitCode {
         }
         other => usage(&format!("unknown command: {other}")),
     }
+}
+
+#[cfg(windows)]
+fn run_owned_child() -> ! {
+    use std::process::{Command, Stdio};
+    let mut args = std::env::args_os().skip(2);
+    let Some(gate) = args.next() else { std::process::exit(1) };
+    let Some(program) = args.next() else { std::process::exit(1) };
+    if pharos_platform::owned_process::wait_for_gate(&gate).is_err() {
+        std::process::exit(1);
+    }
+    let status = Command::new(program).args(args)
+        .stdin(Stdio::inherit()).stdout(Stdio::inherit()).stderr(Stdio::inherit()).status();
+    std::process::exit(status.ok().and_then(|s| s.code()).unwrap_or(1));
 }
 
 #[cfg(feature = "daemon")]
@@ -100,13 +132,15 @@ fn usage(detail: &str) -> ExitCode {
 }
 
 fn print_usage() {
+    eprintln!("pharos tui [--base-url URL] [--origin ORIGIN] [--cookie-file ABS] [--tenant ID]");
     eprintln!(
         "pharos human-request list|create|decide --base-url URL --origin ORIGIN --cookie-file ABS --tenant ID --channel ID; create/decide: --body-file ABS or --stdin true and --idempotency-key KEY"
     );
     eprintln!("pharos hook -- <pharos CLI arguments>: silent, bounded best-effort invocation");
     eprintln!(
-        "pharos --version (-V): CLI component version; archive release/source identity is in MANIFEST.json"
+        "pharos --version (-V): installed release version; development builds use the component version"
     );
+    eprintln!("pharos update [--check | --apply [--yes]]: installation-owned update; approval and offline Node required");
     #[cfg(feature = "daemon")]
     eprintln!(
         "pharos serve [--role combined|node] [--addr 127.0.0.1:18790] [--data-dir PATH | --node-data-dir PATH] [--session-adapter PROVIDER] [--owner-token-file PATH] [--disable-control]"
@@ -120,6 +154,9 @@ fn print_usage() {
         "pharos node enroll|status|reverify|revoke|connect --base-url URL --origin ORIGIN --tenant ID [options]; reverify requires --device-file OLD --node-dir PATH --out NEW"
     );
     eprintln!("    {}", node_connect::HELP);
+    eprintln!(
+        "pharos node agent check|preview [--json]: read-only provider integration observations"
+    );
     eprintln!(
         "pharos node policy show|allow-root|revoke-root|enable|disable [--path ABS] [CAP|--capability CAP] [--policy-file ABS]"
     );

@@ -45,6 +45,8 @@ use super::session::{
 };
 use super::{EventBus, SessionService};
 
+mod worktree;
+
 /// Honest error message for live actions when no vendor adapter was configured.
 pub const NO_ADAPTER_MESSAGE: &str =
     "no live session adapter configured; restart pharos serve with --session-adapter codex";
@@ -1098,7 +1100,13 @@ impl SessionService for RealSessionService {
             });
         }
         let path = request.resolved_workspace_path()?;
-        if has_target && !std::path::Path::new(&path).is_dir() {
+        let worktree = match &request.target {
+            Some(pharos_api::NewSessionTarget::Worktree { repo, path, base_branch, branch_name }) => {
+                Some((repo.clone(), path.clone(), base_branch.clone(), branch_name.clone()))
+            }
+            _ => None,
+        };
+        if has_target && worktree.is_none() && !std::path::Path::new(&path).is_dir() {
             return Err(directory_unreadable_error(
                 &path,
                 "target directory does not exist or is not a directory",
@@ -1108,6 +1116,9 @@ impl SessionService for RealSessionService {
         let started_mode = mode.clone().unwrap_or_else(|| "safe".to_owned());
         let summary = self
             .on_live(move |service| {
+                if let Some((repo, target, base, branch)) = &worktree {
+                    worktree::create(repo, target, base.as_deref(), branch.as_deref())?;
+                }
                 service
                     .start_session_with_options(
                         &path,
@@ -1116,7 +1127,16 @@ impl SessionService for RealSessionService {
                         instance.as_deref(),
                         model.as_deref(),
                     )
-                    .map_err(map_session_error)
+                    .map_err(|error| {
+                        let error = map_session_error(error);
+                        if worktree.is_some() {
+                            PharosApiError::OperationFailed {
+                                message: format!("session start failed; the newly created worktree remains at {path}: {error:?}"),
+                            }
+                        } else {
+                            error
+                        }
+                    })
             })
             .await?;
         // Same side-map record as the inherent `start_session` path.

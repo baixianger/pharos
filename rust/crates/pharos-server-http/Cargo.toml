@@ -24,6 +24,7 @@ serde_json.workspace = true
 rusqlite.workspace = true
 libc = "0.2"
 sha2 = "0.10"
+time.workspace = true
 reqwest = { workspace = true, optional = true }
 zeroize = { version = "=1.9.1", optional = true }
 

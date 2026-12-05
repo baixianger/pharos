@@ -10,6 +10,9 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/u
 import { Skeleton } from '@/components/ui/skeleton'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
+import { Toaster, toast } from '@/components/ui/sonner'
+import { WorkspaceHeader } from '@/components/ui/workspace-header'
+import { AddMachine, RemoveMachine } from '@/features/machine-management'
 import { Input } from '@/components/ui/input'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
@@ -50,7 +53,7 @@ import { createHostedDirectoryClient, type DirectoryNode, type DirectorySession 
 import { MachinePane } from '@/features/machine-pane'
 import { SessionWorkspace } from '@/features/session-workspace'
 import { ServerSessionSelection } from '@/features/server-session-selection'
-import { createOwnerMachineReader, type OwnerConnection } from '@/data/machine-read'
+import { createOwnerMachineReader, type LocalSession, type OwnerConnection } from '@/data/machine-read'
 import { LoginForm } from '@/features/login-form'
 import { SettingsDialog } from '@/features/settings-dialog'
 import { ConnectionsPane } from '@/features/connections-pane'
@@ -225,7 +228,7 @@ const RecoveryContext = createContext<{ items: ProjectRecovery[]; update: (scope
 const IdentityContext = createContext<ReturnType<typeof useIdentityState> | null>(null)
 const registryClient = createProjectRegistryClient()
 const hostedDirectoryClient = createHostedClient()
-const hostedNodesClient = createHostedDirectoryClient()
+const hostedNodesClient = createHostedDirectoryClient((input, init) => globalThis.fetch(input, init))
 function Account({ display, showProjects = true }: { showProjects?: boolean; display?: { name: string; email: string; organizations: { id: string; name: string; slug: string }[] } }) {
   const { identity, tenant, identityRevision, pending, error, refresh, signOut, selectTenant, invalidateNow } = useContext(IdentityContext)!
   const invites = useContext(InvitationContext)
@@ -398,6 +401,7 @@ function ProductionWorkspace({ section = 'home', selection, preview }: { section
   const ownerState = useContext(OwnerContext)
   const [directorySelection, setDirectorySelection] = useState<{scope:string; node?:DirectoryNode; session?:DirectorySession} | null>(null)
   const directoryScope = ownerScope(identity?.principal.id, tenant?.tenantId, identityRevision)
+  useEffect(() => () => { toast.dismiss() }, [directoryScope])
   const scopedOwner = ownerState.owner?.scope === directoryScope ? ownerState.owner : null
   const selectedDirectory = directorySelection?.scope === directoryScope ? directorySelection : null
   const [, setIntentLockedFor] = useState<string | null>(null)
@@ -434,7 +438,27 @@ function ProductionWorkspace({ section = 'home', selection, preview }: { section
   useEffect(() => { if (deskUnauthorized) onDeskUnauthorized() }, [deskUnauthorized, onDeskUnauthorized])
   const hostedScope = identity && tenant ? JSON.stringify(['hosted', identity.principal.id, tenant.tenantId]) : ''
   const navMemoryScope = identity && tenant ? `${identity.principal.id}:${tenant.tenantId}` : ''
+  const resolveSessionTitle = useCallback((session: LocalSession) => {
+    if (navMemoryScope) rememberSessionNav(navMemoryScope, { nodeId: session.nodeId, sessionId: session.sessionId })
+    setDirectorySelection(previous => {
+      if (previous?.scope === directoryScope && previous.session?.nodeId === session.nodeId && previous.session.sessionRef === session.sessionId && previous.session.name === session.title) return previous
+      return { scope: directoryScope, session: { nodeId: session.nodeId, sessionRef: session.sessionId, name: session.title || 'Untitled session', providerType: session.agentType, projectRef: null, ownerPrincipalId: identity?.principal.id ?? '', channelIds: [], presence: 'unknown', lastSeenAt: null } }
+    })
+  }, [directoryScope, identity?.principal.id, navMemoryScope])
   const rawSearch = useSearch({ from: '/$section' })
+  const selectedSession = typeof rawSearch.nodeId === 'string' && typeof rawSearch.sessionId === 'string'
+    ? { nodeId: rawSearch.nodeId, sessionId: rawSearch.sessionId }
+    : selectedDirectory?.session ? { nodeId: selectedDirectory.session.nodeId, sessionId: selectedDirectory.session.sessionRef } : undefined
+  const machineFromUrl = useQuery({
+    queryKey: ['directory-nodes', identity?.principal.id, tenant?.tenantId, identityRevision],
+    enabled: section === 'machines' && typeof rawSearch.nodeId === 'string' && Boolean(identity && tenant),
+    queryFn: ({ signal }) => hostedNodesClient.nodes(tenant!.tenantId, signal),
+    retry: false,
+    staleTime: 30_000,
+  })
+  const selectedMachine = section === 'machines' && typeof rawSearch.nodeId === 'string'
+    ? machineFromUrl.isSuccess ? machineFromUrl.data.find(node => node.nodeId === rawSearch.nodeId) ?? null : machineFromUrl.isError ? null : selectedDirectory?.node?.nodeId === rawSearch.nodeId ? selectedDirectory.node : null
+    : selectedDirectory?.node ?? null
   const goChannels = useCallback((next: { channelId?: string; threadId?: string; panel?: ChannelDetailPanel }) => {
     if (!identity || !tenant) return
     rememberChannelNav(navMemoryScope, { channelId: next.channelId, threadId: next.threadId, panel: next.panel })
@@ -470,10 +494,11 @@ function ProductionWorkspace({ section = 'home', selection, preview }: { section
         return
       }
       restoredSections.current.add('channels')
-      goChannels({
-        channelId: memory.channels.channelId,
-        threadId: memory.channels.threadId,
-        panel: memory.channels.panel,
+      void navigate({
+        to: '/$section', params: { section: 'channels' },
+        search: { channelId: memory.channels.channelId, threadId: memory.channels.threadId, panel: memory.channels.threadId ? undefined : memory.channels.panel },
+        state: previous => ({ ...previous, pharosHostedScope: hostedScope }),
+        replace: true,
       })
       return
     }
@@ -482,7 +507,7 @@ function ProductionWorkspace({ section = 'home', selection, preview }: { section
         restoredSections.current.add('sessions')
         return
       }
-      if (selectedDirectory || scopedOwner?.sessionId) {
+      if (selectedDirectory?.session || scopedOwner?.sessionId) {
         restoredSections.current.add('sessions')
         return
       }
@@ -493,7 +518,7 @@ function ProductionWorkspace({ section = 'home', selection, preview }: { section
       return
     }
     if (section === 'machines') {
-      if (!memory.machines?.nodeId || selectedDirectory) {
+      if (!memory.machines?.nodeId || selectedDirectory?.node) {
         restoredSections.current.add('machines')
         return
       }
@@ -506,7 +531,7 @@ function ProductionWorkspace({ section = 'home', selection, preview }: { section
       }, () => { /* Restore is best-effort. */ })
       return () => { cancelled = true }
     }
-  }, [directoryScope, goChannels, identity, navMemoryScope, ownerState, rawSearch.channelId, rawSearch.threadId, scopedOwner, section, selectedDirectory, selection?.channelId, tenant])
+  }, [directoryScope, hostedScope, identity, navMemoryScope, navigate, ownerState, rawSearch.channelId, rawSearch.nodeId, rawSearch.sessionId, rawSearch.threadId, scopedOwner, section, selectedDirectory, selection?.channelId, tenant])
   const matchingRecovery = recovery.items.find(item => item.scope.principalId === identity?.principal.id && item.scope.tenantId === tenant?.tenantId)
   const lockKey = JSON.stringify([identity?.principal.id, tenant?.tenantId])
   const channelPanel = selection?.panel === 'files' || selection?.panel === 'kanban' || selection?.panel === 'superagent'
@@ -515,9 +540,9 @@ function ProductionWorkspace({ section = 'home', selection, preview }: { section
   const insetTitle = section === 'channels'
     ? 'Channels'
     : section === 'sessions'
-      ? (selectedDirectory?.session?.name ?? 'Sessions')
+      ? (selectedDirectory?.session?.nodeId === selectedSession?.nodeId && selectedDirectory?.session?.sessionRef === selectedSession?.sessionId ? selectedDirectory?.session?.name : undefined) ?? 'Sessions'
       : section === 'machines'
-        ? (selectedDirectory?.node?.displayName ?? 'Machines')
+        ? (selectedMachine?.displayName ?? 'Machines')
         : section === 'superagent'
           ? 'Super Agent'
           : 'Projects'
@@ -531,7 +556,11 @@ function ProductionWorkspace({ section = 'home', selection, preview }: { section
     ? projects.data?.find(project => project.projectId === selection?.projectId)
     : undefined
   const goSection = (id: 'home' | 'sessions' | 'channels' | 'superagent' | 'machines') => {
-    void navigate({ to: '/$section', params: { section: id }, search: {} })
+    const remembered = readWorkspaceNavMemory(navMemoryScope)
+    const search = id === 'sessions' && !scopedOwner?.sessionId && remembered.sessions?.nodeId && remembered.sessions.sessionId
+      ? { nodeId: remembered.sessions.nodeId, sessionId: remembered.sessions.sessionId }
+      : id === 'machines' && remembered.machines?.nodeId ? { nodeId: remembered.machines.nodeId } : {}
+    void navigate({ to: '/$section', params: { section: id }, search })
     setOpen(false)
   }
   const goProject = (projectId: string) => {
@@ -626,13 +655,13 @@ function ProductionWorkspace({ section = 'home', selection, preview }: { section
                       {active && (
                         <SidebarMenuSub>
                           <SidebarMenuSubItem>
-                            <SidebarMenuSubButton render={<button type="button" />} size="sm" isActive={!selection?.threadId && !channelPanel} onClick={() => goChannels({ channelId: channel.id })}>
+                            <SidebarMenuSubButton render={<Button variant="ghost" />} size="sm" isActive={!selection?.threadId && !channelPanel} onClick={() => goChannels({ channelId: channel.id })}>
                               <MessagesSquare />
                               <span>Chat</span>
                             </SidebarMenuSubButton>
                           </SidebarMenuSubItem>
                           <SidebarMenuSubItem>
-                            <SidebarMenuSubButton render={<button type="button" />} size="sm" isActive={!selection?.threadId && channelPanel === 'superagent'} onClick={() => goChannels({ channelId: channel.id, panel: 'superagent' })}>
+                            <SidebarMenuSubButton render={<Button variant="ghost" />} size="sm" isActive={!selection?.threadId && channelPanel === 'superagent'} onClick={() => goChannels({ channelId: channel.id, panel: 'superagent' })}>
                               <Bot />
                               <span>Super Agent</span>
                             </SidebarMenuSubButton>
@@ -644,19 +673,19 @@ function ProductionWorkspace({ section = 'home', selection, preview }: { section
                           {selectedChannelThreads.error && <SidebarMenuSubItem><p className="px-2 text-xs text-destructive">Threads unavailable</p></SidebarMenuSubItem>}
                           {!selectedChannelThreads.error && selectedChannelThreads.data?.map(thread => (
                             <SidebarMenuSubItem key={thread.id}>
-                              <SidebarMenuSubButton render={<button type="button" />} size="sm" isActive={selection?.threadId === thread.id} onClick={() => goChannels({ channelId: channel.id, threadId: thread.id })}>
+                              <SidebarMenuSubButton render={<Button variant="ghost" />} size="sm" isActive={selection?.threadId === thread.id} onClick={() => goChannels({ channelId: channel.id, threadId: thread.id })}>
                                 <span>{thread.title}</span>
                               </SidebarMenuSubButton>
                             </SidebarMenuSubItem>
                           ))}
                           <SidebarMenuSubItem>
-                            <SidebarMenuSubButton render={<button type="button" />} size="sm" isActive={!selection?.threadId && channelPanel === 'kanban'} onClick={() => goChannels({ channelId: channel.id, panel: 'kanban' })}>
+                            <SidebarMenuSubButton render={<Button variant="ghost" />} size="sm" isActive={!selection?.threadId && channelPanel === 'kanban'} onClick={() => goChannels({ channelId: channel.id, panel: 'kanban' })}>
                               <KanbanIcon />
                               <span>Human Kanban</span>
                             </SidebarMenuSubButton>
                           </SidebarMenuSubItem>
                           <SidebarMenuSubItem>
-                            <SidebarMenuSubButton render={<button type="button" />} size="sm" isActive={!selection?.threadId && channelPanel === 'files'} onClick={() => goChannels({ channelId: channel.id, panel: 'files' })}>
+                            <SidebarMenuSubButton render={<Button variant="ghost" />} size="sm" isActive={!selection?.threadId && channelPanel === 'files'} onClick={() => goChannels({ channelId: channel.id, panel: 'files' })}>
                               <FileIcon />
                               <span>Files</span>
                             </SidebarMenuSubButton>
@@ -675,6 +704,7 @@ function ProductionWorkspace({ section = 'home', selection, preview }: { section
             <SidebarGroupLabel className="flex h-6 items-center gap-0.5 px-1">
               <span>{section === 'machines' ? 'Machines' : 'Sessions'}</span>
               <div className="ms-auto flex items-center">
+                {section === 'machines' ? <AddMachine tenant={tenant.tenantId} /> : null}
                 {section === 'sessions' ? (
                   <Button
                     variant="ghost"
@@ -713,15 +743,23 @@ function ProductionWorkspace({ section = 'home', selection, preview }: { section
                 showGroupingControls={false}
                 showRefresh={false}
                 onRefreshReady={refresh => { sessionDirectoryRefresh.current = refresh }}
+                selectedSession={selectedSession}
+                onMoreSessions={(node, projectFilters) => {
+                  setDirectorySelection({ scope: directoryScope, node })
+                  rememberMachineNav(navMemoryScope, { nodeId: node.nodeId })
+                  void navigate({ to: '/$section', params: { section: 'machines' }, search: { nodeId: node.nodeId, mtab: 'sessions', mproject: projectFilters ? JSON.stringify(projectFilters) : undefined } })
+                  setOpen(false)
+                }}
                 onSelectLocal={sessionId => {
                   if (!scopedOwner) return
                   rememberSessionNav(navMemoryScope, { nodeId: scopedOwner.connection.nodeId, sessionId })
                   setDirectorySelection(null)
                   ownerState.setOwner({ ...scopedOwner, sessionId })
+                  void navigate({ to: '/$section', params: { section: 'sessions' }, search: {} })
                   setOpen(false)
                 }}
-                onSelectNode={node => { rememberMachineNav(navMemoryScope, { nodeId: node.nodeId }); setDirectorySelection({ scope: directoryScope, node }); setOpen(false) }}
-                onSelectSession={session => { ownerState.setOwner(null); rememberSessionNav(navMemoryScope, { nodeId: session.nodeId, sessionId: session.sessionRef }); setDirectorySelection({ scope: directoryScope, session }); setOpen(false) }}
+                onSelectNode={node => { rememberMachineNav(navMemoryScope, { nodeId: node.nodeId }); setDirectorySelection({ scope: directoryScope, node }); void navigate({ to: '/$section', params: { section: 'machines' }, search: { nodeId: node.nodeId } }); setOpen(false) }}
+                onSelectSession={session => { ownerState.setOwner(null); rememberSessionNav(navMemoryScope, { nodeId: session.nodeId, sessionId: session.sessionRef }); setDirectorySelection({ scope: directoryScope, session }); void navigate({ to: '/$section', params: { section: 'sessions' }, search: { nodeId: session.nodeId, sessionId: session.sessionRef } }); setOpen(false) }}
               />
             </SidebarGroupContent>
           </SidebarGroup>
@@ -738,14 +776,15 @@ function ProductionWorkspace({ section = 'home', selection, preview }: { section
     </>
   )
   const mainBody = preview ? <div className="min-h-0 flex-1 overflow-auto p-3">{preview}</div> : section === 'superagent' && identity && tenant ? (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-2 overflow-auto p-3">
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-2 overflow-hidden p-3">
       <SuperAgentDesk navigationTarget={open ? deskMobileNav : deskDesktopNav} tenant={tenant.tenantId} account={identity.principal.id} principal={identity.principal.id} authRevision={identityRevision} channels={deskChannelOptions} onOpenThread={(channelId, threadId) => goChannels({ channelId, threadId })} onUnauthorized={onDeskUnauthorized} />
       {open ? <div ref={setDeskMobileNav} className="hidden" /> : null}
     </div>
   ) : section === 'machines' ? (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-2 overflow-auto p-3 text-sm">
+      {selectedMachine && tenant && selectedMachine.ownerPrincipalId === identity?.principal.id ? <div className="flex justify-end"><RemoveMachine key={JSON.stringify([directoryScope, selectedMachine.nodeId])} tenant={tenant.tenantId} nodeId={selectedMachine.nodeId} name={selectedMachine.displayName} onRefresh={() => { void queryClient.invalidateQueries({ queryKey: ['directory-nodes'] }); sessionDirectoryRefresh.current?.() }} onRemoved={() => { rememberMachineNav(navMemoryScope, {}); setDirectorySelection(null); queryClient.setQueryData(['directory-nodes', identity?.principal.id, tenant.tenantId, identityRevision], (nodes: DirectoryNode[] | undefined) => nodes?.filter(node => node.nodeId !== selectedMachine.nodeId)); void queryClient.invalidateQueries({ queryKey: ['directory-nodes'] }); void queryClient.invalidateQueries({ queryKey: ['machine-pane-nodes'] }); void navigate({ to: '/$section', params: { section: 'machines' }, search: {} }) }} /></div> : null}
       <MachinePane
-        node={selectedDirectory?.node ?? null}
+        node={selectedMachine}
         principalId={identity?.principal.id}
         tenantId={tenant?.tenantId}
         projects={projects.isSuccess ? projects.data : undefined}
@@ -782,10 +821,8 @@ function ProductionWorkspace({ section = 'home', selection, preview }: { section
     </div>
   ) : section === 'sessions' ? (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-2 overflow-hidden p-3 text-sm">
-      {selectedDirectory?.session && tenant && identity ? (
-        <ServerSessionSelection tenant={tenant.tenantId} principal={identity.principal.id} revision={identityRevision} nodeId={selectedDirectory.session.nodeId} sessionId={selectedDirectory.session.sessionRef} />
-      ) : typeof rawSearch.nodeId === 'string' && typeof rawSearch.sessionId === 'string' && tenant && identity ? (
-        <ServerSessionSelection tenant={tenant.tenantId} principal={identity.principal.id} revision={identityRevision} nodeId={rawSearch.nodeId} sessionId={rawSearch.sessionId} />
+      {selectedSession && tenant && identity ? (
+        <ServerSessionSelection tenant={tenant.tenantId} principal={identity.principal.id} revision={identityRevision} nodeId={selectedSession.nodeId} sessionId={selectedSession.sessionId} onResolve={resolveSessionTitle} />
       ) : scopedOwner?.sessionId ? (
         <SessionWorkspace connection={scopedOwner.connection} selection={{ nodeId: scopedOwner.connection.nodeId, sessionId: scopedOwner.sessionId }} frameUrl="/dsh-session/index.html" />
       ) : (
@@ -843,11 +880,11 @@ function ProductionWorkspace({ section = 'home', selection, preview }: { section
     >
       <ProductionAppSidebar brand={shellBrand} nav={shellNav} list={shellList} account={shellAccount} />
       <SidebarInset className="min-h-0 overflow-hidden">
-        <header className="flex h-9 shrink-0 items-center gap-2 px-2">
+        <WorkspaceHeader title={insetTitle} leading={<>
           <SidebarTrigger className="-ms-0.5" />
           <Separator orientation="vertical" className="mr-1 data-vertical:h-4 data-vertical:self-auto" />
-          <h1 className="text-sm font-medium">{insetTitle}</h1>
-          <div className="ms-auto md:hidden">
+        </>} actions={
+          <div className="md:hidden">
             <Sheet open={open} onOpenChange={setOpen}>
               <SheetTrigger render={<Button size="sm" variant="outline" />}>Browse</SheetTrigger>
               <SheetContent side="left" className="w-72 p-0">
@@ -862,7 +899,7 @@ function ProductionWorkspace({ section = 'home', selection, preview }: { section
               </SheetContent>
             </Sheet>
           </div>
-        </header>
+        } />
         {mainBody}
       </SidebarInset>
     </SidebarProvider>
@@ -935,5 +972,5 @@ export default function App({ profile = BUILD_PROFILE }: { profile?: AppProfile 
   const [receipts, setReceipts] = useState<ProjectRecovery[]>([])
   const updateRecovery = (scope: { principalId: string; tenantId: string }, value: ProjectRecovery | null) => setReceipts(current => [...current.filter(item => item.scope.principalId !== scope.principalId || item.scope.tenantId !== scope.tenantId), ...(value ? [value] : [])])
   const identity = useIdentityState(principal => { try { reconcileNativeOperations(sessionStorage, principal) } catch { /* Native actions remain unavailable if storage cannot be verified. */ } setReceipts(current => current.filter(item => item.scope.principalId === principal)); setHostedIntent(current => current?.principal === principal ? current : null); setOwner(null) }, () => { try { clearNativeOperations(sessionStorage) } catch { /* Native actions remain unavailable if storage cannot be cleared. */ } setReceipts([]); setHostedIntent(null); setOwner(null) })
-  return <OwnerContext.Provider value={{ owner, setOwner }}><HostedIntentContext.Provider value={{ intent: hostedIntent, setIntent: setHostedIntent }}><InvitationContext.Provider value={{ token: inviteToken, clearToken: () => setInviteToken(''), locked: inviteLock, setLocked: setInviteLock, acceptUncertain, setAcceptUncertain }}><ProfileContext.Provider value={profile}><RecoveryContext.Provider value={{ items: receipts, update: updateRecovery }}><IdentityContext.Provider value={identity}><QueryClientProvider client={queryClient}><TooltipProvider><RouterProvider router={router} />{DevAgentation ? <Suspense fallback={null}><DevAgentation /></Suspense> : null}</TooltipProvider></QueryClientProvider></IdentityContext.Provider></RecoveryContext.Provider></ProfileContext.Provider></InvitationContext.Provider></HostedIntentContext.Provider></OwnerContext.Provider>
+  return <OwnerContext.Provider value={{ owner, setOwner }}><HostedIntentContext.Provider value={{ intent: hostedIntent, setIntent: setHostedIntent }}><InvitationContext.Provider value={{ token: inviteToken, clearToken: () => setInviteToken(''), locked: inviteLock, setLocked: setInviteLock, acceptUncertain, setAcceptUncertain }}><ProfileContext.Provider value={profile}><RecoveryContext.Provider value={{ items: receipts, update: updateRecovery }}><IdentityContext.Provider value={identity}><QueryClientProvider client={queryClient}><TooltipProvider><Toaster /><RouterProvider router={router} />{DevAgentation ? <Suspense fallback={null}><DevAgentation /></Suspense> : null}</TooltipProvider></QueryClientProvider></IdentityContext.Provider></RecoveryContext.Provider></ProfileContext.Provider></InvitationContext.Provider></HostedIntentContext.Provider></OwnerContext.Provider>
 }

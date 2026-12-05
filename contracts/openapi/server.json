@@ -1,6 +1,159 @@
 {
   "components": {
     "schemas": {
+      "CreateSessionRequest": {
+        "additionalProperties": false,
+        "description": "workspacePath and projectPath are aliases; provider and agentType are aliases. Supplying both names of an alias is rejected. When workspacePath and target are both present, their paths must match. Node accepts only its local host ID or local. Server-routed creation accepts omitted hostId or local.",
+        "properties": {
+          "agentPreset": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "agentType": {
+            "enum": [
+              "codex",
+              "dsh",
+              "agy",
+              "gemini",
+              "antigravity",
+              "gemini-cli",
+              "cursor",
+              "cursor-acp",
+              "acp",
+              "grokbot",
+              "claude",
+              "opencode",
+              null
+            ],
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "hostId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "permissionPreset": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "projectPath": {
+            "deprecated": true,
+            "type": "string"
+          },
+          "provider": {
+            "enum": [
+              "codex",
+              "dsh",
+              "agy",
+              "gemini",
+              "antigravity",
+              "gemini-cli",
+              "cursor",
+              "cursor-acp",
+              "acp",
+              "grokbot",
+              "claude",
+              "opencode",
+              null
+            ],
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "providerInstanceId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "target": {
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "directory"
+                    ],
+                    "type": "string"
+                  },
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "path"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "baseBranch": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "branchName": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "kind": {
+                    "enum": [
+                      "worktree"
+                    ],
+                    "type": "string"
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "repo": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "repo",
+                  "path"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "workspacePath": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "CreateTenantProject": {
         "additionalProperties": false,
         "properties": {
@@ -574,6 +727,85 @@
         ],
         "type": "object"
       },
+      "HostedInventorySession": {
+        "additionalProperties": false,
+        "properties": {
+          "agentType": {
+            "type": "string"
+          },
+          "archived": {
+            "type": "boolean"
+          },
+          "archivedAt": {
+            "type": "string"
+          },
+          "avatarSeed": {
+            "type": "string"
+          },
+          "connectionRoute": {
+            "type": "string"
+          },
+          "inventoryStale": {
+            "type": "boolean"
+          },
+          "latestMessagePreview": {
+            "type": "string"
+          },
+          "machineId": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "nativeId": {
+            "type": "string"
+          },
+          "provenance": {
+            "type": "string"
+          },
+          "resumeCommand": {
+            "type": "string"
+          },
+          "sessionId": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "idle",
+              "working",
+              "needs_human",
+              "stopped",
+              "unknown"
+            ],
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "tokensUsed": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "updatedAt": {
+            "type": "string"
+          },
+          "workspacePath": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "sessionId",
+          "machineId",
+          "agentType",
+          "workspacePath",
+          "title",
+          "status",
+          "updatedAt",
+          "avatarSeed",
+          "archived"
+        ],
+        "type": "object"
+      },
       "HostedMember": {
         "allOf": [
           {
@@ -919,6 +1151,37 @@
           "approve"
         ],
         "type": "object"
+      },
+      "HostedSessionMetadataResponse": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/MachineSessionsResponse"
+          },
+          {
+            "properties": {
+              "nextCursor": {
+                "type": "null"
+              },
+              "sessions": {
+                "items": {
+                  "$ref": "#/components/schemas/HostedInventorySession"
+                },
+                "maxItems": 1,
+                "minItems": 1,
+                "type": "array"
+              }
+            },
+            "required": [
+              "sessions",
+              "nextCursor",
+              "snapshotId",
+              "snapshotRows",
+              "transportStale",
+              "transportTruncated"
+            ],
+            "type": "object"
+          }
+        ]
       },
       "HostedTarget": {
         "properties": {
@@ -1295,6 +1558,10 @@
           "snapshotId": {
             "type": "string"
           },
+          "snapshotRows": {
+            "minimum": 0,
+            "type": "integer"
+          },
           "sourceComplete": {
             "type": "boolean"
           },
@@ -1308,6 +1575,9 @@
             "description": "Total observed rows across pages, including any known rows omitted by the transport budget.",
             "minimum": 1,
             "type": "integer"
+          },
+          "transportStale": {
+            "type": "boolean"
           },
           "transportTruncated": {
             "description": "The transport omitted observed source rows. Independent of source completeness and inventory freshness.",
@@ -1705,6 +1975,87 @@
         ],
         "type": "object"
       },
+      "NodePeerBinding": {
+        "additionalProperties": false,
+        "properties": {
+          "localNodeId": {
+            "type": "string"
+          },
+          "nodeId": {
+            "pattern": "^ed25519:[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "ownerPrincipalId": {
+            "type": "string"
+          },
+          "peerLocalNodeId": {
+            "type": "string"
+          },
+          "peerNodeId": {
+            "pattern": "^ed25519:[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "serverOrigin": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "nodeId",
+          "localNodeId",
+          "ownerPrincipalId",
+          "serverOrigin",
+          "peerNodeId",
+          "peerLocalNodeId"
+        ],
+        "type": "object"
+      },
+      "NodePeerList": {
+        "additionalProperties": false,
+        "properties": {
+          "localNodeId": {
+            "type": "string"
+          },
+          "nodeId": {
+            "pattern": "^ed25519:[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "ownerPrincipalId": {
+            "type": "string"
+          },
+          "peers": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "peerLocalNodeId": {
+                  "type": "string"
+                },
+                "peerNodeId": {
+                  "pattern": "^ed25519:[0-9a-f]{64}$",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "peerNodeId",
+                "peerLocalNodeId"
+              ],
+              "type": "object"
+            },
+            "maxItems": 256,
+            "type": "array"
+          },
+          "serverOrigin": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "nodeId",
+          "localNodeId",
+          "ownerPrincipalId",
+          "serverOrigin",
+          "peers"
+        ],
+        "type": "object"
+      },
       "NodeProjectCreateRequest": {
         "additionalProperties": false,
         "properties": {
@@ -1730,31 +2081,35 @@
         "type": "object"
       },
       "NodeSessionCreateRequest": {
-        "additionalProperties": false,
-        "properties": {
-          "agentType": {
-            "minLength": 1,
-            "type": "string"
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/CreateSessionRequest"
           },
-          "mode": {
-            "type": "string"
-          },
-          "model": {
-            "type": "string"
-          },
-          "projectPath": {
-            "minLength": 1,
-            "type": "string"
-          },
-          "title": {
-            "type": "string"
+          {
+            "oneOf": [
+              {
+                "properties": {
+                  "provider": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "provider"
+                ]
+              },
+              {
+                "properties": {
+                  "agentType": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "agentType"
+                ]
+              }
+            ]
           }
-        },
-        "required": [
-          "agentType",
-          "projectPath"
-        ],
-        "type": "object"
+        ]
       },
       "NodeSessionMessageRequest": {
         "additionalProperties": false,
@@ -6313,7 +6668,7 @@
   "info": {
     "description": "Partial current HTTP contract; coverage metadata identifies operations that still need payload schemas. Not a complete SDK-generation input.",
     "title": "Pharos Backend API",
-    "version": "0.6.0"
+    "version": "0.7.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -6970,7 +7325,7 @@
             "schema": {
               "maxLength": 128,
               "minLength": 1,
-              "pattern": "^[A-Za-z0-9_.~-]+$",
+              "pattern": "^(?!\\.{1,2}$)[A-Za-z0-9_.~-]+$",
               "type": "string"
             }
           },
@@ -10421,7 +10776,7 @@
             "schema": {
               "maxLength": 128,
               "minLength": 1,
-              "pattern": "^[A-Za-z0-9_.~-]+$",
+              "pattern": "^(?!\\.{1,2}$)[A-Za-z0-9_.~-]+$",
               "type": "string"
             }
           },
@@ -15771,7 +16126,7 @@
             "schema": {
               "maxLength": 128,
               "minLength": 1,
-              "pattern": "^[A-Za-z0-9_.~-]+$",
+              "pattern": "^(?!\\.{1,2}$)[A-Za-z0-9_.~-]+$",
               "type": "string"
             }
           },
@@ -16371,7 +16726,7 @@
             "schema": {
               "maxLength": 128,
               "minLength": 1,
-              "pattern": "^[A-Za-z0-9_.~-]+$",
+              "pattern": "^(?!\\.{1,2}$)[A-Za-z0-9_.~-]+$",
               "type": "string"
             }
           },
@@ -25366,7 +25721,7 @@
             "name": "Idempotency-Key",
             "required": true,
             "schema": {
-              "pattern": "^[A-Za-z0-9._~-]{1,128}$",
+              "pattern": "^(?!\\.{1,2}$)[A-Za-z0-9._~-]{1,128}$",
               "type": "string"
             }
           },
@@ -25650,7 +26005,7 @@
             "name": "requestId",
             "required": true,
             "schema": {
-              "pattern": "^[A-Za-z0-9._~-]{1,128}$",
+              "pattern": "^(?!\\.{1,2}$)[A-Za-z0-9._~-]{1,128}$",
               "type": "string"
             }
           },
@@ -38389,6 +38744,485 @@
         "x-pharos-schema-status": "incomplete"
       }
     },
+    "/api/v1/tenants/{tenantId}/nodes/me/peers": {
+      "get": {
+        "description": "Requires only a Node credential and current membership of its bound principal; a Cookie header is forbidden.",
+        "operationId": "listSameOwnerNodePeers",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenantId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodePeerList"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "description": "JSON handler responses use no-store; Axum path rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/NodeError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "const": "invalidRequest"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Request rejected",
+            "headers": {
+              "Cache-Control": {
+                "description": "JSON handler responses use no-store; Axum path rejection may omit it.",
+                "required": false,
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/NodeError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "const": "unauthorized"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Request rejected",
+            "headers": {
+              "Cache-Control": {
+                "description": "JSON handler responses use no-store; Axum path rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/NodeError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "const": "forbidden"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Request rejected",
+            "headers": {
+              "Cache-Control": {
+                "description": "JSON handler responses use no-store; Axum path rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/NodeError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "const": "conflict"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Request rejected",
+            "headers": {
+              "Cache-Control": {
+                "description": "JSON handler responses use no-store; Axum path rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/NodeError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "const": "unavailable"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Request rejected",
+            "headers": {
+              "Cache-Control": {
+                "description": "JSON handler responses use no-store; Axum path rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "NodeCredential": []
+          }
+        ],
+        "x-pharos-role": "server",
+        "x-pharos-schema-status": "complete"
+      }
+    },
+    "/api/v1/tenants/{tenantId}/nodes/me/peers/{peerNodeId}": {
+      "get": {
+        "description": "Requires only a Node credential and current membership of its bound principal; a Cookie header is forbidden.",
+        "operationId": "getSameOwnerNodePeer",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "peerNodeId",
+            "required": true,
+            "schema": {
+              "pattern": "^ed25519:[0-9a-f]{64}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "tenantId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodePeerBinding"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "description": "JSON handler responses use no-store; Axum path rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/NodeError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "const": "invalidRequest"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Request rejected",
+            "headers": {
+              "Cache-Control": {
+                "description": "JSON handler responses use no-store; Axum path rejection may omit it.",
+                "required": false,
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/NodeError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "const": "unauthorized"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Request rejected",
+            "headers": {
+              "Cache-Control": {
+                "description": "JSON handler responses use no-store; Axum path rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/NodeError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "const": "forbidden"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Request rejected",
+            "headers": {
+              "Cache-Control": {
+                "description": "JSON handler responses use no-store; Axum path rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/NodeError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "const": "conflict"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Request rejected",
+            "headers": {
+              "Cache-Control": {
+                "description": "JSON handler responses use no-store; Axum path rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/NodeError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "const": "unavailable"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Request rejected",
+            "headers": {
+              "Cache-Control": {
+                "description": "JSON handler responses use no-store; Axum path rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "NodeCredential": []
+          }
+        ],
+        "x-pharos-role": "server",
+        "x-pharos-schema-status": "complete"
+      }
+    },
     "/api/v1/tenants/{tenantId}/nodes/me/presence": {
       "put": {
         "description": "Explicit directory metadata only; execution remains on the Node. Node writes require the currently bound Node bearer and reject Cookie. User reads require one current User cookie and reject Authorization; visibility reflects current owner and Channel membership.",
@@ -43612,7 +44446,7 @@
     },
     "/api/v1/tenants/{tenant}/nodes/{nodeId}/inventory": {
       "get": {
-        "description": "Read the latest local session inventory page mirrored from the enrolled Node over WSS. Use the returned nextCursor to continue the same immutable snapshot. Only the enrolling principal may read. Missing reports return an empty sessions list with observation.status=unavailable.",
+        "description": "Read the latest owner-only Node inventory mirror. Set archived and limit for business pagination: filter before selecting recent rows, ordered by updatedAt descending and sessionId ascending. Repeat the same filters and limit with nextCursor; cursor scope detects accidental changes to tenant, Node, snapshot and query but does not authenticate cursor integrity. workspacePath compares literal metadata strings for an exact match or descendant at a path separator boundary; it does not normalize case or separators. Missing reports return an empty list with observation.status=unavailable. The mirror may be truncated or incomplete; exhausting nextCursor does not prove complete provider history. Requests without these parameters retain legacy transport pagination.",
         "operationId": "getHostedMachineInventory",
         "parameters": [
           {
@@ -43632,9 +44466,42 @@
             }
           },
           {
+            "description": "Business-pagination cursors are bounded to 256 bytes; legacy transport cursor parsing remains unchanged.",
             "in": "query",
             "name": "cursor",
             "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "archived",
+            "schema": {
+              "default": "include",
+              "enum": [
+                "hide",
+                "include",
+                "only"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 100,
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "workspacePath",
+            "schema": {
+              "maxLength": 4096,
+              "minLength": 1,
               "type": "string"
             }
           }
@@ -43658,6 +44525,9 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "Invalid query parameters or cursor"
           },
           "401": {
             "content": {
@@ -44145,6 +45015,112 @@
         "x-pharos-schema-status": "incomplete"
       }
     },
+    "/api/v1/tenants/{tenant}/nodes/{nodeId}/sessions/{sessionId}": {
+      "get": {
+        "description": "Read exactly one Session metadata row from the latest Node inventory mirror without reading all pages or loading history. Same owner authorization as inventory, even for archived rows. Returns MachineSessionsResponse with one sessions item and null nextCursor. A 404 only means the current authorized mirror has no matching row; it does not prove the native Session was deleted or does not exist. Source completeness, truncation and staleness markers remain independent.",
+        "operationId": "getHostedSessionMetadata",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "nodeId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "sessionId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostedSessionMetadataResponse"
+                }
+              }
+            },
+            "description": "One mirrored Session metadata row",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeStreamError"
+                }
+              }
+            },
+            "description": "Unauthenticated"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeStreamError"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeStreamError"
+                }
+              }
+            },
+            "description": "Node or Session metadata not present in the authorized mirror"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeStreamError"
+                }
+              }
+            },
+            "description": "Unavailable"
+          }
+        },
+        "security": [
+          {
+            "ServerSessionCookie": []
+          },
+          {
+            "ServerSecureSessionCookie": []
+          },
+          {
+            "ServerUserBearer": []
+          }
+        ],
+        "x-pharos-role": "server",
+        "x-pharos-schema-status": "complete"
+      }
+    },
     "/api/v1/tenants/{tenant}/nodes/{nodeId}/sessions/{sessionId}/events": {
       "get": {
         "description": "Owner-authorized WebSocket of transient session hints. Each subscription starts with sessionResyncRequired at seq 0; following frames have strictly increasing seq. On a gap, resync hint, or disconnect, read canonical history and reconnect. There is no replay. Node capability session.chat is required.",
@@ -44268,6 +45244,36 @@
           },
           "404": {
             "description": "Node not found"
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "properties": {
+                        "code": {
+                          "const": "historyUnsupported",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "code"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The owner does not support reading this Session history; no history is fabricated."
+          },
+          "502": {
+            "description": "Owner history read failed; older Nodes can also report unsupported history as executionFailed."
           },
           "503": {
             "description": "Node unavailable"
@@ -46259,7 +47265,7 @@
     }
   },
   "x-pharos-contract-source": "rust/crates/pharos-api/src/openapi.rs",
-  "x-pharos-contracts-version": "0.6.0",
+  "x-pharos-contracts-version": "0.7.0",
   "x-pharos-coverage": "partial",
   "x-pharos-role": "server",
   "x-pharos-session-surface-version": 1,

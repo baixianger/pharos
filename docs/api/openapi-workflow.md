@@ -27,6 +27,12 @@ Rust exporters in `rust/crates/pharos-api` are the source of truth. Committed sn
 6. If incomplete count drops, lower `contracts/openapi/incomplete-baseline.json` ceilings in the same commit.
 7. Breaking wire changes need PR label `openapi-breaking-ok` or commit trailer `OpenAPI-Breaking: ok`, and bump `CONTRACTS_VERSION` / `info.version`.
 
+## Session creation contract
+
+Contract version 0.7.0 shares one request shape across Node and Server-routed creation. Canonical fields are `workspacePath` and `provider`; `projectPath` and `agentType` remain accepted aliases. Duplicate aliases and unknown fields are rejected. A worktree target requires `repo` and an explicit destination `path`; the Node creates the Git worktree. If both `workspacePath` and a target path are supplied, they must agree.
+
+The owner Node supplies `GET /api/v1/hosts/{hostId}/agents`, `/fs` and `/worktrees` for its local host. The Server dispatches remote creation to the selected Node, where final filesystem and policy checks run. Upgrade Nodes before the Server: Node 2.0.2 does not support this contract. Request schema completion does not make an incompletely documented response complete.
+
 ## iOS coordination
 
 Read `docs/ios/api-requests.md` before each OpenAPI pass; treat entries as the backlog. Mark ops complete in the Rust builders; do not invent client-side wire types for incomplete ops.

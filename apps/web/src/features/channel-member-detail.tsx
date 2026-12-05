@@ -17,7 +17,7 @@ function Placeholder({ label, detail }: { label: string; detail: string }) {
   )
 }
 
-export function ChannelMemberDetail({
+function MemberDetail({
   tenant,
   member,
   targets,
@@ -32,20 +32,6 @@ export function ChannelMemberDetail({
   onBack: () => void
   onOpenSession?: (nodeId: string, sessionRef: string) => void
 }) {
-  if (member.kind === 'user') {
-    return (
-      <section aria-label="Member details" className="flex flex-col gap-2 text-sm">
-        <Button size="sm" variant="outline" className="h-7 self-start" onClick={onBack}>Back</Button>
-        <div className="flex flex-col gap-0.5">
-          <h2 className="text-sm font-medium">User · {member.actorId}</h2>
-          <p className="text-muted-foreground text-xs">Role · {member.role}</p>
-          {member.actorId !== member.ownerPrincipalId && (
-            <p className="text-muted-foreground text-xs">Owner · {member.ownerPrincipalId}</p>
-          )}
-        </div>
-      </section>
-    )
-  }
 
   const nodeId = resolveAgentNodeId(member, targets)
   const target = member.sessionRef ? targets?.find(item => item.sessionRef === member.sessionRef) : undefined
@@ -55,9 +41,6 @@ export function ChannelMemberDetail({
   const [contextWindow, setContextWindow] = useState<number | null>(null)
   useEffect(() => {
     if (!nodeId || !member.sessionRef) {
-      setContextPercent(null)
-      setContextUsed(null)
-      setContextWindow(null)
       return
     }
     const controller = new AbortController()
@@ -82,6 +65,21 @@ export function ChannelMemberDetail({
     const timer = window.setInterval(load, 15_000)
     return () => { alive = false; controller.abort(); window.clearInterval(timer) }
   }, [tenant, nodeId, member.sessionRef])
+
+  if (member.kind === 'user') {
+    return (
+      <section aria-label="Member details" className="flex flex-col gap-2 text-sm">
+        <Button size="sm" variant="outline" className="h-7 self-start" onClick={onBack}>Back</Button>
+        <div className="flex flex-col gap-0.5">
+          <h2 className="text-sm font-medium">User · {member.actorId}</h2>
+          <p className="text-muted-foreground text-xs">Role · {member.role}</p>
+          {member.actorId !== member.ownerPrincipalId && (
+            <p className="text-muted-foreground text-xs">Owner · {member.ownerPrincipalId}</p>
+          )}
+        </div>
+      </section>
+    )
+  }
 
   return (
     <section aria-label="Session details" className="flex flex-col gap-2 text-sm">
@@ -129,4 +127,8 @@ export function ChannelMemberDetail({
       )}
     </section>
   )
+}
+
+export function ChannelMemberDetail(props: Parameters<typeof MemberDetail>[0]) {
+  return <MemberDetail key={JSON.stringify([props.tenant, props.member.kind, props.member.actorId, props.member.ownerPrincipalId, props.member.sessionRef, resolveAgentNodeId(props.member, props.targets)])} {...props} />
 }

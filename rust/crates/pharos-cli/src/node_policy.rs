@@ -26,8 +26,10 @@
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fmt;
+#[cfg(unix)]
 use std::fs::{DirBuilder, OpenOptions};
 use std::io::{Read, Write};
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -85,7 +87,9 @@ pub enum PolicyError {
 impl fmt::Display for PolicyError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            PolicyError::CapabilityDisabled(c) => write!(f, "capability {} is disabled", c.as_str()),
+            PolicyError::CapabilityDisabled(c) => {
+                write!(f, "capability {} is disabled", c.as_str())
+            }
             PolicyError::NotAbsolute => f.write_str("path must be absolute"),
             PolicyError::ParentTraversal => f.write_str("path must not contain .."),
             PolicyError::OutsideRoots => f.write_str("path is outside the authorized roots"),
@@ -144,18 +148,26 @@ impl CapabilityPolicy {
         if !path.is_absolute() {
             return Err(PolicyError::NotAbsolute);
         }
+        #[cfg(unix)]
         let file = OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open(path)
             .map_err(|_| PolicyError::BadConfig)?;
+        #[cfg(windows)]
+        let file = pharos_platform::open_private_file(path).map_err(|_| PolicyError::BadConfig)?;
         let meta = file.metadata().map_err(|_| PolicyError::BadConfig)?;
+        #[cfg(unix)]
         if !meta.is_file()
             || meta.uid() != unsafe { libc::geteuid() }
             || meta.mode() & 0o077 != 0
             || meta.nlink() != 1
             || meta.len() > POLICY_FILE_LIMIT
         {
+            return Err(PolicyError::BadConfig);
+        }
+        #[cfg(windows)]
+        if meta.len() > POLICY_FILE_LIMIT {
             return Err(PolicyError::BadConfig);
         }
         let mut data = Vec::new();
@@ -170,6 +182,7 @@ impl CapabilityPolicy {
         Self::from_json(&value)
     }
 
+    #[cfg(unix)]
     pub fn save_to_file(&self, path: &Path) -> Result<(), PolicyError> {
         if !path.is_absolute() {
             return Err(PolicyError::NotAbsolute);
@@ -243,6 +256,43 @@ impl CapabilityPolicy {
         Ok(())
     }
 
+    #[cfg(windows)]
+    pub fn save_to_file(&self, path: &Path) -> Result<(), PolicyError> {
+        if !path.is_absolute() {
+            return Err(PolicyError::NotAbsolute);
+        }
+        let parent = path.parent().ok_or(PolicyError::BadConfig)?;
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|n| !n.is_empty())
+            .ok_or(PolicyError::BadConfig)?;
+        pharos_platform::create_private_dir(parent).map_err(|_| PolicyError::BadConfig)?;
+        let dir =
+            pharos_platform::PrivateDirectory::open(parent).map_err(|_| PolicyError::BadConfig)?;
+        match dir.open_file(name, false) {
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err(PolicyError::BadConfig),
+        }
+        let bytes =
+            serde_json::to_vec_pretty(&self.to_json()).map_err(|_| PolicyError::BadConfig)?;
+        let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let temp = format!(".policy.{}.{}.tmp", std::process::id(), seq);
+        let mut file = dir.create_file(&temp).map_err(|_| PolicyError::BadConfig)?;
+        let result = (|| -> std::io::Result<()> {
+            file.write_all(&bytes)?;
+            file.write_all(b"\n")?;
+            file.sync_all()?;
+            dir.rename_replace(&file, name)
+        })();
+        if result.is_err() {
+            let _ = dir.remove_file(&file);
+            return Err(PolicyError::BadConfig);
+        }
+        Ok(())
+    }
+
     pub fn allow_root(&mut self, root: &Path) -> Result<PathBuf, PolicyError> {
         let resolved = canonicalize_root(root)?;
         if !self.roots.contains(&resolved) {
@@ -257,8 +307,9 @@ impl CapabilityPolicy {
         }
         let canonical = std::fs::canonicalize(root).ok();
         let before = self.roots.len();
-        self.roots
-            .retain(|existing| existing != root && canonical.as_ref().is_none_or(|c| existing != c));
+        self.roots.retain(|existing| {
+            existing != root && canonical.as_ref().is_none_or(|c| existing != c)
+        });
         Ok(self.roots.len() != before)
     }
 
@@ -402,7 +453,7 @@ fn resolve(path: &Path) -> Result<PathBuf, PolicyError> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::fs;
@@ -428,7 +479,8 @@ mod tests {
         let p = policy(&root);
         fs::create_dir(root.join("proj")).unwrap();
         assert_eq!(
-            p.authorize_path(Capability::FsBrowse, &root.join("proj")).unwrap(),
+            p.authorize_path(Capability::FsBrowse, &root.join("proj"))
+                .unwrap(),
             root.join("proj")
         );
         // project.create targets a path that does not exist yet.
@@ -437,10 +489,7 @@ mod tests {
                 .unwrap(),
             root.join("new/deeper")
         );
-        assert_eq!(
-            p.authorize_path(Capability::FsBrowse, &root).unwrap(),
-            root
-        );
+        assert_eq!(p.authorize_path(Capability::FsBrowse, &root).unwrap(), root);
     }
 
     #[test]
@@ -496,7 +545,8 @@ mod tests {
         fs::create_dir(root.join("real")).unwrap();
         std::os::unix::fs::symlink(root.join("real"), root.join("alias")).unwrap();
         assert_eq!(
-            p.authorize_path(Capability::FsBrowse, &root.join("alias")).unwrap(),
+            p.authorize_path(Capability::FsBrowse, &root.join("alias"))
+                .unwrap(),
             root.join("real")
         );
     }
@@ -540,11 +590,7 @@ mod tests {
             p.authorize_path(Capability::ShellExec, &root),
             Err(PolicyError::CapabilityDisabled(Capability::ShellExec))
         );
-        let enabled = CapabilityPolicy::new(
-            &[root.clone()],
-            [Capability::ShellExec],
-        )
-        .unwrap();
+        let enabled = CapabilityPolicy::new(&[root.clone()], [Capability::ShellExec]).unwrap();
         assert!(enabled.authorize_path(Capability::ShellExec, &root).is_ok());
         assert_eq!(
             enabled.authorize_path(Capability::FsBrowse, &root),
@@ -615,7 +661,12 @@ mod tests {
         let p = policy(&root);
         assert_eq!(
             p.enabled_names(),
-            vec!["fs.browse", "project.create", "session.create", "session.chat"]
+            vec![
+                "fs.browse",
+                "project.create",
+                "session.create",
+                "session.chat"
+            ]
         );
     }
 
@@ -733,5 +784,51 @@ mod tests {
             mutable.save_to_file(&link_dir.join("p.json")).unwrap_err(),
             PolicyError::BadConfig
         );
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+    #[test]
+    fn session_create_checks_actual_windows_paths_and_authorized_roots() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("project");
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        let existing = root.join("existing");
+        std::fs::create_dir(&existing).unwrap();
+        let policy = CapabilityPolicy::new(&[root.clone()], [Capability::SessionCreate]).unwrap();
+        assert_eq!(
+            policy.authorize_path(Capability::SessionCreate, &existing).unwrap(),
+            existing.canonicalize().unwrap()
+        );
+        assert_eq!(
+            policy.authorize_path(Capability::SessionCreate, &root.join("new")).unwrap(),
+            root.canonicalize().unwrap().join("new")
+        );
+        assert!(policy.authorize_path(Capability::SessionCreate, &outside).is_err());
+        assert!(policy.authorize_path(Capability::SessionCreate, Path::new("relative")).is_err());
+        assert!(policy
+            .authorize_path(Capability::SessionCreate, &root.join("..").join("outside"))
+            .is_err());
+    }
+    #[test]
+    fn private_policy_round_trip_and_hardlink_rejection() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("project");
+        std::fs::create_dir(&root).unwrap();
+        let path = tmp.path().join("state").join("policy.json");
+        let policy = CapabilityPolicy::with_defaults(&[root]).unwrap();
+        policy.save_to_file(&path).unwrap();
+        assert_eq!(
+            CapabilityPolicy::load_from_file(&path).unwrap().to_json(),
+            policy.to_json()
+        );
+        let hardlink = path.with_file_name("linked.json");
+        std::fs::hard_link(&path, &hardlink).unwrap();
+        assert!(CapabilityPolicy::load_from_file(&path).is_err());
+        assert!(policy.save_to_file(&path).is_err());
     }
 }

@@ -22,6 +22,16 @@ use tokio::{
 };
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
+pub const PHAROS_NODE_READ_ALPN: &[u8] = b"pharos-node-read/1";
+
+#[derive(Clone, Copy)]
+pub(crate) enum TcpProtocol { Mesh, NodeRead }
+impl TcpProtocol {
+    pub(crate) fn alpn(self) -> &'static [u8] {
+        match self { Self::Mesh => PHAROS_MESH_ALPN, Self::NodeRead => PHAROS_NODE_READ_ALPN }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TcpPeerAddress {
@@ -62,6 +72,7 @@ impl MeshTcpError {
 
 pub struct MeshTcpEndpoint {
     identity: Arc<TcpIdentity>,
+    protocol: TcpProtocol,
     allowed: Arc<RwLock<Vec<EndpointId>>>,
     address: SocketAddr,
     handler: Arc<Mutex<Option<MeshRequestHandler>>>,
@@ -76,10 +87,17 @@ impl MeshTcpEndpoint {
         secret: SecretKey,
         allowed: Vec<EndpointId>,
     ) -> Result<Self, MeshTcpError> {
+        Self::bind_protocol(address, secret, allowed, TcpProtocol::Mesh).await
+    }
+    /// Dedicated authenticated Node read transport, isolated from mesh ALPN.
+    pub async fn bind_node_read(address: SocketAddr, secret: SecretKey, allowed: Vec<EndpointId>) -> Result<Self, MeshTcpError> {
+        Self::bind_protocol(address, secret, allowed, TcpProtocol::NodeRead).await
+    }
+    async fn bind_protocol(address: SocketAddr, secret: SecretKey, allowed: Vec<EndpointId>, protocol: TcpProtocol) -> Result<Self, MeshTcpError> {
         let identity = Arc::new(TcpIdentity::new(secret));
         let allowed = Arc::new(RwLock::new(allowed));
         let config = identity
-            .server(allowed.clone())
+            .server(allowed.clone(), protocol)
             .map_err(|e| MeshTcpError::Setup(e.to_string()))?;
         let listener = TcpListener::bind(address)
             .await
@@ -106,7 +124,7 @@ impl MeshTcpEndpoint {
                         let (acceptor,handler,allowed)=(acceptor.clone(),serve_handler.clone(),serving_allowed.clone());
                         connections.spawn(async move {
                             let _permit=permit;
-                            let _=serve(stream,acceptor,handler,allowed).await;
+                            let _=serve(stream,acceptor,handler,allowed,protocol).await;
                         });
                     }
                 }
@@ -116,6 +134,7 @@ impl MeshTcpEndpoint {
         });
         Ok(Self {
             identity,
+            protocol,
             allowed,
             address,
             handler,
@@ -160,7 +179,7 @@ impl MeshTcpEndpoint {
         }
         let config = self
             .identity
-            .client(peer)
+            .client(peer, self.protocol)
             .map_err(|e| MeshTcpError::BeforeSubmission(e.to_string()))?;
         let mut submitted = false;
         let result = tokio::time::timeout(deadline, async {
@@ -174,7 +193,7 @@ impl MeshTcpEndpoint {
                 .connect(name, stream)
                 .await
                 .map_err(|e| e.to_string())?;
-            if tls.get_ref().1.alpn_protocol() != Some(PHAROS_MESH_ALPN) {
+            if tls.get_ref().1.alpn_protocol() != Some(self.protocol.alpn()) {
                 return Err("wrong mesh ALPN".into());
             }
             submitted = true;
@@ -227,13 +246,14 @@ async fn serve(
     acceptor: TlsAcceptor,
     handler: Arc<Mutex<Option<MeshRequestHandler>>>,
     allowed: Arc<RwLock<Vec<EndpointId>>>,
+    protocol: TcpProtocol,
 ) -> Result<(), String> {
     stream.set_nodelay(true).map_err(|e| e.to_string())?;
     let mut tls = tokio::time::timeout(Duration::from_secs(5), acceptor.accept(stream))
         .await
         .map_err(|_| "TLS handshake deadline")?
         .map_err(|e| e.to_string())?;
-    if tls.get_ref().1.alpn_protocol() != Some(PHAROS_MESH_ALPN) {
+    if tls.get_ref().1.alpn_protocol() != Some(protocol.alpn()) {
         return Err("wrong mesh ALPN".into());
     }
     let remote = tls
@@ -265,14 +285,17 @@ async fn serve(
         return Err("peer was revoked before RPC dispatch".into());
     }
     let callback = handler.lock().await.clone().ok_or("no mesh handler")?;
-    let response = callback(
+    let response_future = callback(
         MeshTransportExchange {
             header: request.header,
             body: request.body,
         },
         remote,
-    )
-    .await;
+    );
+    let response = match protocol {
+        TcpProtocol::Mesh => response_future.await,
+        TcpProtocol::NodeRead => tokio::time::timeout(Duration::from_secs(20), response_future).await.map_err(|_| "handler deadline")?,
+    };
     tokio::time::timeout(Duration::from_secs(10), async {
         write_frame(
             &mut tls,
@@ -288,4 +311,59 @@ async fn serve(
     })
     .await
     .map_err(|_| "response deadline")?
+}
+
+#[cfg(test)]
+mod node_read_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[tokio::test]
+    async fn node_read_is_authenticated_and_isolated_from_mesh() {
+        let server_key = SecretKey::generate();
+        let server_id = server_key.public();
+        let client_key = SecretKey::generate();
+        let client_id = client_key.public();
+        let server = MeshTcpEndpoint::bind_node_read("127.0.0.1:0".parse().unwrap(), server_key, vec![client_id]).await.unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let count = calls.clone();
+        server.set_handler(Arc::new(move |message, peer| {
+            let count = count.clone();
+            Box::pin(async move { assert_eq!(peer, client_id); count.fetch_add(1, Ordering::SeqCst); message })
+        })).await;
+        let client = MeshTcpEndpoint::bind_node_read("127.0.0.1:0".parse().unwrap(), client_key.clone(), vec![server_id]).await.unwrap();
+        let mesh = MeshTcpEndpoint::bind("127.0.0.1:0".parse().unwrap(), client_key, vec![server_id]).await.unwrap();
+        let stranger = MeshTcpEndpoint::bind_node_read("127.0.0.1:0".parse().unwrap(), SecretKey::generate(), vec![server_id]).await.unwrap();
+        let address = TcpPeerAddress { host: "127.0.0.1".into(), port: server.local_addr().port() };
+        let request = || MeshTransportExchange { header: b"node read".to_vec(), body: None };
+        assert_eq!(client.exchange(server_id, &address, request(), Duration::from_secs(3)).await.unwrap().header, b"node read");
+        assert!(mesh.exchange(server_id, &address, request(), Duration::from_secs(3)).await.is_err());
+        assert!(stranger.exchange(server_id, &address, request(), Duration::from_secs(3)).await.is_err());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        let mesh_server_key = SecretKey::generate();
+        let mesh_id = mesh_server_key.public();
+        let mesh_server = MeshTcpEndpoint::bind("127.0.0.1:0".parse().unwrap(), mesh_server_key, vec![client_id]).await.unwrap();
+        let mesh_address = TcpPeerAddress { host: "127.0.0.1".into(), port: mesh_server.local_addr().port() };
+        assert!(client.exchange(mesh_id, &mesh_address, request(), Duration::from_secs(3)).await.is_err());
+        client.close().await; mesh.close().await; stranger.close().await; server.close().await; mesh_server.close().await;
+    }
+
+    #[tokio::test]
+    async fn node_read_abandons_a_stalled_handler() {
+        let server_key = SecretKey::generate();
+        let server_id = server_key.public();
+        let client_key = SecretKey::generate();
+        let server = MeshTcpEndpoint::bind_node_read("127.0.0.1:0".parse().unwrap(), server_key, vec![client_key.public()]).await.unwrap();
+        let invoked = Arc::new(AtomicUsize::new(0));
+        let seen = invoked.clone();
+        server.set_handler(Arc::new(move |_, _| { seen.fetch_add(1, Ordering::SeqCst); Box::pin(std::future::pending()) })).await;
+        let client = MeshTcpEndpoint::bind_node_read("127.0.0.1:0".parse().unwrap(), client_key, vec![server_id]).await.unwrap();
+        let address = TcpPeerAddress { host: "127.0.0.1".into(), port: server.local_addr().port() };
+        let started = tokio::time::Instant::now();
+        let result = client.exchange(server_id, &address, MeshTransportExchange { header: b"wait".to_vec(), body: None }, Duration::from_secs(25)).await;
+        assert!(matches!(result, Err(MeshTcpError::OutcomeUnknown(_))));
+        assert_eq!(invoked.load(Ordering::SeqCst), 1);
+        assert!(started.elapsed() >= Duration::from_secs(19) && started.elapsed() < Duration::from_secs(24));
+        client.close().await; server.close().await;
+    }
 }

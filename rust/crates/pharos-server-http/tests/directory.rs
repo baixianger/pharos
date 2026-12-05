@@ -214,7 +214,16 @@ async fn directory_enforces_live_tenant_node_and_channel_scope() {
     assert_eq!(client.get(format!("{base}/nodes")).bearer_auth("fixture-alice").header("cookie", "fixture=alice").send().await.unwrap().status(), 401);
     let messages = format!("{base}/channels/{ch}/messages");
     let send = |key: &str| client.post(&messages).header("idempotency-key", key).json(&serde_json::json!({"body":"hello","replyToMessageId":null}));
-    assert_eq!(send("bearer").bearer_auth("fixture-alice").send().await.unwrap().status(), 200);
+    let sent = send("bearer").bearer_auth("fixture-alice").send().await.unwrap();
+    assert_eq!(sent.status(), 200);
+    let sent: serde_json::Value = sent.json().await.unwrap();
+    let sent_at = sent["createdAtMs"].as_i64().expect("message timestamp");
+    let listed: serde_json::Value = client.get(&messages).bearer_auth("fixture-alice").send().await.unwrap().json().await.unwrap();
+    let same = listed["messages"].as_array().unwrap().iter().find(|m| m["id"] == sent["id"]).unwrap();
+    assert_eq!(same["createdAtMs"], sent_at);
+    let receipt: serde_json::Value = client.get(format!("{messages}/requests/bearer")).bearer_auth("fixture-alice").send().await.unwrap().json().await.unwrap();
+    assert_eq!(receipt["id"], sent["id"]);
+    assert_eq!(receipt["createdAtMs"], sent_at);
     assert_eq!(send("cookie").header("cookie", "fixture=alice").header("origin", "http://localhost").send().await.unwrap().status(), 200);
     assert_eq!(send("no-origin").header("cookie", "fixture=alice").send().await.unwrap().status(), 403);
     assert_eq!(send("bad-origin").bearer_auth("fixture-alice").header("origin", "https://bad.invalid").send().await.unwrap().status(), 403);
@@ -271,6 +280,59 @@ async fn directory_enforces_live_tenant_node_and_channel_scope() {
             if response.text().await.unwrap().contains("fs.browse") { break; }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
+        // Publish an actual Node report, then exercise the mounted owner HTTP
+        // routes rather than reaching into the hub's implementation.
+        let row = |id: &str, path: &str, updated: &str, archived: bool| serde_json::json!({
+            "sessionId": id, "machineId": "local", "agentType": "codex",
+            "workspacePath": path, "title": id, "status": "idle",
+            "updatedAt": updated, "avatarSeed": id, "archived": archived
+        });
+        let report = NodeStreamClientFrame::MachineInventory {
+            observed_at_ms: 123,
+            inventory: serde_json::json!({"machineId":"local", "inventoryStale":false,
+                "sessions":[
+                    row("old-archive", "/work/project", "2025-01-01T00:00:00Z", true),
+                    row("z-tie", "/work/project/sub", "2026-01-01T00:00:00Z", false),
+                    row("a-tie", "/work/project", "2026-01-01T01:00:00+01:00", false),
+                    row("sibling", "/work/project-other", "2026-02-01T00:00:00Z", false)
+                ]}),
+        };
+        socket.send(Message::Text(serde_json::to_string(&report).unwrap().into())).await.unwrap();
+        let ack = tokio::time::timeout(std::time::Duration::from_secs(3), socket.next()).await.unwrap().unwrap().unwrap().into_text().unwrap();
+        assert!(matches!(serde_json::from_str::<NodeStreamServerFrame>(&ack).unwrap(), NodeStreamServerFrame::ReportAck { ref report_kind, accepted: true, .. } if report_kind == "machineInventory"));
+
+        let inventory = format!("{base}/nodes/{node}/inventory");
+        let page = client.get(&inventory).bearer_auth("fixture-alice").header("origin", "http://localhost")
+            .query(&[("archived", "hide"), ("limit", "1"), ("workspacePath", "/work/project")])
+            .send().await.unwrap();
+        assert_eq!(page.status(), 200);
+        let page: serde_json::Value = page.json().await.unwrap();
+        assert_eq!(page["sessions"].as_array().unwrap().len(), 1);
+        assert_eq!(page["sessions"][0]["sessionId"], "a-tie");
+        let cursor = page["nextCursor"].as_str().unwrap();
+        let next = client.get(&inventory).bearer_auth("fixture-alice").header("origin", "http://localhost")
+            .query(&[("archived", "hide"), ("limit", "1"), ("workspacePath", "/work/project"), ("cursor", cursor)])
+            .send().await.unwrap().json::<serde_json::Value>().await.unwrap();
+        assert_eq!(next["sessions"].as_array().unwrap().len(), 1);
+        assert_eq!(next["sessions"][0]["sessionId"], "z-tie");
+        assert!(next["nextCursor"].is_null());
+        assert_eq!(client.get(&inventory).bearer_auth("fixture-alice").header("origin", "http://localhost")
+            .query(&[("archived", "include"), ("limit", "1"), ("workspacePath", "/work/project"), ("cursor", cursor)])
+            .send().await.unwrap().status(), 409);
+        let archived = client.get(&inventory).bearer_auth("fixture-alice").header("origin", "http://localhost")
+            .query(&[("archived", "only"), ("limit", "10")]).send().await.unwrap()
+            .json::<serde_json::Value>().await.unwrap();
+        assert_eq!(archived["sessions"].as_array().unwrap().len(), 1);
+        assert_eq!(archived["sessions"][0]["sessionId"], "old-archive");
+        let detail = format!("{base}/nodes/{node}/sessions/old-archive");
+        let detail_response = client.get(&detail).bearer_auth("fixture-alice").header("origin", "http://localhost").send().await.unwrap();
+        assert_eq!(detail_response.status(), 200);
+        let detail_body: serde_json::Value = detail_response.json().await.unwrap();
+        assert_eq!(detail_body["sessions"].as_array().unwrap().len(), 1);
+        assert_eq!(detail_body["sessions"][0]["sessionId"], "old-archive");
+        assert_eq!(client.get(&detail).bearer_auth("fixture-bob").header("origin", "http://localhost").send().await.unwrap().status(), 403);
+        let cross_tenant = format!("http://{addr}/api/v1/tenants/{}/nodes/{node}/sessions/old-archive", tb.as_str());
+        assert_eq!(client.get(cross_tenant).bearer_auth("fixture-carol").header("origin", "http://localhost").send().await.unwrap().status(), 404);
         // An obsolete Node must not replace the active v2 connection.
         let mut obsolete_req = format!("ws://{addr}/api/v1/tenants/{}/nodes/me/stream", ta.as_str()).into_client_request().unwrap();
         obsolete_req.headers_mut().insert("authorization", format!("Bearer {token}").parse().unwrap());
@@ -535,9 +597,16 @@ async fn directory_enforces_live_tenant_node_and_channel_scope() {
     );
     assert_eq!(get(&format!("/nodes/{node}/usage"), "alice").header("origin", "http://localhost").send().await.unwrap().status(), 403);
     assert_eq!(get(&private_status, "alice").header("origin", "http://localhost").send().await.unwrap().status(), 404);
+    // Restore the original membership to isolate revocation from the
+    // membership-generation denial checked immediately above.
+    authority.0.lock().unwrap().insert(("alice".into(), "org-a".into()), "alice-1".into());
+    assert_eq!(get(&format!("/nodes/{node}/sessions/old-archive"), "alice")
+        .header("origin", "http://localhost").send().await.unwrap().status(), 200);
     nodes_for_revoke
         .revoke(ta.as_str(), "alice", &node)
         .unwrap();
+    assert_eq!(get(&format!("/nodes/{node}/sessions/old-archive"), "alice")
+        .header("origin", "http://localhost").send().await.unwrap().status(), 404);
     assert_eq!(
         write("/nodes/me/presence")
             .json(&serde_json::json!({"displayName":"Revoked"}))
