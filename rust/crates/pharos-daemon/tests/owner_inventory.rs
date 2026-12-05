@@ -186,3 +186,37 @@ async fn owner_inventory_pages_archive_and_preserves_changed_snapshot() {
         .unwrap();
     assert_eq!(expired.status(), StatusCode::CONFLICT);
 }
+
+#[tokio::test]
+async fn owner_creation_preparation_routes_require_bearer_authentication() {
+    let root = tempfile::tempdir().unwrap();
+    let identity = pharos_mesh::load_or_init_node_control(root.path(), "prepare-fixture").unwrap();
+    let host_id = identity.device_id.clone();
+    let node = pharos_http::build_node_state(NodeOptions {
+        data_dir: root.path().to_path_buf(),
+        identity,
+        session_adapter: SessionAdapterChoice::None,
+    }).unwrap();
+    node.hosts.set_agent_override(&host_id, vec![]);
+    let app = pharos_daemon::auth::with_node_owner_auth(
+        pharos_http::node_router(node),
+        pharos_daemon::AuthToken::new("fixture-owner").unwrap(),
+    );
+    let path = root.path().to_str().unwrap();
+    let encoded_path: String = path.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
+    for (uri, expected) in [
+        ("/api/v1/hosts/local/agents".to_string(), StatusCode::OK),
+        (format!("/api/v1/hosts/local/fs?path={encoded_path}"), StatusCode::OK),
+        (format!("/api/v1/hosts/local/worktrees?repoPath={encoded_path}"), StatusCode::BAD_REQUEST),
+    ] {
+        for auth in [None, Some("Bearer wrong-owner")] {
+            let mut request = Request::builder().uri(&uri);
+            if let Some(value) = auth { request = request.header("authorization", value); }
+            let response = app.clone().oneshot(request.body(Body::empty()).unwrap()).await.unwrap();
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{uri}");
+        }
+        let response = app.clone().oneshot(Request::builder().uri(&uri)
+            .header("authorization", "Bearer fixture-owner").body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(response.status(), expected, "{uri}");
+    }
+}
