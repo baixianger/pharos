@@ -730,18 +730,22 @@ impl SessionCreate {
         }
         frame.render_widget(Paragraph::new(super::single_line(&self.path)), rows[1]);
         self.list = rows[2];
+        let shortcut = |i: usize| {
+            let n = i.saturating_sub(self.list_offset) + 1;
+            if n <= 9 { format!("{n} ") } else { "  ".to_string() }
+        };
         let entries: Vec<String> = match self.step {
             Step::Directory if self.root_picker => self
                 .roots
                 .iter()
                 .enumerate()
-                .map(|(i, path)| format!("{} {}", i.saturating_sub(self.list_offset) + 1, super::single_line(path)))
+                .map(|(i, path)| format!("{}{}", shortcut(i), super::single_line(path)))
                 .collect(),
             Step::Directory => self
                 .entries
                 .iter()
                 .enumerate()
-                .map(|(i, (n, _))| format!("{} {}", i.saturating_sub(self.list_offset) + 1, super::single_line(n)))
+                .map(|(i, (n, _))| format!("{}{}", shortcut(i), super::single_line(n)))
                 .collect(),
             Step::Agent => self
                 .agents
@@ -749,8 +753,8 @@ impl SessionCreate {
                 .enumerate()
                 .map(|(i, (name, auth))| {
                     format!(
-                        "{} {} · {}{}",
-                        i.saturating_sub(self.list_offset) + 1,
+                        "{}{} · {}{}",
+                        shortcut(i),
                         super::single_line(name),
                         auth,
                         if self.selected_agent.as_ref() == Some(name) {
@@ -963,7 +967,16 @@ mod tests {
         ui.visible = true;
         ui.step = Step::Agent;
         ui.agents = (0..12).map(|i| (format!("agent{i}"), "unknown".into())).collect();
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        terminal.draw(|f| ui.draw(f, f.area())).unwrap();
+        let text: String = terminal.backend().buffer().content().iter().map(|c| c.symbol()).collect();
+        assert!(text.contains("9 agent8"));
+        assert!(text.contains("  agent9"));
+        assert!(!text.contains("10 agent9"));
         ui.list_offset = 10;
+        terminal.draw(|f| ui.draw(f, f.area())).unwrap();
+        let text: String = terminal.backend().buffer().content().iter().map(|c| c.symbol()).collect();
+        assert!(text.contains("1 agent10"));
         ui.handle(&Event::Key(crossterm::event::KeyEvent::new(KeyCode::Char('1'), crossterm::event::KeyModifiers::NONE)));
         assert_eq!(ui.selected_agent.as_deref(), Some("agent10"));
     }
