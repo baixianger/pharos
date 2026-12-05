@@ -835,11 +835,12 @@ async fn durable_join_survives_failed_activation_and_replayed_contact_cannot_res
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ordinary_bonjour_discovery_does_not_enroll_or_select_routes() {
-    let _ = tracing_subscriber::fmt()
+    let initialized = tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::new("off,pharos_lan_probe=debug"))
         .with_ansi(false)
         .without_time()
-        .try_init();
+        .try_init().is_ok();
+    eprintln!("fixture_lan_probe_subscriber_initialized={initialized}");
     let root = tempfile::tempdir().unwrap();
     let a = root.path().join("a");
     let b = root.path().join("b");

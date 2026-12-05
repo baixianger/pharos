@@ -39,8 +39,8 @@ CLI 精简构建的完整适用测试此前 177 项通过，1 项桌面权限检
 
 | 组件 | 实现方 | 参考与决策 | 回归检查 | 状态与证据 |
 |---|---|---|---|---|
-| Node 专用只读 TLS | `pharos-iroh::MeshTcpEndpoint::bind_node_read` | **adopt now** 复用已登记机器密钥，固定独立 ALPN；[ADR-0023 §10](adr/0023-desktop-client-and-local-first-data-routing.md) | mTLS、陌生密钥、双向协议隔离、旧协议授权撤销、handler deadline | **passed** 7 项本机真实 TLS 检查；[日志](../internal/evidence/lan-routing-20261205/transport-tests.log)。物理双机与原生 Windows 运行 **unverified** |
-| 账户与机器绑定 | Server Node peer-authorization + Node fresh verifier | **adopt now** exact origin/tenant/principal，双方 active enrollment/membership；无管理员或共享权限例外 | 跨账户、撤销、重登记、旧凭据、重复机器身份、两后端一致性 | **passed** SQLite HTTP 与真实 Server/Node/TLS 联合拒绝测试；[联合日志](../internal/evidence/lan-routing-20261205/backend-lan-joint-latest.log)。PostgreSQL 18 实测 **unverified**；驱动保护测试 17 项通过。新增 `PgNodePeerReader` 独立验收；旧 catalog/ACL 封印与原初始化源码逐字保持，原测量门禁单测通过，不能用旧 receipt 证明新查询 |
+| Node 专用只读 TLS | `pharos-iroh::MeshTcpEndpoint::bind_node_read` | **adopt now** 复用已登记机器密钥，固定独立 ALPN；[ADR-0023 §10](adr/0023-desktop-client-and-local-first-data-routing.md) | mTLS、陌生密钥、双向协议隔离、旧协议授权撤销、handler deadline | **passed** 7 项本机真实 TLS 检查；[日志](../internal/evidence/lan-routing-20261205/transport-tests.log)。Windows/macOS/Linux 原生 TLS 回归通过，见下方产物审计；物理双机 **unverified** |
+| 账户与机器绑定 | Server Node peer-authorization + Node fresh verifier | **adopt now** exact origin/tenant/principal，双方 active enrollment/membership；无管理员或共享权限例外 | 跨账户、撤销、重登记、旧凭据、重复机器身份、两后端一致性 | **passed** SQLite HTTP 与真实 Server/Node/TLS 联合拒绝测试；[联合日志](../internal/evidence/lan-routing-20261205/backend-lan-joint-latest.log)。新增 `PgNodePeerReader` 在 PostgreSQL 18 独立实测通过，见下方 ded 证据；旧 catalog/ACL 封印与原初始化源码逐字保持，不能用旧 receipt 证明新查询 |
 | Node/TUI LAN 路由 | Node-owned listener / mDNS profile / local owner API / TUI picker | **adopt now** 只读、来源明确、拒绝后不换路；[TUI](tui.md) | discovery 提示与授权分离、Session/Machine/History、切换时旧响应丢弃 | **passed** CLI 160 项及 Node LAN 3 项本机测试；[CLI 日志](../internal/evidence/lan-routing-20261205/cli-full-tests.log)、[Node 日志](../internal/evidence/lan-routing-20261205/node-lan-tests-final.log)。单 Mac 真实 mDNS 双端发现通过，[回执](../internal/evidence/lan-routing-20261205/node-read-mdns-probe.json)。固定 CLI `8ee4c1ac…` 对已安装 2.0.2 的真实 PTY 通过：旧 Node 的 `LAN unsupported`、本机读和鼠标可用、云请求为零；[回执](../internal/evidence/lan-routing-20261205/tui-legacy-node-pty-02.json)。物理双机和新 LAN 路径 TUI 联动 **unverified**；安装中的 2.0.2 不含该功能 |
 
 `ded0839d` 原生 CI：Linux PostgreSQL 18 的 Node peer 回归 1 项通过、阶段完成并清理成功；Windows 原生 CLI 105 项、owned-child 2 项、实际路径授权及 TLS 2 项通过。macOS pairing 激活失败，根因未知，typed read_local 的结果仍不确定；不得称为已修复。[结果](../internal/evidence/lan-routing-20261205/ci-ded-lan-acceptance.json)。这些结果不替代物理双机或 Linux→Windows 全链路验收。
@@ -51,7 +51,11 @@ CLI 精简构建的完整适用测试此前 177 项通过，1 项桌面权限检
 
 固定 `a96d3c04` 候选已在旧 Node 2.0.2 上通过真实 PTY 的准备接口失败显示、阻止创建、Machine 继续可用和终端恢复，云请求及消息为零（[回执](../internal/evidence/lan-routing-20261205/session-create-legacy-pty-03.json)）。当前工具两次 `launchctl bootout` 在改动服务前返回 I/O 错误，旧 PID 99889 和身份文件未变（[回执](../internal/evidence/lan-routing-20261205/session-create-live-04.json)）。完整的新 Node/TUI 创建验收待普通终端运行。
 
-完整 typed Node 链本机已通过；`a96d3c04` 的 GitHub macOS typed 也实际 1/1 通过，但整体 job 随新 head 取消，不能算该 job 全绿（[逐步审计](../internal/evidence/lan-routing-20261205/ci-a96-macos-audit.json)）。同轮 Bonjour 首次激活发生 HTTP transport 错误；独立重跑公告成功、窗口结束但候选为零，根因未知。下一轮仅增加固定的传输类别及发现/解析/接受/过滤日志，保持原窗口、断言和授权；另补三个准备接口对缺失/错误凭据的 401 回归，本机通过，三平台执行待当前 head CI。
+`2e056725` 的三平台原生客户端与 OpenAPI CI 通过；三个准备接口对缺失/错误凭据的 401 回归均实际 1/1 通过，Linux 服务验收再次通过，登出及物理重启未测（[产物审计](../internal/evidence/lan-routing-20261205/ci-2e-native-audit.json)）。本机 CLI 后续 171 项通过、2 项忽略，包含 TUI 滚动后快捷键与提示一致的检查（[日志](../internal/evidence/lan-routing-20261205/cli-final-console.log)）。
+
+完整 typed Node 链本机及 `2e056725` 的 GitHub macOS 均实际 1/1 通过；同一 macOS job 的 Bonjour 检查仍失败，不能算完整 CI 全绿。日志首次确认至少收到一条 `service_resolved`，随后 `candidate_rejected`；尚不知该广播是否来自预期 B，不能归因于 CI 完全禁用 multicast。独立复跑则在激活时发生 HTTP transport 错误（[审计](../internal/evidence/lan-routing-20261205/ci-2e-macos-audit.json)）。后续诊断仅增加固定过滤原因和浏览起止信号，保持原窗口、断言和授权。本机实际 UDP 5353 的旧 profile 浏览、取消及关闭 1/1 通过（[回执](../internal/evidence/lan-routing-20261205/legacy-mdns-pro-current/bonjour-core-proof.json)），不替代 GitHub 或物理双机验收。
+
+过滤原因诊断的本机回归为 5 项通过、1 项按声明忽略；随后显式执行真实 UDP 5353 检查 1/1 通过（[回执](../internal/evidence/lan-routing-20261205/legacy-mdns-pro-reasons/bonjour-core-proof.json)）。完整旧配对复验仍失败：激活返回 `mesh_runtime_unavailable`、另有激活等待超时，根因未定；当前已安装 Node 的 PID 与身份未改动（[日志](../internal/evidence/lan-routing-20261205/pairing-reason-native-pro.log)）。这些独立检查不能互相代替。
 
 ORCA 参考选择为 [stablyai/orca](https://github.com/stablyai/orca)，依据功能匹配，用户未给出明确仓库。保留逐设备授权与 runtime 持有会话的原则；其 [LAN 无云登录配对](https://orca.dev/docs/mobile)不满足 Pharos 本次同账户约束，不直接照搬。三路独立研究见 [内部报告](../internal/reviews/2026-12-05_orca-lan-research.md)。
 

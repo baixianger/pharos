@@ -147,32 +147,56 @@ fn advertisement_for(
     };
     Ok((ad, info))
 }
+#[cfg(test)]
 fn candidate_for(info: &ResolvedService, service_type: &str, wire: &str) -> Option<LanCandidate> {
-    if !info.ty_domain.eq_ignore_ascii_case(service_type)
-        || info.get_port() == 0
-        || info.get_property_val_str("wire")? != wire
-        || info.get_property_val_str("version")? != "1"
-    {
-        return None;
+    candidate_with_reason(info, service_type, wire).ok()
+}
+
+fn candidate_with_reason(
+    info: &ResolvedService,
+    service_type: &str,
+    wire: &str,
+) -> Result<LanCandidate, &'static str> {
+    if !info.ty_domain.eq_ignore_ascii_case(service_type) {
+        return Err("type");
     }
-    let machine = info.get_property_val_str("machine")?;
+    if info.get_port() == 0 {
+        return Err("port");
+    }
+    if info.get_property_val_str("wire") != Some(wire) {
+        return Err("wire");
+    }
+    if info.get_property_val_str("version") != Some("1") {
+        return Err("version");
+    }
+    let machine = info.get_property_val_str("machine").ok_or("machine")?;
     if !valid_machine(machine) {
-        return None;
+        return Err("machine");
     }
-    let endpoint: crate::EndpointId = info.get_property_val_str("endpoint")?.parse().ok()?;
-    let instance = uuid::Uuid::parse_str(info.get_property_val_str("instance")?).ok()?;
-    let family = info.get_property_val_str("af")?;
+    let endpoint: crate::EndpointId = info
+        .get_property_val_str("endpoint")
+        .ok_or("endpoint")?
+        .parse()
+        .map_err(|_| "endpoint")?;
+    let instance = uuid::Uuid::parse_str(info.get_property_val_str("instance").ok_or("instance")?)
+        .map_err(|_| "instance")?;
+    let family = info.get_property_val_str("af").ok_or("af")?;
     if !matches!(family, "4" | "6") {
-        return None;
+        return Err("af");
     }
     let hostname = info.get_hostname();
     if hostname.len() > 253 || !hostname.to_ascii_lowercase().ends_with(".local.") {
-        return None;
+        return Err("hostname");
     }
     let mut addresses = BTreeSet::new();
     for address in info.get_addresses() {
         let value = address.to_string();
-        let ip: IpAddr = value.split('%').next()?.parse().ok()?;
+        let ip: IpAddr = value
+            .split('%')
+            .next()
+            .ok_or("address")?
+            .parse()
+            .map_err(|_| "address")?;
         if !ip.is_loopback()
             && !ip.is_unspecified()
             && !ip.is_multicast()
@@ -182,9 +206,9 @@ fn candidate_for(info: &ResolvedService, service_type: &str, wire: &str) -> Opti
         }
     }
     if addresses.is_empty() || addresses.len() > 32 {
-        return None;
+        return Err("address");
     }
-    Some(LanCandidate {
+    Ok(LanCandidate {
         machine_id: machine.into(),
         endpoint_id: endpoint.to_string(),
         instance_id: instance.to_string(),
@@ -340,6 +364,7 @@ impl LanDiscovery {
             .daemon
             .browse(self.service_type)
             .map_err(|_| LanDiscoveryError::Network)?;
+        tracing::debug!(target: "pharos_lan_probe", "browse_started");
         self.observing.store(true, Ordering::Release);
         let _lease = BrowseLease {
             daemon: &self.daemon,
@@ -357,14 +382,17 @@ impl LanDiscovery {
                 }
                 Ok(Ok(ServiceEvent::ServiceResolved(service))) => {
                     tracing::debug!(target: "pharos_lan_probe", "service_resolved");
-                    if let Some(row) = candidate_for(&service, self.service_type, self.wire) {
-                        tracing::debug!(target: "pharos_lan_probe", "candidate_accepted");
-                        seen.insert(row.service_name.clone(), row);
-                        if seen.len() > 128 {
-                            return Err(LanDiscoveryError::Limit);
+                    match candidate_with_reason(&service, self.service_type, self.wire) {
+                        Ok(row) => {
+                            tracing::debug!(target: "pharos_lan_probe", "candidate_accepted");
+                            seen.insert(row.service_name.clone(), row);
+                            if seen.len() > 128 {
+                                return Err(LanDiscoveryError::Limit);
+                            }
                         }
-                    } else {
-                        tracing::debug!(target: "pharos_lan_probe", "candidate_rejected");
+                        Err(reason) => {
+                            tracing::debug!(target: "pharos_lan_probe", reason, "candidate_rejected")
+                        }
                     }
                 }
                 Ok(Ok(ServiceEvent::ServiceRemoved(_, name))) => {
@@ -381,6 +409,7 @@ impl LanDiscovery {
             return Err(LanDiscoveryError::Network);
         }
         let mut candidates: Vec<_> = seen.into_values().collect();
+        tracing::debug!(target: "pharos_lan_probe", candidate_count = candidates.len(), "browse_finished");
         mark_conflicts(&mut candidates);
         Ok(LanObservation {
             source: "bonjour",
@@ -512,10 +541,30 @@ mod tests {
         }
         let mut info = sample("owner", &endpoint, uuid::Uuid::new_v4());
         info.port = 0;
+        assert_eq!(
+            candidate_with_reason(&info, LAN_SERVICE_TYPE, LEGACY_WIRE).unwrap_err(),
+            "port"
+        );
         assert!(candidate(&info).is_none());
         info = sample("owner", &endpoint, uuid::Uuid::new_v4());
         info.ty_domain = "_other._tcp.local.".into();
+        assert_eq!(
+            candidate_with_reason(&info, LAN_SERVICE_TYPE, LEGACY_WIRE).unwrap_err(),
+            "type"
+        );
         assert!(candidate(&info).is_none());
+        let mut info = sample("owner", &endpoint, uuid::Uuid::new_v4());
+        info.host = "invalid.example.".into();
+        assert_eq!(
+            candidate_with_reason(&info, LAN_SERVICE_TYPE, LEGACY_WIRE).unwrap_err(),
+            "hostname"
+        );
+        info = sample("owner", &endpoint, uuid::Uuid::new_v4());
+        info.addresses.clear();
+        assert_eq!(
+            candidate_with_reason(&info, LAN_SERVICE_TYPE, LEGACY_WIRE).unwrap_err(),
+            "address"
+        );
     }
     #[test]
     fn duplicated_device_claims_are_observable_not_merged_into_a_trusted_owner() {
