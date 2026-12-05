@@ -52,7 +52,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          cargo +1.95.0 test --locked -p pharos-http --lib services::real_session::worktree::tests 2>&1 | tee "$RUNNER_TEMP/session-worktree.log"
+          cargo +1.95.0 test --locked -p pharos-http --test session_worktree 2>&1 | tee "$RUNNER_TEMP/session-worktree.log"
           cargo +1.95.0 test --locked -p pharos-http --test node_creation_prepare 2>&1 | tee "$RUNNER_TEMP/session-prepare.log"
       - name: Build full CLI and Node and exercise update behavior
         working-directory: rust
@@ -190,7 +190,7 @@ jobs:
       - name: Verify native Git worktree creation
         shell: pwsh
         run: |
-          cargo +1.95.0 test --locked --manifest-path rust/Cargo.toml -p pharos-http --lib services::real_session::worktree::tests 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/windows-session-worktree.log"
+          cargo +1.95.0 test --locked --manifest-path rust/Cargo.toml -p pharos-http --test session_worktree 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/windows-session-worktree.log"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo +1.95.0 test --locked --manifest-path rust/Cargo.toml -p pharos-http --test node_creation_prepare 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/windows-session-prepare.log"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
