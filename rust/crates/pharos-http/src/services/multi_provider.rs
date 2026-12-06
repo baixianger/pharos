@@ -27,6 +27,13 @@ pub struct MultiProviderAdapter {
 }
 
 impl MultiProviderAdapter {
+    fn register_bound(&mut self, session_id: &str, adapter: Box<dyn SessionAdapter>, started: StartedSession) -> StartedSession {
+        let key = format!("codex-bound:{}", uuid::Uuid::new_v4());
+        self.instance_sessions.insert(session_id.to_owned(), (key.clone(), started.session_id));
+        self.session_owners.insert(session_id.to_owned(), key.clone());
+        self.adapters.insert(key, adapter);
+        StartedSession { session_id: session_id.to_owned(), vendor_thread_id: started.vendor_thread_id }
+    }
     pub fn new(
         adapters: HashMap<String, Box<dyn SessionAdapter>>,
         default_provider: impl Into<String>,
@@ -194,6 +201,17 @@ where
 }
 
 impl SessionAdapter for MultiProviderAdapter {
+    fn resume_source_bound_for(
+        &mut self, session_id: &str, request: StartSessionRequest, native_id: &str,
+        home: &std::path::Path, source: &std::path::Path, cwd: &std::path::Path,
+    ) -> Result<StartedSession, AdapterError> {
+        if !self.adapters.contains_key("codex") || self.session_owners.contains_key(session_id) {
+            return Err(AdapterError::new("Codex session is unavailable or already owned").with_code("unsupportedOperation"));
+        }
+        let mut adapter = pharos_codex_adapter::CodexSessionAdapter::connect_stdio_existing_home(home)?;
+        let started = adapter.resume_source_bound(request, native_id, home, source, cwd)?;
+        Ok(self.register_bound(session_id, Box::new(adapter), started))
+    }
     fn is_disconnected(&mut self, session_id: &str) -> bool {
         let native = self.native_for(session_id);
         self.adapter_for_session_mut(session_id)
@@ -417,16 +435,29 @@ impl SessionAdapter for MultiProviderAdapter {
 
     fn take_progress_updates(&mut self) -> Vec<(String, SessionProgress)> {
         let mut out = Vec::new();
-        for adapter in self.adapters.values_mut() {
-            out.extend(adapter.take_progress_updates());
+        for key in self.adapters.keys().cloned().collect::<Vec<_>>() {
+            let updates = self.adapters.get_mut(&key).map(|a| a.take_progress_updates()).unwrap_or_default();
+            for (id, progress) in updates {
+                out.push((self.public_for(&key, &id).unwrap_or(id), progress));
+            }
         }
         out
     }
 
     fn take_surface_ingest(&mut self) -> Vec<pharos_api::SurfaceIngestItem> {
         let mut out = Vec::new();
-        for adapter in self.adapters.values_mut() {
-            out.extend(adapter.take_surface_ingest());
+        for key in self.adapters.keys().cloned().collect::<Vec<_>>() {
+            let items = self.adapters.get_mut(&key).map(|a| a.take_surface_ingest()).unwrap_or_default();
+            for mut item in items {
+                let id = match &mut item {
+                    pharos_api::SurfaceIngestItem::Event(event) => &mut event.session_id,
+                    pharos_api::SurfaceIngestItem::TerminalOutput { session_id, .. }
+                    | pharos_api::SurfaceIngestItem::CommandOutput { session_id, .. }
+                    | pharos_api::SurfaceIngestItem::Artifact { session_id, .. } => session_id,
+                };
+                if let Some(public) = self.public_for(&key, id) { *id = public; }
+                out.push(item);
+            }
         }
         out
     }
@@ -483,8 +514,9 @@ impl SessionAdapter for MultiProviderAdapter {
         archived: bool,
         stop_activity: bool,
     ) -> Result<(), AdapterError> {
+        let native = self.native_for(session_id);
         self.adapter_for_session_mut(session_id)?
-            .set_archived(session_id, archived, stop_activity)
+            .set_archived(&native, archived, stop_activity)
     }
 
     fn supports_resume(&self) -> bool {
@@ -537,8 +569,9 @@ impl SessionAdapter for MultiProviderAdapter {
     }
 
     fn native_session_id(&self, session_id: &str) -> Option<String> {
-        if let Some((_, native)) = self.instance_sessions.get(session_id) {
-            return Some(native.clone());
+        if let Some((owner, adapter_session_id)) = self.instance_sessions.get(session_id) {
+            return self.adapters.get(owner).and_then(|a| a.native_session_id(adapter_session_id))
+                .or_else(|| Some(adapter_session_id.clone()));
         }
         let provider = self.resolve_provider(session_id).ok()?;
         self.adapters.get(&provider)?.native_session_id(session_id)
@@ -549,8 +582,10 @@ impl SessionAdapter for MultiProviderAdapter {
         session_id: &str,
         confirm_session_id: &str,
     ) -> Result<bool, AdapterError> {
+        let native = self.native_for(session_id);
+        let confirmation = if confirm_session_id == session_id { native.as_str() } else { confirm_session_id };
         self.adapter_for_session_mut(session_id)?
-            .delete_session(session_id, confirm_session_id)
+            .delete_session(&native, confirmation)
     }
 
     fn close(&mut self) {
@@ -633,8 +668,17 @@ mod tests {
         fn read_turns(&mut self, _session_id: &str) -> Result<Vec<TurnOutcome>, AdapterError> {
             Ok(Vec::new())
         }
+        fn take_progress_updates(&mut self) -> Vec<(String, SessionProgress)> {
+            if self.label == "bound" { vec![("bound-local".into(), SessionProgress {goal:None,todos:vec![]})] } else { vec![] }
+        }
+        fn take_surface_ingest(&mut self) -> Vec<pharos_api::SurfaceIngestItem> {
+            if self.label == "bound" { vec![pharos_api::SurfaceIngestItem::TerminalOutput {session_id:"bound-local".into(),stream_id:"stream".into(),chunk:vec![]}] } else { vec![] }
+        }
         fn supports_resume(&self) -> bool {
             true
+        }
+        fn native_session_id(&self, session_id: &str) -> Option<String> {
+            (self.label == "bound" && session_id == "bound-local").then(|| "native".into())
         }
         fn resume_session(
             &mut self,
@@ -647,6 +691,24 @@ mod tests {
             })
         }
         fn close(&mut self) {}
+    }
+
+    #[test]
+    fn bound_session_uses_its_own_adapter_for_send_and_control() {
+        let adapters: HashMap<String, Box<dyn SessionAdapter>> = HashMap::from([
+            ("codex".into(), Box::new(StubAdapter {kind:AdapterKind::Codex,label:"shared"}) as Box<dyn SessionAdapter>),
+        ]);
+        let mut router = MultiProviderAdapter::new(adapters, "codex");
+        router.register_bound("public", Box::new(StubAdapter {kind:AdapterKind::Codex,label:"bound"}), StartedSession {session_id:"bound-local".into(),vendor_thread_id:"native".into()});
+        let turn = router.send_prompt("public", "fixture", PromptMode::Queue).unwrap();
+        assert_eq!(turn.session_id, "public");
+        assert_eq!(turn.turn_id, "turn-bound");
+        assert_eq!(router.wait_turn("public", "t", Duration::ZERO).unwrap().assistant_text, "bound");
+        assert_eq!(router.interrupt("public").unwrap().session_id, "public");
+        assert!(router.read_turns("public").unwrap().is_empty());
+        assert_eq!(router.native_session_id("public").as_deref(), Some("native"));
+        assert_eq!(router.take_progress_updates()[0].0, "public");
+        assert!(matches!(&router.take_surface_ingest()[0], pharos_api::SurfaceIngestItem::TerminalOutput {session_id, ..} if session_id == "public"));
     }
 
     #[test]

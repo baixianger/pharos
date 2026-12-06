@@ -110,6 +110,19 @@ pub enum NativeReplyDelivery {
 }
 
 pub trait SessionAdapter: Send {
+    /// Attempt source-verified recovery on a dedicated provider connection.
+    /// Callers must hold the delivery gate and a durable request claim.
+    fn resume_source_bound_for(
+        &mut self,
+        _session_id: &str,
+        _request: StartSessionRequest,
+        _native_id: &str,
+        _home: &std::path::Path,
+        _source: &std::path::Path,
+        _cwd: &std::path::Path,
+    ) -> Result<StartedSession, AdapterError> {
+        Err(AdapterError::new("source-bound recovery unavailable").with_code("unsupportedOperation"))
+    }
     fn kind(&self) -> AdapterKind;
     fn manifest(&self) -> AdapterManifest;
 
