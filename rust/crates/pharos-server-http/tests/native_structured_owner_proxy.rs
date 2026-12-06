@@ -72,8 +72,7 @@ impl OwnerProxy {
                     }
                     Err(_) => break,
                 };
-                client.set_read_timeout(Some(Duration::from_secs(5))).ok();
-                client.set_write_timeout(Some(Duration::from_secs(5))).ok();
+                if prepare_client(&client).is_err() { continue; }
                 let Some(request) = read_request(&mut client) else {
                     if observe { eprintln!("fixture_owner_transport=request_read_failed"); }
                     continue;
@@ -168,6 +167,13 @@ impl OwnerProxy {
             thread: Some(thread),
         })
     }
+}
+
+fn prepare_client(client: &TcpStream) -> std::io::Result<()> {
+    // macOS may inherit O_NONBLOCK from the listener; read timeouts do not clear it.
+    client.set_nonblocking(false)?;
+    client.set_read_timeout(Some(Duration::from_secs(5)))?;
+    client.set_write_timeout(Some(Duration::from_secs(5)))
 }
 impl Drop for OwnerProxy {
     fn drop(&mut self) {
@@ -349,6 +355,34 @@ fn read_request(client: &mut TcpStream) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn accepted_client_waits_for_delayed_header_and_body() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        let (mut accepted, _) = loop {
+            match listener.accept() {
+                Ok(pair) => break pair,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock && std::time::Instant::now() < deadline => thread::yield_now(),
+                Err(error) => panic!("accept failed: {error}"),
+            }
+        };
+        prepare_client(&accepted).unwrap();
+        let (started_tx, started_rx) = mpsc::channel();
+        let (result_tx, result_rx) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            started_tx.send(()).unwrap();
+            result_tx.send(read_request(&mut accepted)).unwrap();
+        });
+        started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(matches!(result_rx.recv_timeout(Duration::from_millis(100)), Err(mpsc::RecvTimeoutError::Timeout)));
+        client.write_all(b"POST /fixture HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\n\r\n").unwrap();
+        assert!(matches!(result_rx.recv_timeout(Duration::from_millis(100)), Err(mpsc::RecvTimeoutError::Timeout)));
+        client.write_all(b"{}").unwrap();
+        assert!(result_rx.recv_timeout(Duration::from_secs(2)).unwrap().unwrap().ends_with(b"{}"));
+        worker.join().unwrap();
+    }
     #[test]
     fn response_framing_controls() {
         assert_framing_controls();
