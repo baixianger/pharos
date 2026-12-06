@@ -29,9 +29,11 @@ pub struct StdioAppServer {
     /// HITL contract.
     native_questions: Vec<(Value, String, Value)>,
     next_id: u64,
+    request_timeout: Duration,
 }
 
 impl StdioAppServer {
+    pub fn is_disconnected(&mut self) -> bool { !matches!(self.child.try_wait(), Ok(None)) }
     pub fn connect(executable: &Path) -> Result<Self, AdapterError> {
         Self::connect_with_env(executable, None)
     }
@@ -40,13 +42,19 @@ impl StdioAppServer {
         executable: &Path,
         extra_env: Option<&[(String, String)]>,
     ) -> Result<Self, AdapterError> {
-        Self::connect_with_env_stderr(executable, extra_env, None)
+        Self::connect_with_env_stderr(executable, extra_env, None, Duration::from_secs(120))
+    }
+
+    /// Dedicated bounded connection for short metadata-only probes.
+    pub fn connect_with_env_timeout(executable: &Path, extra_env: Option<&[(String, String)]>, timeout: Duration) -> Result<Self, AdapterError> {
+        Self::connect_with_env_stderr(executable, extra_env, None, timeout)
     }
 
     fn connect_with_env_stderr(
         executable: &Path,
         extra_env: Option<&[(String, String)]>,
         stderr_log: Option<&Path>,
+        request_timeout: Duration,
     ) -> Result<Self, AdapterError> {
         let mut command = Command::new(executable);
         command
@@ -110,6 +118,7 @@ impl StdioAppServer {
             notifications: VecDeque::new(),
             native_questions: Vec::new(),
             next_id: 1,
+            request_timeout,
         };
         server.request(
             Value::from("pharos-initialize"),
@@ -131,6 +140,7 @@ impl StdioAppServer {
             &self.executable,
             self.extra_env.as_deref(),
             self.stderr_log.as_deref(),
+            self.request_timeout,
         )
     }
 
@@ -144,6 +154,7 @@ impl StdioAppServer {
             executable,
             Some(&[("CODEX_HOME".to_string(), codex_home.display().to_string())]),
             Some(&stderr_log),
+            Duration::from_secs(120),
         )
     }
 
@@ -319,7 +330,7 @@ impl AppServerTransport for StdioAppServer {
             id
         };
         self.write_request(&id, method, params)?;
-        let deadline = Duration::from_secs(120);
+        let deadline = self.request_timeout;
         let started = Instant::now();
         loop {
             let remaining = deadline.saturating_sub(started.elapsed());
@@ -395,7 +406,32 @@ mod tests {
             notifications: VecDeque::new(),
             native_questions: Vec::new(),
             next_id: 1,
+            request_timeout: Duration::from_secs(120),
         }
+    }
+
+    #[test]
+    fn metadata_request_obeys_its_own_deadline() {
+        let mut server = pipe_server("exec sleep 2");
+        server.request_timeout = Duration::from_millis(50);
+        let started = Instant::now();
+        assert!(server.request(json!("probe"), "thread/read", json!({})).is_err());
+        assert!(started.elapsed() < Duration::from_millis(500));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn metadata_initialization_obeys_deadline() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("pharos-probe-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("codex");
+        std::fs::write(&path, "#!/bin/sh\nexec sleep 2\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let started = Instant::now();
+        assert!(StdioAppServer::connect_with_env_timeout(&path, None, Duration::from_millis(50)).is_err());
+        assert!(started.elapsed() < Duration::from_millis(500));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -543,6 +579,7 @@ mod tests {
             notifications: VecDeque::new(),
             native_questions: Vec::new(),
             next_id: 1,
+            request_timeout: Duration::from_secs(120),
         };
         let post_err = server
             .request(Value::Null, "turn/start", json!({}))

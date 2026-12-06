@@ -414,7 +414,7 @@ impl LifecycleStore {
             usize::try_from(value).map_err(|_| SessionError::Storage("invalid blocker count".into()))
         };
         let mut total = count("SELECT count(*) FROM session_queue")?;
-        for sql in ["SELECT count(*) FROM session_request_receipts WHERE state <> 'terminal'", "SELECT count(*) FROM session_interrupt_operations WHERE state <> 'terminal'"] {
+        for sql in ["SELECT count(*) FROM session_request_receipts WHERE state NOT IN ('terminal','not_dispatched')", "SELECT count(*) FROM session_interrupt_operations WHERE state <> 'terminal'"] {
             total = total.checked_add(count(sql)?).ok_or_else(|| SessionError::Storage("blocker count overflow".into()))?;
         }
         let mut statement = conn.prepare("SELECT turn_json FROM session_turn_history").map_err(|_| SessionError::Storage("client update turn query failed".into()))?;
@@ -1237,6 +1237,14 @@ impl LifecycleStore {
         let conn = self.conn.lock().map_err(|_| SessionError::new("lifecycle db lock poisoned"))?;
         let n = conn.execute("UPDATE session_request_receipts SET state=?3,turn_json=?4 WHERE session_id=?1 AND request_id=?2", params![session,request,state,json]).map_err(|e| SessionError::Storage(e.to_string()))?;
         if n != 1 { return Err(SessionError::Storage("request receipt missing".into())); }
+        Ok(())
+    }
+
+    /// Only call while this process proves it has not entered provider send.
+    pub fn mark_session_not_dispatched(&self, session: &str, request: &str) -> Result<(), SessionError> {
+        let conn = self.conn.lock().map_err(|_| SessionError::new("lifecycle db lock poisoned"))?;
+        let n = conn.execute("UPDATE session_request_receipts SET state='not_dispatched' WHERE session_id=?1 AND request_id=?2 AND state='accepted'", params![session, request]).map_err(|e| SessionError::Storage(e.to_string()))?;
+        if n != 1 { return Err(SessionError::Storage("request was not in accepted state".into())); }
         Ok(())
     }
 
@@ -2301,6 +2309,28 @@ mod tests {
         assert_eq!(store.client_update_blockers().unwrap(), 1);
         store.update_session_request("s", "r", "terminal", None).unwrap();
         assert_eq!(store.client_update_blockers().unwrap(), 0);
+    }
+
+    #[test]
+    fn not_dispatched_unblocks_update_but_retains_replay_fence() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("node.sqlite");
+        let store = super::LifecycleStore::open_node_path(&path).unwrap();
+        assert!(store.admit_session_request("s", "r", "f").unwrap());
+        assert_eq!(store.client_update_blockers().unwrap(), 1);
+        store.mark_session_not_dispatched("s", "r").unwrap();
+        assert_eq!(store.client_update_blockers().unwrap(), 0);
+        assert!(!store.admit_session_request("s", "r", "f").unwrap());
+        assert!(store.mark_session_not_dispatched("s", "r").is_err());
+        assert!(store.admit_session_request("s", "running", "f").unwrap());
+        store.update_session_request("s", "running", "running", None).unwrap();
+        assert!(store.mark_session_not_dispatched("s", "running").is_err());
+        assert_eq!(store.client_update_blockers().unwrap(), 1);
+        drop(store);
+        let store = super::LifecycleStore::open_node_path(&path).unwrap();
+        assert_eq!(store.session_request("s", "r").unwrap().unwrap().0, "not_dispatched");
+        assert_eq!(store.client_update_blockers().unwrap(), 1);
+        assert!(!store.admit_session_request("s", "r", "f").unwrap());
     }
 
     use super::*;

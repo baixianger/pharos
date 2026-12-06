@@ -233,6 +233,13 @@ impl Drop for ClientUpdateOutcome<'_> {
     }
 }
 
+struct NotDispatchedGuard<'a> { store: &'a LifecycleStore, session: &'a str, request: &'a str, armed: bool }
+impl Drop for NotDispatchedGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed { let _ = self.store.mark_session_not_dispatched(self.session, self.request); }
+    }
+}
+
 /// A fair adapter lock keeps concurrent turn waits from starving questions,
 /// replies and interrupts; goals, lifecycle and events remain separate.
 pub struct AdapterSessionService {
@@ -318,6 +325,9 @@ impl AdapterSessionService {
                 ));
             }
         }
+        let mut not_dispatched = bound.and_then(|_| request.request_id.as_deref()).map(|id| NotDispatchedGuard {
+            store: &self.lifecycle, session: session_id, request: id, armed: true,
+        });
         let _active_request = if let Some(request_id) = request.request_id.as_ref() {
             if request_id.is_empty() {
                 return Err(SessionError::new("empty request id"));
@@ -380,6 +390,7 @@ impl AdapterSessionService {
         // A failed or interrupted submission can have reached the provider even
         // when no durable receipt was written (for example, an unkeyed send).
         let mut update_outcome = ClientUpdateOutcome { latch: &self.client_update_uncertain, completed: false };
+        if let Some(guard) = not_dispatched.as_mut() { guard.armed = false; }
         let send_result = {
             let mut adapter = self.adapter.lock();
             adapter.send_prompt(&adapter_sid, &request.text, PromptMode::Queue)
@@ -990,7 +1001,7 @@ impl AdapterSessionService {
         {
             return Err(SessionError::new("cannot prove Claude session was never submitted"));
         }
-        let mut update_outcome = ClientUpdateOutcome { latch: &self.client_update_uncertain, completed: false };
+        let mut update_outcome = ClientUpdateOutcome { latch: &self.client_update_uncertain, completed: bound.is_some() };
         let (started, observed_native) = {
             let mut adapter = self.adapter.lock();
             let request = StartSessionRequest {
@@ -3655,6 +3666,7 @@ mod tests {
         let uncertain = crate::lifecycle_store::NativeSessionBinding {session_id:other.into(),provider:"codex".into(),native_id:"other".into(),home:"/fixture-unknown".into(),source_path:"/fixture-unknown/sessions/source".into(),cwd:"/repo".into()};
         let req = SendSessionMessageRequest {text:"fixture".into(),request_id:Some("uncertain".into())};
         assert!(service.send_source_bound_message(other, req.clone(), &uncertain).is_err());
+        assert_eq!(service.request_receipt(other, "uncertain").unwrap().unwrap().0, "not_dispatched");
         assert!(matches!(service.send_source_bound_message(other, req.clone(), &uncertain), Err(SessionError::IdempotencyConflict(_))));
         assert_eq!(resumed.lock().unwrap().as_slice(), ["native", "other"]);
         store.upsert_discovered_session(&crate::DiscoveredSessionRecord {
@@ -3666,15 +3678,48 @@ mod tests {
         let bound = crate::lifecycle_store::NativeSessionBinding {session_id:occupied.into(),provider:"codex".into(),native_id:"occupied".into(),home:"/fixture-occupied".into(),source_path:"/fixture-occupied/sessions/source".into(),cwd:"/repo".into()};
         let occupied_req = SendSessionMessageRequest {text:"fixture".into(),request_id:Some("occupied-request".into())};
         assert!(service.send_source_bound_message(occupied, occupied_req.clone(), &bound).is_err());
+        assert_eq!(service.request_receipt(occupied, "occupied-request").unwrap().unwrap().0, "not_dispatched");
         assert!(store.native_queue_receipt(occupied,"occupied-request").unwrap().is_none());
         assert!(matches!(service.send_source_bound_message(occupied, occupied_req, &bound), Err(SessionError::IdempotencyConflict(_))));
         assert_eq!(resumed.lock().unwrap().as_slice(), ["native", "other", "occupied"]);
+        store.upsert_discovered_session(&crate::DiscoveredSessionRecord {
+            agent:"codex".into(), machine_id:"local".into(), native_id:"lost".into(), cwd:"/repo".into(), title:"fixture".into(), model:None,
+            updated_at:"2026-01-01T00:00:00Z".into(), source_path:"/home/sessions/lost".into(), size:0, mtime:0, parse_offset:0, tokens_used:0,
+            resume_command:None, resume_command_known:true,
+        }).unwrap();
+        let lost = "discovered:codex:local:lost";
+        let lost_binding = crate::lifecycle_store::NativeSessionBinding {session_id:lost.into(),provider:"codex".into(),native_id:"lost".into(),home:"/home".into(),source_path:"/home/sessions/lost".into(),cwd:"/repo".into()};
+        let lost_req = SendSessionMessageRequest {text:"fixture-lost-send".into(),request_id:Some("lost-request".into())};
+        assert!(service.send_source_bound_message(lost, lost_req.clone(), &lost_binding).is_err());
+        assert_eq!(service.request_receipt(lost, "lost-request").unwrap().unwrap().0, "uncertain");
+        assert!(store.client_update_blockers().unwrap() > 0);
+        assert!(matches!(service.send_source_bound_message(lost, lost_req, &lost_binding), Err(SessionError::IdempotencyConflict(_))));
         drop(service); drop(store);
         let reopened = Arc::new(LifecycleStore::open_node_path(&dir.path().join("node.sqlite")).unwrap());
         let recovered = AdapterSessionService::new(Box::new(ResumableFakeAdapter {resume_block:None,resumed:resumed.clone(),rotated_native:sent.clone()}),
             pharos_goals::open_goals_db(dir.path()).unwrap(), Arc::new(RecordingEventSink::new()), "local", "codex").with_lifecycle_store(reopened);
         assert!(matches!(recovered.send_source_bound_message(other, req, &uncertain), Err(SessionError::IdempotencyConflict(_))));
-        assert_eq!(resumed.lock().unwrap().as_slice(), ["native", "other", "occupied"]);
+        assert_eq!(resumed.lock().unwrap().as_slice(), ["native", "other", "occupied", "lost"]);
+    }
+
+    #[test]
+    fn source_bound_failed_or_cancelled_turn_can_continue_with_new_request() {
+        let dir = tempdir().unwrap();
+        let store = Arc::new(LifecycleStore::open_node_path(&dir.path().join("node.sqlite")).unwrap());
+        store.upsert_discovered_session(&crate::DiscoveredSessionRecord {
+            agent:"codex".into(),machine_id:"local".into(),native_id:"native".into(),cwd:"/repo".into(),title:"fixture".into(),model:None,
+            updated_at:"2026-01-01T00:00:00Z".into(),source_path:"/home/sessions/source".into(),size:0,mtime:0,parse_offset:0,tokens_used:0,resume_command:None,resume_command_known:true,
+        }).unwrap();
+        let resumed = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let service = AdapterSessionService::new(Box::new(ResumableFakeAdapter {resume_block:None,resumed:resumed.clone(),rotated_native:Arc::new(std::sync::Mutex::new(None))}),
+            pharos_goals::open_goals_db(dir.path()).unwrap(),Arc::new(RecordingEventSink::new()),"local","codex").with_lifecycle_store(store);
+        let id = "discovered:codex:local:native";
+        let binding = crate::lifecycle_store::NativeSessionBinding {session_id:id.into(),provider:"codex".into(),native_id:"native".into(),home:"/home".into(),source_path:"/home/sessions/source".into(),cwd:"/repo".into()};
+        for (request, text, status) in [("r1", "fixture-failed", pharos_api::TurnStatus::Failed), ("r2", "fixture-cancelled", pharos_api::TurnStatus::Cancelled), ("r3", "fixture-failed", pharos_api::TurnStatus::Failed)] {
+            let turn = service.send_source_bound_message(id, SendSessionMessageRequest {text:text.into(),request_id:Some(request.into())}, &binding).unwrap();
+            assert_eq!(turn.status, status);
+        }
+        assert_eq!(resumed.lock().unwrap().len(), 3);
     }
 
     #[test]
@@ -3757,10 +3802,15 @@ mod tests {
         fn send_prompt(
             &mut self,
             session_id: &str,
-            _prompt: &str,
+            prompt: &str,
             _mode: PromptMode,
         ) -> Result<pharos_agent_session::StartedTurn, AdapterError> {
             assert_eq!(session_id, "sess-wake-runtime-2");
+            if prompt == "fixture-lost-send" { return Err(AdapterError::new("connection lost after send")); }
+            if matches!(prompt, "fixture-failed" | "fixture-cancelled") {
+                *self.rotated_native.lock().unwrap() = Some(prompt.into());
+                return Ok(pharos_agent_session::StartedTurn {session_id:session_id.into(),turn_id:"turn-fixture".into()});
+            }
             *self.rotated_native.lock().unwrap() = Some("vendor-clear-2".into());
             Ok(pharos_agent_session::StartedTurn {
                 session_id: session_id.to_owned(),
@@ -3769,7 +3819,9 @@ mod tests {
         }
 
         fn native_session_id(&self, _session_id: &str) -> Option<String> {
-            self.rotated_native.lock().unwrap().clone().or_else(|| Some("vendor-orig-1".into()))
+            let value = self.rotated_native.lock().unwrap().clone();
+            if value.as_deref().is_some_and(|s| s.starts_with("fixture-")) { Some("native".into()) }
+            else { value.or_else(|| Some("vendor-orig-1".into())) }
         }
 
         fn interrupt(
@@ -3791,7 +3843,7 @@ mod tests {
         ) -> Result<pharos_agent_session::TurnOutcome, AdapterError> {
             Ok(pharos_agent_session::TurnOutcome {
                 turn_id: turn_id.to_owned(),
-                status: AdapterTurnStatus::Completed,
+                status: match self.rotated_native.lock().unwrap().as_deref() {Some("fixture-failed")=>AdapterTurnStatus::Failed, Some("fixture-cancelled")=>AdapterTurnStatus::Interrupted, _=>AdapterTurnStatus::Completed},
                 raw_status: "completed".into(),
                 assistant_text: "woke up cleanly".into(),
                 vendor_error: None,

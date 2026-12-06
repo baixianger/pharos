@@ -50,7 +50,7 @@ pub(super) fn verify_dormant_source(binding: &NativeSessionBinding) -> Result<()
         || !source.starts_with(home.join("sessions")) || uuid::Uuid::parse_str(&binding.native_id).is_err() { return Err("sourceMismatch"); }
     let exe = pharos_codex_adapter::resolve::resolve_codex_executable().map_err(|_| "sourceUnavailable")?;
     let env = [("CODEX_HOME".to_owned(), binding.home.clone())];
-    let mut rpc = pharos_codex_adapter::StdioAppServer::connect_with_env(&exe, Some(&env)).map_err(|_| "sourceUnavailable")?;
+    let mut rpc = pharos_codex_adapter::StdioAppServer::connect_with_env_timeout(&exe, Some(&env), std::time::Duration::from_secs(5)).map_err(|_| "sourceUnavailable")?;
     let result = rpc.request(json!("pharos-source"), "thread/read", json!({"threadId":binding.native_id,"includeTurns":false}));
     rpc.close();
     let response = result.map_err(|_| "sourceUnavailable")?;

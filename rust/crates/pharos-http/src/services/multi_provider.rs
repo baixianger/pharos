@@ -206,7 +206,17 @@ impl SessionAdapter for MultiProviderAdapter {
         &mut self, session_id: &str, request: StartSessionRequest, native_id: &str,
         home: &std::path::Path, source: &std::path::Path, cwd: &std::path::Path,
     ) -> Result<StartedSession, AdapterError> {
-        if !self.adapters.contains_key("codex") || self.session_owners.contains_key(session_id) {
+        if let Some(key) = self.session_owners.get(session_id).cloned() {
+            let local = self.instance_sessions.get(session_id).filter(|(owner, _)| owner == &key)
+                .map(|(_, local)| local.clone()).ok_or_else(|| AdapterError::new("bound session ownership unavailable"))?;
+            if !key.starts_with("codex-bound:") { return Err(AdapterError::new("session is already owned by another adapter")); }
+            let adapter = self.adapters.get_mut(&key).ok_or_else(|| AdapterError::new("bound adapter unavailable"))?;
+            if adapter.native_session_id(&local).as_deref() != Some(native_id) || adapter.is_disconnected(&local) {
+                return Err(AdapterError::new("bound session ownership cannot be verified"));
+            }
+            return Ok(StartedSession {session_id:session_id.to_owned(),vendor_thread_id:native_id.to_owned()});
+        }
+        if !self.adapters.contains_key("codex") {
             return Err(AdapterError::new("Codex session is unavailable or already owned").with_code("unsupportedOperation"));
         }
         let mut adapter = pharos_codex_adapter::CodexSessionAdapter::connect_stdio_existing_home(home)?;
@@ -710,6 +720,10 @@ mod tests {
         assert_eq!(router.native_session_id("public").as_deref(), Some("native"));
         assert_eq!(router.take_progress_updates()[0].0, "public");
         assert!(matches!(&router.take_surface_ingest()[0], pharos_api::SurfaceIngestItem::TerminalOutput {session_id, ..} if session_id == "public"));
+        let reused = router.resume_source_bound_for("public", StartSessionRequest {workspace_path:"/fixture".into(),mode:None,model:None}, "native", std::path::Path::new("/home"), std::path::Path::new("/source"), std::path::Path::new("/fixture")).unwrap();
+        assert_eq!(reused.session_id, "public");
+        assert_eq!(router.send_prompt("public", "fixture", PromptMode::Queue).unwrap().turn_id, "turn-bound");
+        assert!(router.resume_source_bound_for("public", StartSessionRequest {workspace_path:"/fixture".into(),mode:None,model:None}, "other", std::path::Path::new("/home"), std::path::Path::new("/source"), std::path::Path::new("/fixture")).is_err());
     }
 
     #[test]

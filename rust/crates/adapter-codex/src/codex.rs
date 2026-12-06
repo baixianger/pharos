@@ -231,6 +231,7 @@ impl CodexSessionAdapter {
             && (result.get("approvalPolicy").and_then(Value::as_str) != Some("on-request")
                 || result.get("approvalsReviewer").and_then(Value::as_str) != Some("user")
                 || result.pointer("/sandbox/type").and_then(Value::as_str) != Some("readOnly")
+                || !matches!((result.pointer("/sandbox/network_access"), result.pointer("/sandbox/networkAccess")), (Some(Value::Bool(false)), _) | (_, Some(Value::Bool(false))))
                 || !matches!(result.pointer("/sandbox/network_access"), None | Some(Value::Bool(false)))
                 || !matches!(result.pointer("/sandbox/networkAccess"), None | Some(Value::Bool(false))))
         {
@@ -1366,6 +1367,15 @@ pub fn approval_policy_for_mode(mode: Option<&str>) -> &'static str {
 }
 
 impl SessionAdapter for CodexSessionAdapter {
+    fn native_session_id(&self, session_id: &str) -> Option<String> { self.sessions.get(session_id).cloned() }
+
+    fn is_disconnected(&mut self, _session_id: &str) -> bool {
+        match &mut self.transport {
+            CodexTransport::Stdio(server) => server.is_disconnected(),
+            CodexTransport::DaemonProxy(_) => true,
+            CodexTransport::Recorded(_) => false,
+        }
+    }
     fn kind(&self) -> AdapterKind {
         AdapterKind::Codex
     }
@@ -2042,7 +2052,7 @@ mod tests {
         let cwd = cwd.canonicalize().unwrap();
         let source = source.canonicalize().unwrap();
         let metadata = json!({"thread":{"id":"018f6cd0-1234-7123-8123-123456789abc","path":source,"cwd":cwd}});
-        let resume_ok = json!({"thread":metadata["thread"],"approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":{"type":"readOnly"}});
+        let resume_ok = json!({"thread":metadata["thread"],"approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":{"type":"readOnly","networkAccess":false}});
         let request = StartSessionRequest {workspace_path:cwd.display().to_string(), model:None, mode:None};
         let make = |read: Value, resume: Value| {
             let server = RecordedAppServer::new().respond("thread/read",read).respond("thread/resume",resume);
@@ -2077,13 +2087,13 @@ mod tests {
         assert!(uncertain.transport().as_recorded().unwrap().is_closed());
         assert!(uncertain.resume_source_bound(request.clone(), "018f6cd0-1234-7123-8123-123456789abc", &home, &source, &cwd).is_err());
         assert_eq!(uncertain.transport().as_recorded().unwrap().methods(), ["thread/read", "thread/resume"]);
-        for bad in [json!({"approvalPolicy":"never","approvalsReviewer":"user","sandbox":{"type":"readOnly"}}), json!({"approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":{"type":"workspaceWrite"}}), json!({"approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":{"type":"readOnly","networkAccess":true}}), json!({"approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":{"type":"readOnly","network_access":true}}), json!({})] {
+        for bad in [json!({"approvalPolicy":"never","approvalsReviewer":"user","sandbox":{"type":"readOnly","networkAccess":false}}), json!({"approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":{"type":"workspaceWrite","networkAccess":false}}), json!({"approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":{"type":"readOnly","networkAccess":true}}), json!({"approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":{"type":"readOnly","network_access":true}}), json!({"approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":{"type":"readOnly"}}), json!({})] {
             let mut denied = make(metadata.clone(), bad);
             assert!(denied.resume_source_bound(request.clone(), "018f6cd0-1234-7123-8123-123456789abc", &home, &source, &cwd).is_err());
             assert!(denied.sessions.is_empty());
             assert!(denied.transport().as_recorded().unwrap().is_closed());
         }
-        let mut wrong_result = make(metadata, json!({"approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":{"type":"readOnly"},"thread":{"id":"018f6cd0-1234-7123-8123-123456789abc","path":source,"cwd":root}}));
+        let mut wrong_result = make(metadata, json!({"approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":{"type":"readOnly","networkAccess":false},"thread":{"id":"018f6cd0-1234-7123-8123-123456789abc","path":source,"cwd":root}}));
         assert!(wrong_result.resume_source_bound(request, "018f6cd0-1234-7123-8123-123456789abc", &home, &source, &cwd).is_err());
         assert!(wrong_result.sessions.is_empty());
         assert!(wrong_result.transport().as_recorded().unwrap().is_closed());
