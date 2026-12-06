@@ -56,6 +56,7 @@ pub struct CodexSessionAdapter {
     bound_resume_attempted: bool,
     /// Pharos session id → vendor thread id
     sessions: HashMap<String, String>,
+    pending_input: HashMap<String, (Option<String>, Option<String>)>,
     /// session id → active turn id
     active_turns: HashMap<String, String>,
     /// Right-panel ingest items buffered for the session layer, drained by
@@ -99,6 +100,7 @@ impl CodexSessionAdapter {
             bound_home: None,
             bound_resume_attempted: false,
             sessions: HashMap::new(),
+            pending_input: HashMap::new(),
             active_turns: HashMap::new(),
             surface_items: VecDeque::new(),
             surface_state: HashMap::new(),
@@ -120,6 +122,7 @@ impl CodexSessionAdapter {
             bound_home: None,
             bound_resume_attempted: false,
             sessions: HashMap::new(),
+            pending_input: HashMap::new(),
             active_turns: HashMap::new(),
             surface_items: VecDeque::new(),
             surface_state: HashMap::new(),
@@ -153,6 +156,7 @@ impl CodexSessionAdapter {
             bound_home: None,
             bound_resume_attempted: false,
             sessions: HashMap::new(),
+            pending_input: HashMap::new(),
             active_turns: HashMap::new(),
             surface_items: VecDeque::new(),
             surface_state: HashMap::new(),
@@ -172,6 +176,7 @@ impl CodexSessionAdapter {
             bound_home: None,
             bound_resume_attempted: false,
             sessions: HashMap::new(),
+            pending_input: HashMap::new(),
             active_turns: HashMap::new(),
             surface_items: VecDeque::new(),
             surface_state: HashMap::new(),
@@ -1082,7 +1087,11 @@ impl CodexTurnParts {
             .get("last")
             .filter(|value| value.is_object())
             .or_else(|| token_usage.get("total").filter(|value| value.is_object()));
-        let token = |key: &str| bucket.and_then(|value| value.get(key)).and_then(Value::as_u64);
+        let token = |key: &str| {
+            bucket
+                .and_then(|value| value.get(key))
+                .and_then(Value::as_u64)
+        };
         let usage = TurnPart::Usage {
             input_tokens: token("inputTokens"),
             output_tokens: token("outputTokens"),
@@ -1376,6 +1385,197 @@ impl SessionAdapter for CodexSessionAdapter {
             CodexTransport::Recorded(_) => false,
         }
     }
+    fn input_config(
+        &mut self,
+        session_id: &str,
+    ) -> Result<Option<pharos_protocol::session_config::SessionInputConfig>, AdapterError> {
+        use pharos_protocol::session_config::{
+            InputConfigField, InputModelOption, SessionInputConfig,
+        };
+        let thread_id = self.thread_id(session_id)?;
+        let thread = self
+            .transport
+            .request(
+                json!(format!("input-config-thread-{}", uuid::Uuid::new_v4())),
+                "thread/read",
+                json!({"threadId":thread_id,"includeTurns":false}),
+            )
+            .ok();
+        let thread = thread
+            .as_ref()
+            .map(|v| v.get("thread").unwrap_or(v))
+            .filter(|v| v.get("id").and_then(Value::as_str) == Some(thread_id.as_str()));
+        let current = |key: &str| {
+            thread
+                .and_then(|v| v.get(key))
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        };
+        let catalog = self
+            .transport
+            .request(
+                json!(format!("input-config-models-{}", uuid::Uuid::new_v4())),
+                "model/list",
+                json!({"limit":100}),
+            )
+            .ok();
+        let complete = catalog.as_ref().is_some_and(|v| {
+            v.get("data").and_then(Value::as_array).is_some()
+                && v.get("nextCursor").is_some_and(Value::is_null)
+        });
+        let mut models = Vec::new();
+        if complete {
+            if let Some(entries) = catalog.as_ref().and_then(|v| v["data"].as_array()) {
+                for item in entries {
+                    if item.get("hidden").and_then(Value::as_bool) == Some(true) {
+                        continue;
+                    }
+                    let Some(id) = item
+                        .get("model")
+                        .and_then(Value::as_str)
+                        .filter(|x| !x.is_empty())
+                    else {
+                        continue;
+                    };
+                    let efforts = item
+                        .get("supportedReasoningEfforts")
+                        .and_then(Value::as_array)
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|v| v.get("reasoningEffort").and_then(Value::as_str))
+                                .filter(|x| !x.is_empty())
+                                .map(str::to_owned)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let default_reasoning_effort = item
+                        .get("defaultReasoningEffort")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned);
+                    models.push(InputModelOption {
+                        id: id.to_owned(),
+                        reasoning_efforts: efforts,
+                        default_reasoning_effort,
+                    });
+                }
+            }
+        }
+        // Ambiguous provider identifiers cannot safely authorize a choice.
+        let mut ids = std::collections::HashSet::new();
+        if models.iter().any(|model| !ids.insert(&model.id)) {
+            models.clear();
+        }
+        let pending = self
+            .pending_input
+            .get(session_id)
+            .cloned()
+            .unwrap_or_default();
+        let effective = pending.0.clone().or_else(|| current("model"));
+        let efforts = effective
+            .as_ref()
+            .and_then(|id| models.iter().find(|m| &m.id == id))
+            .map(|m| m.reasoning_efforts.clone())
+            .unwrap_or_default();
+        let field = |current: Option<String>,
+                     pending: Option<String>,
+                     options: Vec<String>,
+                     reason: &str| {
+            let writable = !options.is_empty();
+            InputConfigField {
+                current,
+                pending,
+                options,
+                writable,
+                reason: if writable { None } else { Some(reason.into()) },
+                scope: "nextTurn".into(),
+            }
+        };
+        let unknown = || field(None, None, Vec::new(), "notReportedByProvider");
+        Ok(Some(SessionInputConfig {
+            model: field(
+                current("model"),
+                pending.0,
+                models.iter().map(|m| m.id.clone()).collect(),
+                "modelCatalogUnavailable",
+            ),
+            reasoning_effort: field(
+                current("reasoningEffort"),
+                pending.1,
+                efforts,
+                "reasoningOptionsUnavailable",
+            ),
+            approval_policy: unknown(),
+            sandbox: unknown(),
+            mode: unknown(),
+            models,
+        }))
+    }
+    fn set_input_config(
+        &mut self,
+        session_id: &str,
+        model: Option<&str>,
+        effort: Option<&str>,
+    ) -> Result<(), AdapterError> {
+        let view = self
+            .input_config(session_id)?
+            .ok_or_else(|| AdapterError::new("input configuration unavailable"))?;
+        if let Some(model) = model {
+            if !view.models.iter().any(|m| m.id == model) {
+                return Err(AdapterError::new("model not in current provider catalog")
+                    .with_code("invalidRequest"));
+            }
+        }
+        let chosen = model
+            .map(str::to_owned)
+            .or(view.model.pending.clone())
+            .or(view.model.current.clone());
+        let mut chosen_effort = effort
+            .map(str::to_owned)
+            .or(view.reasoning_effort.pending.clone());
+        if model.is_some() && chosen_effort.is_none() {
+            let choice = chosen
+                .as_ref()
+                .and_then(|id| view.models.iter().find(|m| &m.id == id))
+                .ok_or_else(|| {
+                    AdapterError::new("model unavailable").with_code("invalidRequest")
+                })?;
+            chosen_effort = view
+                .reasoning_effort
+                .current
+                .clone()
+                .filter(|v| choice.reasoning_efforts.contains(v))
+                .or_else(|| {
+                    choice
+                        .default_reasoning_effort
+                        .clone()
+                        .filter(|v| choice.reasoning_efforts.contains(v))
+                });
+            if chosen_effort.is_none() && !choice.reasoning_efforts.is_empty() {
+                return Err(AdapterError::new("select reasoning effort for this model")
+                    .with_code("invalidRequest"));
+            }
+        }
+        if let Some(value) = &chosen_effort {
+            if !chosen
+                .as_ref()
+                .and_then(|id| view.models.iter().find(|m| &m.id == id))
+                .is_some_and(|m| m.reasoning_efforts.contains(value))
+            {
+                return Err(
+                    AdapterError::new("reasoning effort not supported by selected model")
+                        .with_code("invalidRequest"),
+                );
+            }
+        }
+        let entry = self.pending_input.entry(session_id.to_owned()).or_default();
+        if let Some(value) = model {
+            entry.0 = Some(value.to_owned())
+        }
+        if chosen_effort.is_some() {
+            entry.1 = chosen_effort
+        }
+        Ok(())
+    }
     fn kind(&self) -> AdapterKind {
         AdapterKind::Codex
     }
@@ -1469,7 +1669,7 @@ impl SessionAdapter for CodexSessionAdapter {
         mode: PromptMode,
     ) -> Result<StartedTurn, AdapterError> {
         let thread_id = self.thread_id(session_id)?;
-        let (method, params) = match mode {
+        let (method, mut params) = match mode {
             PromptMode::Queue => {
                 // Queue turns require an idle thread; starting while active is a
                 // known Codex race (empty rollout / immediate failed turn).
@@ -1504,6 +1704,16 @@ impl SessionAdapter for CodexSessionAdapter {
                 }
             }
         };
+        if method == "turn/start" {
+            if let Some((model, effort)) = self.pending_input.get(session_id) {
+                if let Some(value) = model {
+                    params["model"] = json!(value);
+                }
+                if let Some(value) = effort {
+                    params["effort"] = json!(value);
+                }
+            }
+        }
         let steered_turn = if method == "turn/steer" {
             self.active_turns.get(session_id).cloned()
         } else {
@@ -1513,7 +1723,13 @@ impl SessionAdapter for CodexSessionAdapter {
             Value::from(format!("turn-{}", uuid::Uuid::new_v4())),
             method,
             params,
-        )?;
+        );
+        // A transport failure can occur after the provider accepted the turn.
+        // Never report the selection as certainly still pending in that case.
+        if method == "turn/start" {
+            self.pending_input.remove(session_id);
+        }
+        let result = result?;
         let turn = result.get("turn").cloned().unwrap_or(result);
         let turn_id = turn
             .get("id")
@@ -1811,6 +2027,7 @@ impl SessionAdapter for CodexSessionAdapter {
             json!({ "threadId": thread_id }),
         )?;
         self.sessions.remove(session_id);
+        self.pending_input.remove(session_id);
         self.active_turns.remove(session_id);
         self.surface_state.remove(session_id);
         self.surface_thread_fingerprints.remove(session_id);
@@ -1820,6 +2037,7 @@ impl SessionAdapter for CodexSessionAdapter {
     fn close(&mut self) {
         self.transport.close();
         self.sessions.clear();
+        self.pending_input.clear();
         self.active_turns.clear();
         self.surface_items.clear();
         self.surface_state.clear();
@@ -2015,6 +2233,80 @@ mod tests {
     use super::*;
     use crate::transport::{CodexTransport, RecordedAppServer};
 
+    #[test]
+    fn input_config_validates_catalog_and_applies_only_next_new_turn() {
+        let server=RecordedAppServer::new()
+            .respond("thread/read",json!({"thread":{"id":"thread-a","model":"model-a","reasoningEffort":"low","status":{"type":"idle"}}}))
+            .respond("model/list",json!({"data":[{"model":"model-a","supportedReasoningEfforts":[{"reasoningEffort":"low"}]},{"model":"model-b","supportedReasoningEfforts":[{"reasoningEffort":"high"}]}],"nextCursor":null}))
+            .respond("turn/start",json!({"turn":{"id":"turn-a"}}));
+        let mut a = CodexSessionAdapter::from_transport(CodexTransport::recorded(server));
+        a.sessions.insert("session-a".into(), "thread-a".into());
+        let view = a.input_config("session-a").unwrap().unwrap();
+        assert_eq!(view.model.current.as_deref(), Some("model-a"));
+        assert!(!view.approval_policy.writable);
+        assert!(
+            a.set_input_config("session-a", Some("model-b"), Some("low"))
+                .is_err()
+        );
+        assert!(a.pending_input.is_empty());
+        a.set_input_config("session-a", Some("model-b"), Some("high"))
+            .unwrap();
+        let pending = a.input_config("session-a").unwrap().unwrap();
+        assert_eq!(pending.model.pending.as_deref(), Some("model-b"));
+        assert_eq!(pending.reasoning_effort.options, vec!["high"]);
+        a.send_prompt("session-a", "fixture", PromptMode::Queue)
+            .unwrap();
+        let request = a
+            .transport()
+            .as_recorded()
+            .unwrap()
+            .request_for("turn/start")
+            .unwrap();
+        assert_eq!(request.params["threadId"], "thread-a");
+        assert_eq!(request.params["model"], "model-b");
+        assert_eq!(request.params["effort"], "high");
+        assert!(a.pending_input.is_empty());
+    }
+
+    #[test]
+    fn incomplete_model_catalog_is_never_writable() {
+        let server = RecordedAppServer::new()
+            .respond("thread/read", json!({"thread":{"id":"thread-a"}}))
+            .respond(
+                "model/list",
+                json!({"data":[{"model":"model-a"}],"nextCursor":"more"}),
+            );
+        let mut a = CodexSessionAdapter::from_transport(CodexTransport::recorded(server));
+        a.sessions.insert("session-a".into(), "thread-a".into());
+        let view = a.input_config("session-a").unwrap().unwrap();
+        assert!(!view.model.writable);
+        assert!(
+            a.set_input_config("session-a", Some("model-a"), None)
+                .is_err()
+        );
+        assert!(a.input_config("unowned").is_err());
+    }
+
+    #[test]
+    fn pending_input_stays_for_steer_but_not_an_uncertain_start() {
+        let server = RecordedAppServer::new()
+            .respond("turn/steer", json!({}))
+            .respond("thread/read", json!({"thread":{"id":"thread-a","status":{"type":"idle"}}}))
+            .respond_error("turn/start", "connection lost");
+        let mut a = CodexSessionAdapter::from_transport(CodexTransport::recorded(server));
+        a.sessions.insert("session-a".into(), "thread-a".into());
+        a.pending_input.insert("session-a".into(), (Some("model-a".into()), Some("high".into())));
+        a.active_turns.insert("session-a".into(), "turn-a".into());
+        a.send_prompt("session-a", "fixture", PromptMode::Steer).unwrap();
+        assert!(a.pending_input.contains_key("session-a"));
+        let steer = a.transport().as_recorded().unwrap().request_for("turn/steer").unwrap();
+        assert!(steer.params.get("model").is_none());
+        assert!(steer.params.get("effort").is_none());
+        a.active_turns.remove("session-a");
+        assert!(a.send_prompt("session-a", "fixture", PromptMode::Queue).is_err());
+        assert!(!a.pending_input.contains_key("session-a"));
+    }
+
     fn adapter() -> CodexSessionAdapter {
         let server =
             RecordedAppServer::new().respond("thread/start", json!({"thread": {"id": "thr-1"}}));
@@ -2105,12 +2397,20 @@ mod tests {
         for reply in [json!({"thread": {}}), json!({"thread": {"id":"other"}})] {
             let server = RecordedAppServer::new().respond("thread/resume", reply);
             let mut adapter = CodexSessionAdapter::from_transport(CodexTransport::recorded(server));
-            let result = adapter.resume_session(StartSessionRequest {
-                workspace_path: "/tmp".into(), model: None, mode: None,
-            }, "expected");
+            let result = adapter.resume_session(
+                StartSessionRequest {
+                    workspace_path: "/tmp".into(),
+                    model: None,
+                    mode: None,
+                },
+                "expected",
+            );
             assert!(result.is_err());
             assert!(adapter.sessions.is_empty());
-            assert_eq!(adapter.transport().as_recorded().unwrap().methods(), ["thread/resume"]);
+            assert_eq!(
+                adapter.transport().as_recorded().unwrap().methods(),
+                ["thread/resume"]
+            );
         }
     }
 
@@ -2122,21 +2422,29 @@ mod tests {
         std::fs::create_dir(&dir).unwrap();
         let executable = dir.join("fake-codex");
         let attempts = dir.join("attempts");
-        let script = format!(r##"#!/bin/sh
+        let script = format!(
+            r##"#!/bin/sh
 while IFS= read -r line; do
   case "$line" in
     *pharos-initialize*) printf '%s\n' '{{"jsonrpc":"2.0","id":"pharos-initialize","result":{{}}}}' ;;
     *thread-resume*) printf 'resume\n' >> '{}'; exit 0 ;;
   esac
 done
-"##, attempts.display());
+"##,
+            attempts.display()
+        );
         std::fs::write(&executable, script).unwrap();
         std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
         let server = crate::transport::StdioAppServer::connect_with_env(&executable, None).unwrap();
         let mut adapter = CodexSessionAdapter::from_transport(CodexTransport::Stdio(server));
-        let result = adapter.resume_session(StartSessionRequest {
-            workspace_path: "/tmp".into(), model: None, mode: None,
-        }, "expected");
+        let result = adapter.resume_session(
+            StartSessionRequest {
+                workspace_path: "/tmp".into(),
+                model: None,
+                mode: None,
+            },
+            "expected",
+        );
         assert!(result.is_err());
         assert!(adapter.sessions.is_empty());
         assert_eq!(std::fs::read_to_string(attempts).unwrap(), "resume\n");
@@ -2149,18 +2457,31 @@ done
         let dir = root.join("sessions/2026/12/01");
         std::fs::create_dir_all(&dir).unwrap();
         let id = "01a233b0-55e4-7603-b96d-0866bd5333dc";
-        std::fs::write(dir.join(format!("rollout-2026-12-01T22-18-00-{id}.jsonl")), "").unwrap();
+        std::fs::write(
+            dir.join(format!("rollout-2026-12-01T22-18-00-{id}.jsonl")),
+            "",
+        )
+        .unwrap();
         // Even when the default home would accept the same ID, no RPC may be sent.
         let server = RecordedAppServer::new().respond("thread/resume", json!({"thread":{"id":id}}));
         let mut adapter = CodexSessionAdapter::from_transport(CodexTransport::recorded(server))
             .guard_legacy_home(root.clone());
-        let err = adapter.resume_session(StartSessionRequest {
-            workspace_path: "/tmp".into(), model: None, mode: None,
-        }, id).unwrap_err();
+        let err = adapter
+            .resume_session(
+                StartSessionRequest {
+                    workspace_path: "/tmp".into(),
+                    model: None,
+                    mode: None,
+                },
+                id,
+            )
+            .unwrap_err();
         assert!(err.message.contains("legacy Node home"));
         if let CodexTransport::Recorded(server) = adapter.transport() {
             assert!(server.request_for("thread/resume").is_none());
-        } else { panic!("expected recorded transport"); }
+        } else {
+            panic!("expected recorded transport");
+        }
         std::fs::remove_dir_all(root).unwrap();
     }
 

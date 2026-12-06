@@ -607,10 +607,42 @@ impl RealSessionService {
             .unwrap_or_default();
         let sid_commands = session_id.to_owned();
         let native_commands = self.on_live(move |service| Ok(service.native_commands(&sid_commands))).await?;
+        let sid_input = session_id.to_owned();
+        let input_config = Some(
+            match self
+                .on_live(move |service| {
+                    service
+                        .session_input_config(&sid_input)
+                        .map_err(map_session_error)
+                })
+                .await
+            {
+                Ok(Some(config)) => config,
+                Ok(None) => pharos_protocol::session_config::SessionInputConfig::unavailable(
+                    "notExposedByAdapter",
+                ),
+                Err(_) => pharos_protocol::session_config::SessionInputConfig::unavailable(
+                    "providerCapabilityUnavailable",
+                ),
+            },
+        );
+        let input_writable = input_config
+            .as_ref()
+            .is_some_and(|c| c.model.writable || c.reasoning_effort.writable);
+        let mut supported_fields = vec!["mode".to_owned()];
+        if input_config.as_ref().is_some_and(|c| c.model.writable) {
+            supported_fields.push("model".to_owned());
+        }
+        if input_config
+            .as_ref()
+            .is_some_and(|c| c.reasoning_effort.writable)
+        {
+            supported_fields.push("reasoningEffort".to_owned());
+        }
         Ok(SessionConfigView {
             session_id: session_id.to_owned(),
             supported: true,
-            supported_fields: vec!["mode".to_owned()],
+            supported_fields,
             model: None,
             mode: Some(self.stored_mode(session_id)?),
             models: Vec::new(),
@@ -622,7 +654,8 @@ impl RealSessionService {
                 ..Default::default()
             },
             native_commands,
-            readonly,
+            readonly: readonly && !input_writable,
+            input_config,
         })
     }
 
@@ -1451,16 +1484,26 @@ impl SessionService for RealSessionService {
         if let Err(message) = patch.validate() {
             return Err(PharosApiError::InvalidRequest { message });
         }
-        if patch.model.is_some() {
-            // No adapter exposes a mid-session model switch: report the field
-            // honestly instead of pretending it was applied.
-            return Err(unsupported_field(
-                "model",
-                format!(
-                    "the {} session adapter does not support changing the model mid-session",
-                    self.agent_type
-                ),
-            ));
+        if patch.model.is_some() || patch.reasoning_effort.is_some() {
+            if patch.mode.is_some() {
+                return Err(PharosApiError::InvalidRequest {
+                    message: "update mode separately from model and reasoning effort".into(),
+                });
+            }
+            let sid = session_id.to_owned();
+            let model = patch.model;
+            let effort = patch.reasoning_effort;
+            self.on_live(move |service| {
+                service
+                    .set_session_input_config(&sid, model.as_deref(), effort.as_deref())
+                    .map_err(|error| match error {
+                        pharos_session::SessionError::UnsupportedOperation { message, .. } =>
+                            unsupported_field(if model.is_some() { "model" } else { "reasoningEffort" }, message),
+                        other => map_session_error(other),
+                    })
+            })
+            .await?;
+            return self.session_mode_config(session_id).await;
         }
         let Some(mode) = patch.mode.as_deref().map(str::trim) else {
             // `validate` rejects the empty patch above; keep the compiler honest.
@@ -2842,6 +2885,7 @@ mod tests {
                 &session_id,
                 SessionConfigPatch {
                     model: None,
+                    reasoning_effort: None,
                     mode: Some("safe".into()),
                 },
             )
@@ -2869,6 +2913,7 @@ mod tests {
                 &session_id,
                 SessionConfigPatch {
                     model: None,
+                    reasoning_effort: None,
                     mode: Some("bogus".into()),
                 },
             )
@@ -2883,6 +2928,7 @@ mod tests {
                 &session_id,
                 SessionConfigPatch {
                     model: Some("gpt-5".into()),
+                    reasoning_effort: None,
                     mode: None,
                 },
             )
@@ -2911,6 +2957,7 @@ mod tests {
                     "missing",
                     SessionConfigPatch {
                         model: None,
+                        reasoning_effort: None,
                         mode: Some("safe".into()),
                     },
                 )
@@ -3904,6 +3951,7 @@ mod tests {
                     "missing",
                     SessionConfigPatch {
                         model: Some("gpt-5".into()),
+                        reasoning_effort: None,
                         mode: None,
                     },
                 )
@@ -3976,6 +4024,7 @@ mod tests {
                 &session_id,
                 SessionConfigPatch {
                     model: Some("gpt-5".into()),
+                    reasoning_effort: None,
                     mode: None,
                 },
             )
@@ -3999,6 +4048,7 @@ mod tests {
                 &session_id,
                 SessionConfigPatch {
                     model: None,
+                    reasoning_effort: None,
                     mode: Some("safe".into()),
                 },
             )

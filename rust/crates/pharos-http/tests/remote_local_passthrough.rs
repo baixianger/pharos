@@ -36,6 +36,7 @@ async fn mesh_composition_preserves_local_config_lifecycle_and_attachments() {
             SessionConfigPatch {
                 model: Some("local-test-model".into()),
                 mode: None,
+                reasoning_effort: None,
             },
         )
         .await

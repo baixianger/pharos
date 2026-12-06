@@ -33,6 +33,61 @@ pub struct SessionConfigView {
     pub native_commands: Option<Vec<NativeSessionCommand>>,
     /// True when writes are impossible (nothing to change, or view-only).
     pub readonly: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_config: Option<SessionInputConfig>,
+}
+
+/// Provider-reported options and the explicit next-turn selection, when known.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionInputConfig {
+    pub model: InputConfigField,
+    pub reasoning_effort: InputConfigField,
+    pub approval_policy: InputConfigField,
+    pub sandbox: InputConfigField,
+    pub mode: InputConfigField,
+    pub models: Vec<InputModelOption>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InputConfigField {
+    pub current: Option<String>,
+    pub pending: Option<String>,
+    pub options: Vec<String>,
+    pub writable: bool,
+    pub reason: Option<String>,
+    pub scope: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InputModelOption {
+    pub id: String,
+    pub reasoning_efforts: Vec<String>,
+    pub default_reasoning_effort: Option<String>,
+}
+
+impl SessionInputConfig {
+    /// An absent capability report is unknown, not evidence that a provider lacks it.
+    pub fn unavailable(reason: &str) -> Self {
+        let field = || InputConfigField {
+            current: None,
+            pending: None,
+            options: Vec::new(),
+            writable: false,
+            reason: Some(reason.to_owned()),
+            scope: "nextTurn".to_owned(),
+        };
+        Self {
+            model: field(),
+            reasoning_effort: field(),
+            approval_policy: field(),
+            sandbox: field(),
+            mode: field(),
+            models: Vec::new(),
+        }
+    }
 }
 
 impl SessionConfigView {
@@ -49,6 +104,7 @@ impl SessionConfigView {
             capabilities: SessionCapabilities::default(),
             native_commands: None,
             readonly: true,
+            input_config: None,
         }
     }
 }

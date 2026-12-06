@@ -6021,6 +6021,9 @@
           "channelId": {
             "type": "string"
           },
+          "inputConfig": {
+            "$ref": "#/components/schemas/ServerSuperAgentInputConfig"
+          },
           "schedulerHealth": {
             "properties": {
               "lastCronError": {
@@ -6313,6 +6316,84 @@
         },
         "required": [
           "error"
+        ],
+        "type": "object"
+      },
+      "ServerSuperAgentInputConfig": {
+        "properties": {
+          "approvalPolicy": {
+            "$ref": "#/components/schemas/ServerSuperAgentInputField"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/ServerSuperAgentInputField"
+          },
+          "model": {
+            "$ref": "#/components/schemas/ServerSuperAgentInputField"
+          },
+          "models": {
+            "items": {
+              "type": "object"
+            },
+            "maxItems": 0,
+            "type": "array"
+          },
+          "reasoningEffort": {
+            "$ref": "#/components/schemas/ServerSuperAgentInputField"
+          },
+          "sandbox": {
+            "$ref": "#/components/schemas/ServerSuperAgentInputField"
+          }
+        },
+        "required": [
+          "model",
+          "reasoningEffort",
+          "approvalPolicy",
+          "sandbox",
+          "mode",
+          "models"
+        ],
+        "type": "object"
+      },
+      "ServerSuperAgentInputField": {
+        "properties": {
+          "current": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "options": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "pending": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "scope": {
+            "const": "nextRun"
+          },
+          "writable": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "current",
+          "pending",
+          "options",
+          "writable",
+          "reason",
+          "scope"
         ],
         "type": "object"
       },

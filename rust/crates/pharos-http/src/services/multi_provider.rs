@@ -228,6 +228,24 @@ impl SessionAdapter for MultiProviderAdapter {
         let native = self.native_for(session_id);
         self.adapters.get(&provider)?.native_commands(&native)
     }
+    fn input_config(
+        &mut self,
+        session_id: &str,
+    ) -> Result<Option<pharos_protocol::session_config::SessionInputConfig>, AdapterError> {
+        let native = self.native_for(session_id);
+        self.adapter_for_session_mut(session_id)?
+            .input_config(&native)
+    }
+    fn set_input_config(
+        &mut self,
+        session_id: &str,
+        model: Option<&str>,
+        effort: Option<&str>,
+    ) -> Result<(), AdapterError> {
+        let native = self.native_for(session_id);
+        self.adapter_for_session_mut(session_id)?
+            .set_input_config(&native, model, effort)
+    }
     fn is_disconnected(&mut self, session_id: &str) -> bool {
         let native = self.native_for(session_id);
         self.adapter_for_session_mut(session_id)

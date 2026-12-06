@@ -14,7 +14,15 @@ pub(super) fn install(doc: &mut Value) {
         ),
         (
             "ServerSuperAgent",
-            json!({"type":"object","required":["channelId","agentId","availability","schedulerHealth"],"properties":{"channelId":{"type":"string"},"agentId":{"type":"string"},"availability":{"enum":["unknown","ready","unavailable"]},"schedulerHealth":{"type":"object","required":["progress","lastProgressMs","lastCronSuccessMs","lastCronErrorMs","lastCronError"],"properties":{"progress":{"enum":["unknown","fresh","stale"]},"lastProgressMs":{"type":["integer","null"]},"lastCronSuccessMs":{"type":["integer","null"]},"lastCronErrorMs":{"type":["integer","null"]},"lastCronError":{"type":["string","null"]}}}}}),
+            json!({"type":"object","required":["channelId","agentId","availability","schedulerHealth"],"properties":{"inputConfig":{"$ref":"#/components/schemas/ServerSuperAgentInputConfig"},"channelId":{"type":"string"},"agentId":{"type":"string"},"availability":{"enum":["unknown","ready","unavailable"]},"schedulerHealth":{"type":"object","required":["progress","lastProgressMs","lastCronSuccessMs","lastCronErrorMs","lastCronError"],"properties":{"progress":{"enum":["unknown","fresh","stale"]},"lastProgressMs":{"type":["integer","null"]},"lastCronSuccessMs":{"type":["integer","null"]},"lastCronErrorMs":{"type":["integer","null"]},"lastCronError":{"type":["string","null"]}}}}}),
+        ),
+        (
+            "ServerSuperAgentInputConfig",
+            json!({"type":"object","required":["model","reasoningEffort","approvalPolicy","sandbox","mode","models"],"properties":{"models":{"type":"array","maxItems":0,"items":{"type":"object"}},"model":{"$ref":"#/components/schemas/ServerSuperAgentInputField"},"reasoningEffort":{"$ref":"#/components/schemas/ServerSuperAgentInputField"},"approvalPolicy":{"$ref":"#/components/schemas/ServerSuperAgentInputField"},"sandbox":{"$ref":"#/components/schemas/ServerSuperAgentInputField"},"mode":{"$ref":"#/components/schemas/ServerSuperAgentInputField"}}}),
+        ),
+        (
+            "ServerSuperAgentInputField",
+            json!({"type":"object","required":["current","pending","options","writable","reason","scope"],"properties":{"current":{"type":["string","null"]},"pending":{"type":["string","null"]},"options":{"type":"array","items":{"type":"string"}},"writable":{"type":"boolean"},"reason":{"type":["string","null"]},"scope":{"const":"nextRun"}}}),
         ),
         (
             "ServerSuperAgentConsent",

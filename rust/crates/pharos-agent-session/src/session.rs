@@ -132,6 +132,22 @@ pub trait SessionAdapter: Send {
     fn native_commands(&self, _session_id: &str) -> Option<Vec<pharos_protocol::session_config::NativeSessionCommand>> {
         None
     }
+    /// Settings affect only a later turn on this owned provider session.
+    fn input_config(
+        &mut self,
+        _session_id: &str,
+    ) -> Result<Option<pharos_protocol::session_config::SessionInputConfig>, AdapterError> {
+        Ok(None)
+    }
+    fn set_input_config(
+        &mut self,
+        _session_id: &str,
+        _model: Option<&str>,
+        _effort: Option<&str>,
+    ) -> Result<(), AdapterError> {
+        Err(AdapterError::new("session input configuration unavailable")
+            .with_code("unsupportedOperation"))
+    }
 
     /// True only when the underlying connection is known to have terminated.
     /// The fate of an already-submitted prompt remains unknown.

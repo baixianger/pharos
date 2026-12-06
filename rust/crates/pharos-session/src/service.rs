@@ -1283,6 +1283,42 @@ impl AdapterSessionService {
         let native = self.resolve_adapter_session_id(session_id);
         self.adapter.lock().native_commands(&native)
     }
+    pub fn session_input_config(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<pharos_protocol::session_config::SessionInputConfig>, SessionError> {
+        if !self.owns_live_session(session_id) {
+            return Ok(None);
+        }
+        let native = self.resolve_adapter_session_id(session_id);
+        self.adapter
+            .lock()
+            .input_config(&native)
+            .map_err(|e| SessionError::Adapter(e.to_string()))
+    }
+    pub fn set_session_input_config(
+        &self,
+        session_id: &str,
+        model: Option<&str>,
+        effort: Option<&str>,
+    ) -> Result<(), SessionError> {
+        let _client_activity = self.client_activity()?;
+        if !self.owns_live_session(session_id) {
+            return Err(SessionError::UnsupportedOperation { operation: "inputConfig".into(), message: "session is no longer owned and live".into() });
+        }
+        let native = self.resolve_adapter_session_id(session_id);
+        self.adapter
+            .lock()
+            .set_input_config(&native, model, effort)
+            .map_err(|e| match e.code {
+                Some("invalidRequest") => SessionError::InvalidRequest(e.message),
+                Some("unsupportedOperation") => SessionError::UnsupportedOperation {
+                    operation: "inputConfig".into(),
+                    message: e.message,
+                },
+                _ => SessionError::Adapter(e.to_string()),
+            })
+    }
 
     pub fn supports_mode_update_for_session(&self, session_id: &str) -> bool {
         self.adapter

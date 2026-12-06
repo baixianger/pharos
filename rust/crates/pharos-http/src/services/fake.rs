@@ -336,6 +336,12 @@ impl SessionService for FakeSessionService {
         patch
             .validate()
             .map_err(|message| PharosApiError::InvalidRequest { message })?;
+        if patch.reasoning_effort.is_some() {
+            return Err(super::session::unsupported_field(
+                "reasoningEffort",
+                "reasoning effort unavailable",
+            ));
+        }
         let mut guard = self.inner.write().await;
         if !guard.sessions.contains_key(session_id) {
             return Err(PharosApiError::SessionNotFound {
@@ -952,6 +958,7 @@ fn fake_config_view(session_id: &str, config: Option<&FakeSessionConfig>) -> Ses
             },
         },
         readonly: false,
+        input_config: None,
     }
 }
 
@@ -1077,6 +1084,7 @@ mod tests {
                 SessionConfigPatch {
                     model: Some("fake-2".into()),
                     mode: Some("yolo".into()),
+                    reasoning_effort: None,
                 },
             )
             .await
@@ -1100,6 +1108,7 @@ mod tests {
                 SessionConfigPatch {
                     model: None,
                     mode: Some("turbo".into()),
+                    reasoning_effort: None,
                 },
             )
             .await
@@ -1116,6 +1125,7 @@ mod tests {
                     SessionConfigPatch {
                         model: Some("x".into()),
                         mode: None,
+                        reasoning_effort: None,
                     }
                 )
                 .await

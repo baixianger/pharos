@@ -51,7 +51,8 @@ fn metadata(c: &ConfiguredAgent) -> Value {
         (Some(_), Some(_)) => "stale",
         _ => "unknown",
     };
-    json!({"channelId":c.binding.channel,"agentId":c.binding.agent,"availability":match c.availability.get() { Availability::Ready=>"ready", Availability::Unavailable=>"unavailable", Availability::Unknown=>"unknown" }, "schedulerHealth":{"progress":progress,"lastProgressMs":health.last_progress_ms,"lastCronSuccessMs":health.last_cron_success_ms,"lastCronErrorMs":health.last_cron_error_ms,"lastCronError":health.last_cron_error}})
+    let unavailable = json!({"current":null,"pending":null,"options":[],"writable":false,"reason":"hostCapabilityNotExposed","scope":"nextRun"});
+    json!({"channelId":c.binding.channel,"agentId":c.binding.agent,"availability":match c.availability.get() { Availability::Ready=>"ready", Availability::Unavailable=>"unavailable", Availability::Unknown=>"unknown" }, "schedulerHealth":{"progress":progress,"lastProgressMs":health.last_progress_ms,"lastCronSuccessMs":health.last_cron_success_ms,"lastCronErrorMs":health.last_cron_error_ms,"lastCronError":health.last_cron_error},"inputConfig":{"model":unavailable,"reasoningEffort":unavailable,"approvalPolicy":unavailable,"sandbox":unavailable,"mode":unavailable,"models":[]}})
 }
 async fn user<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static, D>(
     s: &App<S, A, D>,
@@ -764,10 +765,15 @@ mod tests {
                 human_input_max_wait_seconds: 86400,
             },
         };
-        assert_eq!(
-            metadata(&configured),
-            json!({"channelId":"channel","agentId":"agent","availability":"unknown", "schedulerHealth":{"progress":"unknown","lastProgressMs":null,"lastCronSuccessMs":null,"lastCronErrorMs":null,"lastCronError":null}})
-        );
+        let value = metadata(&configured);
+        let mut legacy = value.clone();
+        legacy.as_object_mut().unwrap().remove("inputConfig");
+        assert_eq!(legacy, json!({"channelId":"channel","agentId":"agent","availability":"unknown", "schedulerHealth":{"progress":"unknown","lastProgressMs":null,"lastCronSuccessMs":null,"lastCronErrorMs":null,"lastCronError":null}}));
+        for field in ["model", "reasoningEffort", "approvalPolicy", "sandbox", "mode"] {
+            assert_eq!(value["inputConfig"][field]["writable"], false);
+            assert_eq!(value["inputConfig"][field]["reason"], "hostCapabilityNotExposed");
+            assert!(value["inputConfig"][field]["current"].is_null());
+        }
         live.set(Availability::Ready);
         assert_eq!(metadata(&configured)["availability"], "ready");
         cancel.store(true, std::sync::atomic::Ordering::SeqCst);
