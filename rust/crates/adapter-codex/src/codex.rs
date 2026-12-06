@@ -24,6 +24,8 @@ use std::time::{Duration, Instant};
 pub struct CodexSessionAdapter {
     transport: CodexTransport,
     legacy_home: Option<PathBuf>,
+    bound_home: Option<PathBuf>,
+    bound_resume_attempted: bool,
     /// Pharos session id → vendor thread id
     sessions: HashMap<String, String>,
     /// session id → active turn id
@@ -66,6 +68,8 @@ impl CodexSessionAdapter {
         Ok(Self {
             transport: CodexTransport::Stdio(transport),
             legacy_home: None,
+            bound_home: None,
+            bound_resume_attempted: false,
             sessions: HashMap::new(),
             active_turns: HashMap::new(),
             surface_items: VecDeque::new(),
@@ -85,6 +89,8 @@ impl CodexSessionAdapter {
         Ok(Self {
             transport: CodexTransport::Stdio(transport),
             legacy_home: None,
+            bound_home: None,
+            bound_resume_attempted: false,
             sessions: HashMap::new(),
             active_turns: HashMap::new(),
             surface_items: VecDeque::new(),
@@ -97,12 +103,26 @@ impl CodexSessionAdapter {
         })
     }
 
+    /// Bind an existing home explicitly without creating our own stderr log there.
+    pub fn connect_stdio_existing_home(codex_home: &Path) -> Result<Self, AdapterError> {
+        let home = codex_home.canonicalize().map_err(|_| AdapterError::new("Codex home unavailable"))?;
+        let executable = resolve_codex_executable().map_err(AdapterError::new)?;
+        let home_string = home.to_str().ok_or_else(|| AdapterError::new("Codex home path is not UTF-8"))?;
+        let env = [("CODEX_HOME".to_owned(), home_string.to_owned())];
+        let transport = StdioAppServer::connect_with_env(&executable, Some(&env))?;
+        let mut adapter = Self::from_transport(CodexTransport::Stdio(transport));
+        adapter.bound_home = Some(home);
+        Ok(adapter)
+    }
+
     pub fn connect_daemon_proxy() -> Result<Self, AdapterError> {
         let executable = resolve_codex_executable().map_err(AdapterError::new)?;
         let transport = DaemonProxyAppServer::connect(&executable)?;
         Ok(Self {
             transport: CodexTransport::DaemonProxy(transport),
             legacy_home: None,
+            bound_home: None,
+            bound_resume_attempted: false,
             sessions: HashMap::new(),
             active_turns: HashMap::new(),
             surface_items: VecDeque::new(),
@@ -120,6 +140,8 @@ impl CodexSessionAdapter {
         Self {
             transport,
             legacy_home: None,
+            bound_home: None,
+            bound_resume_attempted: false,
             sessions: HashMap::new(),
             active_turns: HashMap::new(),
             surface_items: VecDeque::new(),
@@ -130,6 +152,100 @@ impl CodexSessionAdapter {
             terminal_events: HashMap::new(),
             terminal_order: VecDeque::new(),
         }
+    }
+
+    fn resume_checked(&mut self, request: StartSessionRequest, vendor_session_id: &str, expected: Option<(&Path, &Path)>) -> Result<StartedSession, AdapterError> {
+        if let Some(home) = &self.legacy_home {
+            for dir in [home.join("sessions"), home.join("archived_sessions")] {
+                if legacy_rollout_contains(&dir, vendor_session_id)
+                    .map_err(|_| AdapterError::new("cannot inspect legacy Codex source; resume refused"))?
+                {
+                    return Err(AdapterError::new("Codex session belongs to the legacy Node home; source-aware recovery required"));
+                }
+            }
+        }
+        let approval_policy = approval_policy_for_mode(request.mode.as_deref());
+        let mut params = json!({
+            "threadId": vendor_session_id,
+            "approvalPolicy": approval_policy,
+            "approvalsReviewer": "user",
+        });
+        if !request.workspace_path.trim().is_empty() {
+            params["cwd"] = Value::from(request.workspace_path);
+        }
+        if approval_policy == "on-request" {
+            params["sandbox"] = Value::from("read-only");
+        }
+        if let Some(model) = request
+            .model
+            .as_ref()
+            .filter(|m| !m.is_empty() && *m != "default")
+        {
+            params["model"] = Value::from(model.clone());
+        }
+        // A transport failure can occur after Codex acquired the writer. Never
+        // replay a resume whose outcome is unknown on another connection.
+        let response = self.transport.request(
+            Value::from("thread-resume"),
+            "thread/resume",
+            params,
+        );
+        let result = match response {
+            Ok(value) => value,
+            Err(error) => {
+                if expected.is_some() { self.transport.close(); }
+                return Err(error);
+            }
+        };
+        let thread = result.get("thread").cloned().unwrap_or(result);
+        let vendor_thread_id = match thread.get("id").and_then(Value::as_str).filter(|id| *id == vendor_session_id) {
+            Some(id) => id.to_owned(),
+            None => {
+                if expected.is_some() { self.transport.close(); }
+                return Err(AdapterError::new("Codex resume returned an unverified thread identity"));
+            }
+        };
+        if let Some((source, cwd)) = expected {
+            if let Err(error) = validate_bound_thread(&thread, vendor_session_id, source, cwd) {
+                // The provider may already own the thread. Quarantine this
+                // dedicated connection; do not make an unverified owner usable.
+                self.transport.close();
+                return Err(error);
+            }
+        }
+        let session_id = vendor_thread_id.clone();
+        self.sessions
+            .insert(session_id.clone(), vendor_thread_id.clone());
+        self.ingest_thread_for_surface(&session_id, &thread);
+        self.drain_notifications_for_surface();
+        Ok(StartedSession {
+            session_id,
+            vendor_thread_id,
+        })
+    }
+
+    /// Attempt exactly one resume after verifying the selected local source.
+    /// Callers must establish a durable cross-path request claim and a compatible
+    /// provider writer-lock contract before invoking this primitive; this method
+    /// alone does not provide either or perform automatic routing.
+    pub fn resume_source_bound(&mut self, request: StartSessionRequest, native_id: &str, home: &Path, source: &Path, cwd: &Path) -> Result<StartedSession, AdapterError> {
+        if self.bound_resume_attempted || !self.sessions.is_empty() || uuid::Uuid::parse_str(native_id).is_err() {
+            return Err(AdapterError::new("Codex source requires a dedicated adapter and native UUID"));
+        }
+        if approval_policy_for_mode(request.mode.as_deref()) != "on-request" {
+            return Err(AdapterError::new("Codex source resume requires the approved read-only policy"));
+        }
+        let home = home.canonicalize().map_err(|_| AdapterError::new("Codex home unavailable"))?;
+        let source = source.canonicalize().map_err(|_| AdapterError::new("Codex source unavailable"))?;
+        let cwd = cwd.canonicalize().map_err(|_| AdapterError::new("Codex workspace unavailable"))?;
+        if self.bound_home.as_ref() != Some(&home) || !source.starts_with(home.join("sessions")) || request.workspace_path.is_empty() || Path::new(&request.workspace_path).canonicalize().ok().as_deref() != Some(cwd.as_path()) {
+            return Err(AdapterError::new("Codex source binding mismatch"));
+        }
+        let metadata = self.transport.request(Value::from("source-read"), "thread/read", json!({"threadId":native_id,"includeTurns":false}))?;
+        let thread = metadata.get("thread").ok_or_else(|| AdapterError::new("Codex source unavailable"))?;
+        validate_bound_thread(thread, native_id, &source, &cwd)?;
+        self.bound_resume_attempted = true;
+        self.resume_checked(request, native_id, Some((&source, &cwd)))
     }
 
     /// Refuse ambiguous native IDs that exist in the former Node-owned home.
@@ -1292,62 +1408,8 @@ impl SessionAdapter for CodexSessionAdapter {
         true
     }
 
-    fn resume_session(
-        &mut self,
-        request: StartSessionRequest,
-        vendor_session_id: &str,
-    ) -> Result<StartedSession, AdapterError> {
-        if let Some(home) = &self.legacy_home {
-            for dir in [home.join("sessions"), home.join("archived_sessions")] {
-                if legacy_rollout_contains(&dir, vendor_session_id)
-                    .map_err(|_| AdapterError::new("cannot inspect legacy Codex source; resume refused"))?
-                {
-                    return Err(AdapterError::new("Codex session belongs to the legacy Node home; source-aware recovery required"));
-                }
-            }
-        }
-        let approval_policy = approval_policy_for_mode(request.mode.as_deref());
-        let mut params = json!({
-            "threadId": vendor_session_id,
-            "approvalPolicy": approval_policy,
-            "approvalsReviewer": "user",
-        });
-        if !request.workspace_path.trim().is_empty() {
-            params["cwd"] = Value::from(request.workspace_path);
-        }
-        if approval_policy == "on-request" {
-            params["sandbox"] = Value::from("read-only");
-        }
-        if let Some(model) = request
-            .model
-            .as_ref()
-            .filter(|m| !m.is_empty() && *m != "default")
-        {
-            params["model"] = Value::from(model.clone());
-        }
-        // A transport failure can occur after Codex acquired the writer. Never
-        // replay a resume whose outcome is unknown on another connection.
-        let result = self.transport.request(
-            Value::from("thread-resume"),
-            "thread/resume",
-            params,
-        )?;
-        let thread = result.get("thread").cloned().unwrap_or(result);
-        let vendor_thread_id = thread
-            .get("id")
-            .and_then(Value::as_str)
-            .filter(|id| *id == vendor_session_id)
-            .ok_or_else(|| AdapterError::new("Codex resume returned an unverified thread identity"))?
-            .to_owned();
-        let session_id = vendor_thread_id.clone();
-        self.sessions
-            .insert(session_id.clone(), vendor_thread_id.clone());
-        self.ingest_thread_for_surface(&session_id, &thread);
-        self.drain_notifications_for_surface();
-        Ok(StartedSession {
-            session_id,
-            vendor_thread_id,
-        })
+    fn resume_session(&mut self, request: StartSessionRequest, vendor_session_id: &str) -> Result<StartedSession, AdapterError> {
+        self.resume_checked(request, vendor_session_id, None)
     }
 
     fn send_prompt(
@@ -1855,6 +1917,14 @@ pub fn run_jsonl_daemon_proxy_bridge() -> Result<(), String> {
     Ok(())
 }
 
+fn validate_bound_thread(thread: &Value, id: &str, source: &Path, cwd: &Path) -> Result<(), AdapterError> {
+    let matches_path = |key: &str, expected: &Path| thread.get(key).and_then(Value::as_str).and_then(|v| Path::new(v).canonicalize().ok()).as_deref() == Some(expected);
+    if thread.get("id").and_then(Value::as_str) != Some(id) || !matches_path("path", source) || !matches_path("cwd", cwd) {
+        return Err(AdapterError::new("Codex source binding mismatch"));
+    }
+    Ok(())
+}
+
 // Inspect filenames only. A matching ID is ambiguous even if the new home also
 // contains it, so do not issue thread/resume to either source automatically.
 fn legacy_rollout_contains(root: &Path, id: &str) -> std::io::Result<bool> {
@@ -1899,6 +1969,60 @@ mod tests {
         let server =
             RecordedAppServer::new().respond("thread/start", json!({"thread": {"id": "thr-1"}}));
         CodexSessionAdapter::from_transport(CodexTransport::recorded(server))
+    }
+
+    #[test]
+    fn source_bound_resume_checks_home_path_cwd_and_provider_reply() {
+        let root = std::env::temp_dir().join(format!("pharos-bound-{}", uuid::Uuid::new_v4()));
+        let home = root.join("home");
+        let sessions = home.join("sessions");
+        let cwd = root.join("work");
+        std::fs::create_dir_all(&sessions).unwrap();
+        std::fs::create_dir(&cwd).unwrap();
+        let source = sessions.join("rollout.jsonl");
+        std::fs::write(&source, "{}").unwrap();
+        let home = home.canonicalize().unwrap();
+        let cwd = cwd.canonicalize().unwrap();
+        let source = source.canonicalize().unwrap();
+        let metadata = json!({"thread":{"id":"018f6cd0-1234-7123-8123-123456789abc","path":source,"cwd":cwd}});
+        let request = StartSessionRequest {workspace_path:cwd.display().to_string(), model:None, mode:None};
+        let make = |read: Value, resume: Value| {
+            let server = RecordedAppServer::new().respond("thread/read",read).respond("thread/resume",resume);
+            let mut adapter = CodexSessionAdapter::from_transport(CodexTransport::recorded(server));
+            adapter.bound_home = Some(home.clone());
+            adapter
+        };
+        let mut good = make(metadata.clone(), metadata.clone());
+        assert_eq!(good.resume_source_bound(request.clone(), "018f6cd0-1234-7123-8123-123456789abc", &home, &source, &cwd).unwrap().vendor_thread_id, "018f6cd0-1234-7123-8123-123456789abc");
+        assert_eq!(good.transport().as_recorded().unwrap().methods(), ["thread/read", "thread/resume"]);
+        let resume = good.transport().as_recorded().unwrap().request_for("thread/resume").unwrap();
+        assert_eq!(resume.params["approvalPolicy"], "on-request");
+        assert_eq!(resume.params["sandbox"], "read-only");
+        assert_eq!(resume.params["cwd"], cwd.display().to_string());
+        let mut wrong_home = make(metadata.clone(), metadata.clone());
+        assert!(wrong_home.resume_source_bound(request.clone(), "018f6cd0-1234-7123-8123-123456789abc", &root, &source, &cwd).is_err());
+        assert!(wrong_home.transport().as_recorded().unwrap().methods().is_empty());
+        let mut unsafe_mode = make(metadata.clone(), metadata.clone());
+        let mut unsafe_request = request.clone();
+        unsafe_request.mode = Some("yolo".into());
+        assert!(unsafe_mode.resume_source_bound(unsafe_request, "018f6cd0-1234-7123-8123-123456789abc", &home, &source, &cwd).is_err());
+        assert!(unsafe_mode.transport().as_recorded().unwrap().methods().is_empty());
+        let mut wrong_read = make(json!({"thread":{"id":"other","path":source,"cwd":cwd}}), metadata.clone());
+        assert!(wrong_read.resume_source_bound(request.clone(), "018f6cd0-1234-7123-8123-123456789abc", &home, &source, &cwd).is_err());
+        assert_eq!(wrong_read.transport().as_recorded().unwrap().methods(), ["thread/read"]);
+        let server = RecordedAppServer::new().respond("thread/read", metadata.clone()).respond_error("thread/resume", "EOF");
+        let mut uncertain = CodexSessionAdapter::from_transport(CodexTransport::recorded(server));
+        uncertain.bound_home = Some(home.clone());
+        assert!(uncertain.resume_source_bound(request.clone(), "018f6cd0-1234-7123-8123-123456789abc", &home, &source, &cwd).is_err());
+        assert_eq!(uncertain.transport().as_recorded().unwrap().methods(), ["thread/read", "thread/resume"]);
+        assert!(uncertain.transport().as_recorded().unwrap().is_closed());
+        assert!(uncertain.resume_source_bound(request.clone(), "018f6cd0-1234-7123-8123-123456789abc", &home, &source, &cwd).is_err());
+        assert_eq!(uncertain.transport().as_recorded().unwrap().methods(), ["thread/read", "thread/resume"]);
+        let mut wrong_result = make(metadata, json!({"thread":{"id":"018f6cd0-1234-7123-8123-123456789abc","path":source,"cwd":root}}));
+        assert!(wrong_result.resume_source_bound(request, "018f6cd0-1234-7123-8123-123456789abc", &home, &source, &cwd).is_err());
+        assert!(wrong_result.sessions.is_empty());
+        assert!(wrong_result.transport().as_recorded().unwrap().is_closed());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
