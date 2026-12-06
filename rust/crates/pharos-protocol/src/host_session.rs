@@ -62,6 +62,7 @@ pub mod query_kind {
 /// `actionKind` wire strings (Swift `MeshHostSessionActionRequest.actionKind` dialect).
 pub mod action_kind {
     pub const SEND_MESSAGE: &str = "sendMessage";
+    pub const NATIVE_COMMAND: &str = "nativeCommand";
     pub const STEER: &str = "steer";
     pub const RESOLVE_APPROVAL: &str = "resolveApproval";
     pub const STOP: &str = "stop";
@@ -327,6 +328,7 @@ pub enum HostSessionTurnStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum HostSessionActionPayload {
+    NativeCommand { text: String, request_id: String },
     SendMessage {
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -360,6 +362,7 @@ pub enum HostSessionActionPayload {
 impl HostSessionActionPayload {
     pub fn kind(&self) -> HostSessionActionKind {
         match self {
+            Self::NativeCommand { .. } => HostSessionActionKind::NativeCommand,
             Self::SendMessage { .. } => HostSessionActionKind::SendMessage,
             Self::Steer { .. } => HostSessionActionKind::Steer,
             Self::ResolveApproval { .. } => HostSessionActionKind::ResolveApproval,
@@ -373,6 +376,12 @@ impl HostSessionActionPayload {
 
     pub fn validate(&self) -> Result<(), HostSessionErrorBody> {
         match self {
+            Self::NativeCommand { text, request_id } => {
+                validate_text("text", text, MAX_MESSAGE_TEXT_BYTES)?;
+                validate_identifier("requestId", request_id)?;
+                if !text.starts_with('/') { return Err(HostSessionErrorBody::invalid("native command must start with /")); }
+                Ok(())
+            }
             Self::SendMessage { text, request_id } => {
                 validate_text("text", text, MAX_MESSAGE_TEXT_BYTES)?;
                 if let Some(request_id) = request_id {
@@ -396,6 +405,7 @@ impl HostSessionActionPayload {
 /// Kinds are carried by the tagged payload; this enum exists for logs/audit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HostSessionActionKind {
+    NativeCommand,
     SendMessage,
     Steer,
     ResolveApproval,
@@ -409,6 +419,7 @@ pub enum HostSessionActionKind {
 impl HostSessionActionKind {
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::NativeCommand => action_kind::NATIVE_COMMAND,
             Self::SendMessage => action_kind::SEND_MESSAGE,
             Self::Steer => action_kind::STEER,
             Self::ResolveApproval => action_kind::RESOLVE_APPROVAL,
@@ -700,6 +711,13 @@ fn validate_text(field: &str, value: &str, maximum: usize) -> Result<(), HostSes
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn native_command_requires_id_and_slash() {
+        use super::HostSessionActionPayload;
+        assert!(HostSessionActionPayload::NativeCommand { text: "/compact".into(), request_id: "one".into() }.validate().is_ok());
+        assert!(HostSessionActionPayload::NativeCommand { text: "/compact".into(), request_id: "".into() }.validate().is_err());
+        assert!(HostSessionActionPayload::NativeCommand { text: "compact".into(), request_id: "one".into() }.validate().is_err());
+    }
     use super::*;
 
     #[test]

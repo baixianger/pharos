@@ -5,6 +5,7 @@
 
 use crate::error::AdapterError;
 use serde_json::{Value, json};
+use pharos_protocol::session_config::NativeSessionCommand;
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -33,8 +34,16 @@ struct SharedState {
     /// sessionId → currently active prompt request id.
     active_prompt_by_session: HashMap<String, u64>,
     notifications: VecDeque<Value>,
+    commands: HashMap<String, Vec<NativeSessionCommand>>,
     child_error: Option<String>,
     reader_done: bool,
+}
+
+impl SharedState {
+    fn native_commands(&self, session_id: &str) -> Option<Vec<NativeSessionCommand>> {
+        if self.reader_done { return None; }
+        self.commands.get(session_id).cloned()
+    }
 }
 
 /// Long-running `agy acp --stdio` child.
@@ -74,6 +83,12 @@ impl Default for AcpSpawnOptions {
 }
 
 impl AcpTransport {
+    pub fn native_commands(&self, session_id: &str) -> Option<Vec<NativeSessionCommand>> {
+        let state = self.shared.lock().ok()?;
+        if self.closed.load(Ordering::Acquire) { return None; }
+        state.native_commands(session_id)
+    }
+
     pub fn is_disconnected(&mut self) -> bool {
         if matches!(self.child.try_wait(), Ok(Some(_))) {
             return true;
@@ -125,6 +140,7 @@ impl AcpTransport {
             prompt_terminals: HashMap::new(),
             active_prompt_by_session: HashMap::new(),
             notifications: VecDeque::new(),
+            commands: HashMap::new(),
             child_error: None,
             reader_done: false,
         }));
@@ -235,10 +251,11 @@ impl AcpTransport {
     }
 
     /// Start a long-running `session/prompt` without blocking until completion.
-    pub fn start_prompt(
+    pub fn start_prompt_checked(
         &mut self,
         session_id: &str,
         prompt: &str,
+        native_command: bool,
     ) -> Result<(u64, String), AdapterError> {
         let id = self.alloc_id();
         // Request IDs restart with each ACP process; public turn IDs must not.
@@ -248,6 +265,13 @@ impl AcpTransport {
                 .shared
                 .lock()
                 .map_err(|_| AdapterError::new("agy shared lock poisoned"))?;
+            if native_command {
+                let name = prompt.strip_prefix('/').and_then(|s| s.split_whitespace().next()).unwrap_or("");
+                if state.reader_done || !state.commands.get(session_id).is_some_and(|commands| commands.iter().any(|command| command.name == name)) {
+                    return Err(AdapterError::new("command is not available in this native session")
+                        .with_code("unsupportedOperation").with_pre_send(true));
+                }
+            }
             state.assistant_text.insert(id, String::new());
             state
                 .active_prompt_by_session
@@ -497,10 +521,40 @@ fn handle_incoming(shared: &Arc<Mutex<SharedState>>, cv: &Arc<Condvar>, message:
     if let Some(method) = message.get("method").and_then(Value::as_str) {
         if method == "session/update" {
             accumulate_agent_chunk(&mut state, &message);
+            capture_commands(&mut state, &message);
         }
         capture_notification(&mut state.notifications, &message);
         cv.notify_all();
     }
+}
+
+fn capture_commands(state: &mut SharedState, message: &Value) {
+    let Some(params) = message.get("params") else { return };
+    let Some(session_id) = params.get("sessionId").and_then(Value::as_str)
+        .filter(|s| !s.is_empty() && s.len() <= 512 && !s.chars().any(char::is_control)) else { return };
+    let Some(update) = params.get("update") else { return };
+    if update.get("sessionUpdate").and_then(Value::as_str) != Some("available_commands_update") { return; }
+    state.commands.remove(session_id);
+    let Some(commands) = update.get("availableCommands").and_then(Value::as_array) else { return };
+    // Reject oversized updates instead of presenting a misleading partial catalog.
+    if commands.len() > 128 || (!state.commands.contains_key(session_id) && state.commands.len() >= 256) { return; }
+    let mut result = Vec::new();
+    for command in commands {
+        let Some(name) = command.get("name").and_then(Value::as_str)
+            .filter(|s| !s.is_empty() && s.len() <= 128 && !s.chars().any(|c| c.is_control() || c.is_whitespace())) else { return };
+        let Some(description) = command.get("description").and_then(Value::as_str)
+            .filter(|s| s.len() <= 4096 && !s.chars().any(char::is_control)) else { return };
+        let input_hint = match command.get("input") {
+            None | Some(Value::Null) => None,
+            Some(input) => match input.get("hint").and_then(Value::as_str)
+                .filter(|s| s.len() <= 1024 && !s.chars().any(char::is_control)) {
+                    Some(hint) => Some(hint.to_owned()),
+                    None => return,
+                },
+        };
+        result.push(NativeSessionCommand { name: name.to_owned(), description: description.to_owned(), input_hint });
+    }
+    state.commands.insert(session_id.to_owned(), result);
 }
 
 fn clear_active_prompt(state: &mut SharedState, request_id: u64) {
@@ -595,4 +649,43 @@ fn copy_dir_recursive(from: &Path, to: &Path) -> Result<(), AdapterError> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod command_tests {
+    use super::*;
+
+    #[test]
+    fn acp_catalog_is_session_scoped_and_preserves_notifications() {
+        let state = Arc::new(Mutex::new(SharedState {
+            responses: HashMap::new(), assistant_text: HashMap::new(),
+            prompt_terminals: HashMap::new(), active_prompt_by_session: HashMap::new(),
+            notifications: VecDeque::new(), commands: HashMap::new(),
+            child_error: None, reader_done: false,
+        }));
+        let cv = Arc::new(Condvar::new());
+        let update = json!({"jsonrpc":"2.0","method":"session/update","params":{
+            "sessionId":"native-a","update":{"sessionUpdate":"available_commands_update",
+                "availableCommands":[{"name":"review","description":"Review changes", "input":{"hint":"target"}}]}}});
+        handle_incoming(&state, &cv, update.clone());
+        {
+            let guard = state.lock().unwrap();
+            assert_eq!(guard.commands["native-a"][0].description, "Review changes");
+            assert_eq!(guard.commands["native-a"][0].input_hint.as_deref(), Some("target"));
+            assert!(!guard.commands.contains_key("native-b"));
+            assert_eq!(guard.notifications[0], update);
+        }
+        handle_incoming(&state, &cv, json!({"jsonrpc":"2.0","method":"session/update","params":{
+            "sessionId":"native-b","update":{"sessionUpdate":"available_commands_update","availableCommands":[]}}}));
+        handle_incoming(&state, &cv, json!({"jsonrpc":"2.0","method":"session/update","params":{
+            "sessionId":"native-a","update":{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"bad name","description":"x"}]}}}));
+        let guard = state.lock().unwrap();
+        assert!(!guard.commands.contains_key("native-a"));
+        assert_eq!(guard.commands["native-b"], vec![]);
+        assert_eq!(guard.notifications.len(), 3);
+        drop(guard);
+        let mut guard = state.lock().unwrap();
+        guard.reader_done = true;
+        assert_eq!(guard.native_commands("native-b"), None);
+    }
 }

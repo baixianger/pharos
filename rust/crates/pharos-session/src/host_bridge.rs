@@ -116,6 +116,9 @@ impl HostSessionHandler for SessionServiceHostHandler {
             request.session_id.clone(),
         );
         match request.action {
+            pharos_protocol::host_session::HostSessionActionPayload::NativeCommand { .. } => {
+                return Err(HostSessionFault::Unsupported("native commands unavailable on legacy bridge".into()));
+            }
             pharos_protocol::host_session::HostSessionActionPayload::SendMessage {
                 text,
                 request_id,

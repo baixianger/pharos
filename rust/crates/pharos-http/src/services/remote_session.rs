@@ -170,6 +170,15 @@ impl RemoteSessionMergedService {
 
 #[async_trait]
 impl SessionService for RemoteSessionMergedService {
+    async fn send_native_command(&self, session_id: &str, request: SendSessionMessageRequest) -> Result<CanonicalTurn, PharosApiError> {
+        match self.route_remote(session_id)? {
+            Some((source, id)) => {
+                let turn = source.send_native_command(id, request).await?;
+                Ok(Self::normalize_turn(source.host_device_id(), turn))
+            }
+            None => self.local.send_native_command(session_id, request).await,
+        }
+    }
     async fn session_config(
         &self,
         session_id: &str,
@@ -694,6 +703,8 @@ mod tests {
         sessions: HashMap<String, SessionSummary>,
         history: HashMap<String, Vec<CanonicalTurn>>,
         list_error: Option<PharosApiError>,
+        native_calls: std::sync::Mutex<Vec<(String, String, Option<String>)>>,
+        ordinary_calls: std::sync::atomic::AtomicUsize,
     }
 
     impl FakeRemote {
@@ -739,6 +750,8 @@ mod tests {
                 sessions,
                 history,
                 list_error: None,
+                native_calls: std::sync::Mutex::new(Vec::new()),
+                ordinary_calls: std::sync::atomic::AtomicUsize::new(0),
             }
         }
 
@@ -752,6 +765,17 @@ mod tests {
     impl RemoteSessionSource for FakeRemote {
         fn host_device_id(&self) -> &str {
             &self.host
+        }
+
+        async fn session_config(&self, id: &str) -> Result<super::super::session::SessionConfigView, PharosApiError> {
+            let mut view = super::super::session::SessionConfigView::unsupported(id);
+            view.native_commands = Some(vec![pharos_protocol::session_config::NativeSessionCommand { name: "compact".into(), description: String::new(), input_hint: None }]);
+            Ok(view)
+        }
+
+        async fn send_native_command(&self, id: &str, request: SendSessionMessageRequest) -> Result<CanonicalTurn, PharosApiError> {
+            self.native_calls.lock().unwrap().push((id.into(), request.text, request.request_id));
+            Err(PharosApiError::OperationFailed { message: "owner denied command".into() })
         }
 
         async fn list_sessions(&self) -> Result<Vec<SessionSummary>, PharosApiError> {
@@ -787,6 +811,7 @@ mod tests {
             session_id: &str,
             request: SendSessionMessageRequest,
         ) -> Result<CanonicalTurn, PharosApiError> {
+            self.ordinary_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             if !self.sessions.contains_key(session_id) {
                 return Err(PharosApiError::SessionNotFound {
                     id: session_id.to_string(),
@@ -835,6 +860,22 @@ mod tests {
         let events = EventBus::new(8);
         let local: Arc<dyn SessionService> = Arc::new(FakeSessionService::new(events));
         RemoteSessionMergedService::new(local, remotes).unwrap()
+    }
+
+    #[tokio::test]
+    async fn remote_native_commands_keep_catalog_and_never_fall_back_to_message() {
+        let remote = Arc::new(FakeRemote::new("host-b"));
+        let service = merged(vec![remote.clone()]);
+        let id = "peer:host-b:rs1";
+        let config = service.session_config(id).await.unwrap();
+        assert_eq!(config.session_id, id);
+        assert_eq!(config.native_commands.unwrap()[0].name, "compact");
+        let result = service.send_native_command(id, SendSessionMessageRequest { text: "/compact".into(), request_id: Some("req-1".into()) }).await;
+        assert!(result.is_err());
+        assert_eq!(*remote.native_calls.lock().unwrap(), vec![("rs1".into(), "/compact".into(), Some("req-1".into()))]);
+        assert_eq!(remote.ordinary_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert!(service.send_native_command("peer:unknown:rs1", SendSessionMessageRequest { text: "/compact".into(), request_id: Some("req-2".into()) }).await.is_err());
+        assert_eq!(remote.native_calls.lock().unwrap().len(), 1);
     }
 
     struct ReceiptLocal(FakeSessionService);

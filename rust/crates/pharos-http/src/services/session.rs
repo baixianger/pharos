@@ -315,6 +315,9 @@ pub trait SessionService: Send + Sync {
     async fn send_source_bound_message(&self, _session_id: &str, _request: SendSessionMessageRequest) -> Result<CanonicalTurn, PharosApiError> {
         Err(unsupported_operation("send", "source-bound sending is unavailable"))
     }
+    async fn send_native_command(&self, _session_id: &str, _request: SendSessionMessageRequest) -> Result<CanonicalTurn, PharosApiError> {
+        Err(unsupported_operation("command", "native commands unavailable"))
+    }
 
     async fn steer(
         &self,

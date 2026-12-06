@@ -223,6 +223,11 @@ impl SessionAdapter for MultiProviderAdapter {
         let started = adapter.resume_source_bound(request, native_id, home, source, cwd)?;
         Ok(self.register_bound(session_id, Box::new(adapter), started))
     }
+    fn native_commands(&self, session_id: &str) -> Option<Vec<pharos_protocol::session_config::NativeSessionCommand>> {
+        let provider = self.resolve_provider(session_id).ok()?;
+        let native = self.native_for(session_id);
+        self.adapters.get(&provider)?.native_commands(&native)
+    }
     fn is_disconnected(&mut self, session_id: &str) -> bool {
         let native = self.native_for(session_id);
         self.adapter_for_session_mut(session_id)
@@ -333,6 +338,13 @@ impl SessionAdapter for MultiProviderAdapter {
         let mut turn = self
             .adapter_for_session_mut(session_id)?
             .send_prompt(&native, prompt, mode)?;
+        turn.session_id = session_id.to_owned();
+        Ok(turn)
+    }
+
+    fn send_native_command(&mut self, session_id: &str, prompt: &str, mode: PromptMode) -> Result<StartedTurn, AdapterError> {
+        let native = self.native_for(session_id);
+        let mut turn = self.adapter_for_session_mut(session_id)?.send_native_command(&native, prompt, mode)?;
         turn.session_id = session_id.to_owned();
         Ok(turn)
     }

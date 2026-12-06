@@ -114,9 +114,11 @@ fn complete_local_session_contracts(doc: &mut serde_json::Value) {
         ("/api/v1/sessions/{sessionId}/queue/native", "post"),
         ("/api/v1/sessions/{sessionId}/queue/native/requests/{requestId}", "get"),
         ("/api/v1/sessions/{sessionId}/messages/live", "post"),
+        ("/api/v1/sessions/{sessionId}/commands/native", "post"),
     ];
     doc["paths"][paths[1].0]["get"]["responses"]["200"]["content"]["application/json"]["schema"]["properties"]["turns"]["items"] = json!({"$ref":"#/components/schemas/NodeReceiptTurn"});
     doc["paths"][paths[4].0]["post"]["responses"]["200"]["content"] = json!({"application/json":{"schema":{"$ref":"#/components/schemas/NodeReceiptTurn"}}});
+    doc["paths"][paths[5].0]["post"]["responses"]["200"]["content"] = json!({"application/json":{"schema":{"$ref":"#/components/schemas/NodeReceiptTurn"}}});
     for (path, method) in paths {
         let op = &mut doc["paths"][path][method];
         op["x-pharos-schema-status"] = json!("complete");
@@ -246,6 +248,15 @@ fn router_served_openapi_operations() -> Vec<(&'static str, &'static str, serde_
                 "parameters":[{"name":"sessionId","in":"path","required":true,"schema":{"type":"string"}}],
                 "requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","additionalProperties":false,"required":["text"],"properties":{"text":{"type":"string"},"requestId":{"type":["string","null"]},"resumeSourceBound":{"type":"boolean","default":false,"description":"Explicitly consent to on-request approval and read-only sandbox; requires requestId."}}}}}},
                 "responses":{"200":{"description":"CanonicalTurn"},"400":{"description":"invalidRequest"},"404":{"description":"sessionNotFound"},"422":{"description":"invalid request body"},"502":{"description":"unsupportedOperation"},"503":{"description":"notDispatched or maintenance"}}
+            }),
+        ),
+        (
+            "/api/v1/sessions/{sessionId}/commands/native",
+            "post",
+            serde_json::json!({"operationId":"sendNativeSessionCommand", "description":"Owner-only: dispatch an advertised command to the currently owned live provider session. Never retry an unknown outcome.",
+                "parameters":[{"name":"sessionId","in":"path","required":true,"schema":{"type":"string"}}],
+                "requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","additionalProperties":false,"required":["text","requestId"],"properties":{"text":{"type":"string"},"requestId":{"type":"string"}}}}}},
+                "responses":{"200":{"description":"CanonicalTurn"},"400":{"description":"invalidRequest"},"404":{"description":"sessionNotFound"},"502":{"description":"unsupportedOperation"}}
             }),
         ),
         (
@@ -402,7 +413,7 @@ fn web_endpoint_openapi_paths() -> serde_json::Map<String, serde_json::Value> {
     insert(
         "/api/v1/sessions/{sessionId}/config",
         serde_json::json!({
-            "get": {"operationId": "getSessionConfig", "responses": {"200": {"description": "SessionConfigView"}, "404": {"description": "sessionNotFound"}, "502": {"description": "unsupportedOperation"}}},
+            "get": {"operationId": "getSessionConfig", "responses": {"200": {"description": "SessionConfigView; absent nativeCommands means the provider has not supplied a live command catalog.", "content":{"application/json":{"schema":{"type":"object","properties":{"nativeCommands":{"type":"array","items":{"type":"object","required":["name","description"],"properties":{"name":{"type":"string"},"description":{"type":"string"},"inputHint":{"type":"string"}}}}}}}}}, "404": {"description": "sessionNotFound"}, "502": {"description": "unsupportedOperation"}}},
             "patch": {"operationId": "patchSessionConfig", "responses": {"200": {"description": "SessionConfigView"}, "400": {"description": "invalidRequest"}, "404": {"description": "sessionNotFound"}, "502": {"description": "unsupportedField"}}}
         }),
     );

@@ -270,7 +270,7 @@ impl AdapterSessionService {
     }
     /// Require current ownership under the same gates as lifecycle changes.
     pub fn send_live_message(&self, session_id: &str, request: SendSessionMessageRequest) -> Result<CanonicalTurn, SessionError> {
-        self.send_message_inner(session_id, request, true, None)
+        self.send_message_inner(session_id, request, true, None, false)
     }
 
     /// Explicit source-bound delivery; the caller must establish the provider
@@ -280,7 +280,15 @@ impl AdapterSessionService {
             return Err(SessionError::InvalidRequest("invalid source-bound delivery".into()));
         }
         if !self.supports_source_bound() { return Err(SessionError::UnsupportedOperation { operation:"send".into(), message:"source-bound recovery unavailable".into() }); }
-        self.send_message_inner(session_id, request, true, Some(binding))
+        self.send_message_inner(session_id, request, true, Some(binding), false)
+    }
+
+    /// Execute only a command currently advertised by the owned live adapter.
+    pub fn send_native_command(&self, session_id: &str, request: SendSessionMessageRequest) -> Result<CanonicalTurn, SessionError> {
+        if request.request_id.as_ref().is_none_or(|id| id.is_empty()) || !request.text.starts_with('/') {
+            return Err(SessionError::InvalidRequest("native command requires a slash command and request id".into()));
+        }
+        self.send_message_inner(session_id, request, true, None, true)
     }
 
     fn send_message_inner(
@@ -289,6 +297,7 @@ impl AdapterSessionService {
         request: SendSessionMessageRequest,
         require_live: bool,
         bound: Option<&crate::lifecycle_store::NativeSessionBinding>,
+        native_command: bool,
     ) -> Result<CanonicalTurn, SessionError> {
         let _client_activity = self.client_activity()?;
         let send_gate = self.send_gate(session_id);
@@ -311,6 +320,13 @@ impl AdapterSessionService {
             return Err(SessionError::UnsupportedOperation { operation: "send".into(), message: "session is no longer owned and live".into() });
         }
         if let Some(binding) = bound { self.lifecycle.bind_native_session(binding)?; }
+        if native_command {
+            let name = request.text.strip_prefix('/').and_then(|s| s.split_whitespace().next()).unwrap_or("");
+            let native = self.resolve_adapter_session_id(session_id);
+            if !self.adapter.lock().native_commands(&native).is_some_and(|commands| commands.iter().any(|c| c.name == name)) {
+                return Err(SessionError::UnsupportedOperation { operation: "command".into(), message: "command is not available in this native session".into() });
+            }
+        }
         if let Some(request_id) = request.request_id.as_ref() {
             if request_id.is_empty() || request_id.len() > 128 {
                 return Err(SessionError::InvalidRequest("invalid request id".into()));
@@ -393,7 +409,16 @@ impl AdapterSessionService {
         if let Some(guard) = not_dispatched.as_mut() { guard.armed = false; }
         let send_result = {
             let mut adapter = self.adapter.lock();
-            adapter.send_prompt(&adapter_sid, &request.text, PromptMode::Queue)
+            let name = request.text.strip_prefix('/').and_then(|s| s.split_whitespace().next()).unwrap_or("");
+            if native_command && !adapter.native_commands(&adapter_sid).is_some_and(|commands| commands.iter().any(|c| c.name == name)) {
+                Err(pharos_agent_session::AdapterError::new("command is not available in this native session").with_code("unsupportedOperation").with_pre_send(true))
+            } else {
+                if native_command {
+                    adapter.send_native_command(&adapter_sid, &request.text, PromptMode::Queue)
+                } else {
+                    adapter.send_prompt(&adapter_sid, &request.text, PromptMode::Queue)
+                }
+            }
         };
         let started = match send_result {
             Ok(started) => started,
@@ -1253,6 +1278,12 @@ impl AdapterSessionService {
         self.adapter.lock().supports_mode_update()
     }
 
+    pub fn native_commands(&self, session_id: &str) -> Option<Vec<pharos_protocol::session_config::NativeSessionCommand>> {
+        if !self.owns_live_session(session_id) { return None; }
+        let native = self.resolve_adapter_session_id(session_id);
+        self.adapter.lock().native_commands(&native)
+    }
+
     pub fn supports_mode_update_for_session(&self, session_id: &str) -> bool {
         self.adapter
             .lock()
@@ -1789,7 +1820,7 @@ impl SessionService for AdapterSessionService {
     }
 
     fn send_message(&self, session_id: &str, request: SendSessionMessageRequest) -> Result<CanonicalTurn, SessionError> {
-        self.send_message_inner(session_id, request, false, None)
+        self.send_message_inner(session_id, request, false, None, false)
     }
 
     fn steer(&self, session_id: &str, request: SteerSessionRequest) -> Result<(), SessionError> {
@@ -4628,4 +4659,42 @@ mod tests {
         assert_eq!(r_codex.agent_type, "codex");
         assert_eq!(r_cursor.agent_type, "cursor");
     }
+    #[test]
+    fn native_command_dispatch_requires_live_advertised_and_unique_request() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct Commands { inner: FakeAdapter, sends: Arc<AtomicUsize> }
+        impl SessionAdapter for Commands {
+            fn kind(&self) -> pharos_protocol::AdapterKind { self.inner.kind() }
+            fn manifest(&self) -> pharos_api::AdapterManifest { self.inner.manifest() }
+            fn start_session(&mut self, r: StartSessionRequest) -> Result<pharos_agent_session::StartedSession, AdapterError> { self.inner.start_session(r) }
+            fn native_commands(&self, _: &str) -> Option<Vec<pharos_protocol::session_config::NativeSessionCommand>> {
+                Some(vec![pharos_protocol::session_config::NativeSessionCommand { name: "compact".into(), description: String::new(), input_hint: None }])
+            }
+            fn send_prompt(&mut self, s: &str, p: &str, m: PromptMode) -> Result<pharos_agent_session::StartedTurn, AdapterError> {
+                self.sends.fetch_add(1, Ordering::SeqCst); self.inner.send_prompt(s, p, m)
+            }
+            fn send_native_command(&mut self, s: &str, p: &str, m: PromptMode) -> Result<pharos_agent_session::StartedTurn, AdapterError> { self.send_prompt(s, p, m) }
+            fn wait_turn(&mut self, s: &str, t: &str, d: Duration) -> Result<pharos_agent_session::TurnOutcome, AdapterError> { self.inner.wait_turn(s, t, d) }
+            fn read_turns(&mut self, s: &str) -> Result<Vec<pharos_agent_session::TurnOutcome>, AdapterError> { self.inner.read_turns(s) }
+            fn interrupt(&mut self, s: &str) -> Result<pharos_agent_session::InterruptOutcome, AdapterError> { self.inner.interrupt(s) }
+            fn close(&mut self) {}
+        }
+        let dir = tempdir().unwrap();
+        let sends = Arc::new(AtomicUsize::new(0));
+        let service = AdapterSessionService::new(Box::new(Commands { inner: FakeAdapter::new("commands"), sends: sends.clone() }),
+            pharos_goals::open_goals_db(dir.path()).unwrap(), Arc::new(RecordingEventSink::new()), "owner", "codex");
+        let id = service.start_session("/tmp/ws", None).unwrap().session_id;
+        let request = |text: &str, id: Option<&str>| SendSessionMessageRequest { text: text.into(), request_id: id.map(str::to_owned) };
+        assert!(service.send_native_command(&id, request("/unknown", Some("unknown"))).is_err());
+        assert!(service.send_native_command(&id, request("/compact", None)).is_err());
+        assert_eq!(sends.load(Ordering::SeqCst), 0);
+        assert!(service.send_native_command(&id, request("/compact argument", Some("once"))).is_ok());
+        assert_eq!(sends.load(Ordering::SeqCst), 1);
+        assert!(service.send_native_command(&id, request("/compact argument", Some("once"))).is_err());
+        assert_eq!(sends.load(Ordering::SeqCst), 1);
+        service.sessions.lock().unwrap().get_mut(&id).unwrap().summary.status = SessionActivityStatus::Stopped;
+        assert!(service.send_native_command(&id, request("/compact", Some("stopped"))).is_err());
+        assert_eq!(sends.load(Ordering::SeqCst), 1);
+    }
+
 }

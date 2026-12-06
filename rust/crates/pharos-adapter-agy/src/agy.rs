@@ -228,7 +228,52 @@ impl AgySessionAdapter {
     }
 }
 
+impl AgySessionAdapter {
+    fn send_prompt_checked(
+        &mut self,
+        session_id: &str,
+        prompt: &str,
+        mode: PromptMode,
+        native_command: bool,
+    ) -> Result<StartedTurn, AdapterError> {
+        let vendor = self.vendor_session(session_id)?;
+        match mode {
+            PromptMode::Queue => {
+                self.wait_until_idle(session_id, Duration::from_secs(45))?;
+            }
+            PromptMode::Steer => {
+                if self.active_turns.contains_key(session_id) {
+                    return Err(AdapterError::new("AGY ACP in-turn steer is not verified")
+                        .with_code("unsupportedOperation")
+                        .with_pre_send(true));
+                }
+            }
+        }
+        let (request_id, turn_id) = self.transport.start_prompt_checked(&vendor, prompt, native_command)?;
+        self.active_turns.insert(
+            session_id.to_owned(),
+            ActiveTurn {
+                request_id,
+                turn_id: turn_id.clone(),
+            },
+        );
+        if let Some(mapper) = self.surface_mappers.get_mut(session_id) {
+            let mut items = mapper.ingest_turn_started();
+            self.surface_ingest.append(&mut items);
+        }
+        Ok(StartedTurn {
+            session_id: session_id.to_owned(),
+            turn_id,
+        })
+    }
+
+}
+
 impl SessionAdapter for AgySessionAdapter {
+    fn native_commands(&self, session_id: &str) -> Option<Vec<pharos_protocol::session_config::NativeSessionCommand>> {
+        self.transport.native_commands(self.sessions.get(session_id)?)
+    }
+
     fn is_disconnected(&mut self, _session_id: &str) -> bool {
         self.transport.is_disconnected()
     }
@@ -346,41 +391,12 @@ impl SessionAdapter for AgySessionAdapter {
         self.finish_session_registration(resolved_id, &cwd, request.model.as_deref(), &result)
     }
 
-    fn send_prompt(
-        &mut self,
-        session_id: &str,
-        prompt: &str,
-        mode: PromptMode,
-    ) -> Result<StartedTurn, AdapterError> {
-        let vendor = self.vendor_session(session_id)?;
-        match mode {
-            PromptMode::Queue => {
-                self.wait_until_idle(session_id, Duration::from_secs(45))?;
-            }
-            PromptMode::Steer => {
-                if self.active_turns.contains_key(session_id) {
-                    return Err(AdapterError::new("AGY ACP in-turn steer is not verified")
-                        .with_code("unsupportedOperation")
-                        .with_pre_send(true));
-                }
-            }
-        }
-        let (request_id, turn_id) = self.transport.start_prompt(&vendor, prompt)?;
-        self.active_turns.insert(
-            session_id.to_owned(),
-            ActiveTurn {
-                request_id,
-                turn_id: turn_id.clone(),
-            },
-        );
-        if let Some(mapper) = self.surface_mappers.get_mut(session_id) {
-            let mut items = mapper.ingest_turn_started();
-            self.surface_ingest.append(&mut items);
-        }
-        Ok(StartedTurn {
-            session_id: session_id.to_owned(),
-            turn_id,
-        })
+    fn send_prompt(&mut self, session_id: &str, prompt: &str, mode: PromptMode) -> Result<StartedTurn, AdapterError> {
+        self.send_prompt_checked(session_id, prompt, mode, false)
+    }
+
+    fn send_native_command(&mut self, session_id: &str, prompt: &str, mode: PromptMode) -> Result<StartedTurn, AdapterError> {
+        self.send_prompt_checked(session_id, prompt, mode, true)
     }
 
     fn active_turn_id(&self, session_id: &str) -> Option<String> {
@@ -763,6 +779,9 @@ for line in sys.stdin:
         assert_eq!(resumed.session_id, "conv-agy-native-42");
         assert_eq!(resumed.vendor_thread_id, "conv-agy-native-42");
 
+        let denied = adapter.send_native_command(&resumed.session_id, "/missing secret-test-prompt", PromptMode::Queue);
+        assert!(denied.is_err());
+
         let turn = adapter
             .send_prompt(&resumed.session_id, "continue work", PromptMode::Queue)
             .unwrap();
@@ -802,6 +821,7 @@ for line in sys.stdin:
 
         adapter.close();
         let log = std::fs::read_to_string(&log_path).unwrap();
+        assert!(!log.contains("secret-test-prompt"), "rejected command must not reach stdin");
         assert!(
             log.contains("\"session/load\""),
             "expected session/load call, got {log}"

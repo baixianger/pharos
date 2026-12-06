@@ -605,6 +605,8 @@ impl RealSessionService {
             .on_live(move |service| Ok(service.lifecycle_capabilities_for_session(&sid_caps)))
             .await
             .unwrap_or_default();
+        let sid_commands = session_id.to_owned();
+        let native_commands = self.on_live(move |service| Ok(service.native_commands(&sid_commands))).await?;
         Ok(SessionConfigView {
             session_id: session_id.to_owned(),
             supported: true,
@@ -616,8 +618,10 @@ impl RealSessionService {
             capabilities: SessionCapabilities {
                 revive,
                 lifecycle,
+                commands: native_commands.is_some(),
                 ..Default::default()
             },
+            native_commands,
             readonly,
         })
     }
@@ -1182,6 +1186,12 @@ impl SessionService for RealSessionService {
             super::codex_external_queue::verify_dormant_source(&binding).map_err(|r| unsupported_operation("send", r))?;
             service.send_source_bound_message(&id, request, &binding).map_err(map_session_error)
         }).await
+    }
+    async fn send_native_command(&self, session_id: &str, request: SendSessionMessageRequest) -> Result<CanonicalTurn, PharosApiError> {
+        let gate = self.submission_gate(session_id);
+        let _guard = gate.lock().await;
+        let id = session_id.to_owned();
+        self.on_live(move |service| service.send_native_command(&id, request).map_err(map_session_error)).await
     }
 
     async fn steer(

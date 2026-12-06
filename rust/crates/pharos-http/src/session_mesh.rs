@@ -169,6 +169,14 @@ impl HostSessionHandler for SessionOwnerHandler {
                 &request.session_id,
             );
             match request.action {
+                HostSessionActionPayload::NativeCommand { text, request_id } => {
+                    if request_id != request.idempotency_key {
+                        return Err(HostSessionFault::InvalidRequest("native command request ID must match idempotency key".into()));
+                    }
+                    let value = self.local.send_native_command(&request.session_id,
+                        SendSessionMessageRequest { text, request_id: Some(request_id) }).await.map_err(fault)?;
+                    response.turn = Some(turn_to_wire(&value));
+                }
                 HostSessionActionPayload::SendMessage { text, request_id } => {
                     let value = self
                         .local
@@ -335,5 +343,28 @@ fn fault(error: PharosApiError) -> HostSessionFault {
             HostSessionFault::AdapterUnavailable(reason)
         }
         other => HostSessionFault::Internal(format!("{other:?}")),
+    }
+}
+
+#[cfg(test)]
+mod native_command_tests {
+    use super::*;
+    use crate::services::{fake::FakeSessionService, EventBus};
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn owner_rejects_mismatched_command_receipt_before_delivery() {
+        let local: Arc<dyn SessionService> = Arc::new(FakeSessionService::new(EventBus::new(8)));
+        let session = local.list_sessions().await.unwrap().remove(0);
+        let before = local.list_history(&session.session_id).await.unwrap();
+        let state = crate::AppState::new(
+            Arc::new(crate::SqliteChatStore::open_in_memory().unwrap()), local.clone(), EventBus::new(8));
+        let mut owner = state.hosts.get_host("local").unwrap();
+        owner.host_id = session.machine_id.clone();
+        let handler = SessionOwnerHandler::new(owner.clone(), local.clone(), Arc::new(LifecycleStore::open_in_memory().unwrap()));
+        let request = HostSessionActionRequest::new("action", &owner.host_id, &session.session_id, "receipt-a",
+            HostSessionActionPayload::NativeCommand { text: "/compact".into(), request_id: "receipt-b".into() });
+        let error = tokio::task::spawn_blocking(move || handler.action(request)).await.unwrap().unwrap_err();
+        assert!(matches!(error, HostSessionFault::InvalidRequest(_)));
+        assert_eq!(local.list_history(&session.session_id).await.unwrap().len(), before.len());
     }
 }

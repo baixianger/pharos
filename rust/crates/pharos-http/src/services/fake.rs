@@ -926,6 +926,7 @@ fn fake_config_view(session_id: &str, config: Option<&FakeSessionConfig>) -> Ses
         mode: Some(config.mode.clone()),
         models: vec![config.model.clone()],
         modes: standard_modes(),
+        native_commands: None,
         capabilities: SessionCapabilities {
             attachments: true,
             commands: false,

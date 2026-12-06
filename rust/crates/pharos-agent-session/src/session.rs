@@ -127,6 +127,12 @@ pub trait SessionAdapter: Send {
     fn kind(&self) -> AdapterKind;
     fn manifest(&self) -> AdapterManifest;
 
+    /// Latest commands advertised by this live native session. None means
+    /// unavailable, including when a provider process has been replaced.
+    fn native_commands(&self, _session_id: &str) -> Option<Vec<pharos_protocol::session_config::NativeSessionCommand>> {
+        None
+    }
+
     /// True only when the underlying connection is known to have terminated.
     /// The fate of an already-submitted prompt remains unknown.
     fn is_disconnected(&mut self, _session_id: &str) -> bool {
@@ -190,6 +196,12 @@ pub trait SessionAdapter: Send {
         prompt: &str,
         mode: PromptMode,
     ) -> Result<StartedTurn, AdapterError>;
+
+    /// Dispatch through a provider's advertised native command mechanism.
+    /// Adapters must revalidate their live catalog immediately before sending.
+    fn send_native_command(&mut self, _session_id: &str, _prompt: &str, _mode: PromptMode) -> Result<StartedTurn, AdapterError> {
+        Err(AdapterError::new("native commands are unavailable").with_code("unsupportedOperation").with_pre_send(true))
+    }
 
     fn interrupt(&mut self, session_id: &str) -> Result<InterruptOutcome, AdapterError>;
 

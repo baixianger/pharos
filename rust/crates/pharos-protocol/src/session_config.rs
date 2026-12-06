@@ -2,6 +2,16 @@
 use crate::session_lifecycle::SessionLifecycleCapabilities;
 use serde::{Deserialize, Serialize};
 
+/// A command actually advertised by the current native provider session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeSessionCommand {
+    pub name: String,
+    pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_hint: Option<String>,
+}
+
 /// `GET/PATCH /api/v1/sessions/{id}/config` response.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -18,6 +28,9 @@ pub struct SessionConfigView {
     pub models: Vec<String>,
     pub modes: Vec<ConfigModeOption>,
     pub capabilities: SessionCapabilities,
+    /// None means the current native session has not exposed a command list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_commands: Option<Vec<NativeSessionCommand>>,
     /// True when writes are impossible (nothing to change, or view-only).
     pub readonly: bool,
 }
@@ -34,6 +47,7 @@ impl SessionConfigView {
             models: Vec::new(),
             modes: Vec::new(),
             capabilities: SessionCapabilities::default(),
+            native_commands: None,
             readonly: true,
         }
     }

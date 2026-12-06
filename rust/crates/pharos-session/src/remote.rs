@@ -224,6 +224,9 @@ pub fn turn_from_wire(prefixed_session_id: &str, turn: HostSessionTurn) -> Canon
 pub trait RemoteSessionSource: Send + Sync {
     /// Device id of the remote host this source speaks to.
     fn host_device_id(&self) -> &str;
+    async fn send_native_command(&self, _session_id: &str, _request: SendSessionMessageRequest) -> Result<CanonicalTurn, PharosApiError> {
+        Err(remote_control_unsupported())
+    }
     async fn session_config(&self, _session_id: &str) -> Result<SessionConfigView, PharosApiError> {
         Err(remote_control_unsupported())
     }
@@ -440,6 +443,17 @@ impl RemoteSessionSource for MeshRemoteHostSessionSource {
     fn host_device_id(&self) -> &str {
         &self.host_device_id
     }
+    async fn send_native_command(&self, session_id: &str, request: SendSessionMessageRequest) -> Result<CanonicalTurn, PharosApiError> {
+        let prefixed = self.prefixed(session_id);
+        if !self.require_control(&prefixed).await? { return Err(remote_control_unsupported()); }
+        let key = request.request_id.filter(|id| !id.is_empty()).ok_or_else(|| PharosApiError::OperationFailed { message: "native command requires request ID".into() })?;
+        let wire = HostSessionActionRequest::new(Uuid::new_v4().to_string(), &self.host_device_id,
+            session_id, &key, HostSessionActionPayload::NativeCommand { text: request.text, request_id: key.clone() });
+        let response = self.action(wire, &prefixed).await?;
+        let turn = response.turn.ok_or_else(|| PharosApiError::OperationFailed { message: "remote owner omitted command turn".into() })?;
+        if turn.session_id != session_id { return Err(PharosApiError::OperationFailed { message: "remote command returned another Session identity".into() }); }
+        Ok(turn_from_wire(&prefixed, turn))
+    }
     async fn session_config(&self, session_id: &str) -> Result<SessionConfigView, PharosApiError> {
         let prefixed = remote_session_id(&self.host_device_id, session_id);
         let durable_actions = self.require_control(&prefixed).await?;
@@ -464,7 +478,7 @@ impl RemoteSessionSource for MeshRemoteHostSessionSource {
         // uploads or native command execution on the caller.
         config.readonly = true;
         config.capabilities.attachments = false;
-        config.capabilities.commands = false;
+        if !durable_actions { config.native_commands = None; config.capabilities.commands = false; }
         if !durable_actions {
             config.capabilities.stop = false;
             config.capabilities.revive = false;
