@@ -20,6 +20,34 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
+/// Only the verified Codex release is eligible for automatic source recovery.
+/// A timeout, unexpected output or unsupported platform is always unknown.
+pub fn source_bound_version_supported() -> bool {
+    let Ok(executable) = resolve_codex_executable() else { return false };
+    source_bound_version_at(&executable)
+}
+
+fn source_bound_version_at(executable: &Path) -> bool {
+    if !cfg!(target_os = "macos") { return false; }
+    let Ok(mut child) = std::process::Command::new(executable).arg("--version")
+        .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null()).spawn() else { return false };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                use std::io::Read;
+                let mut output = String::new();
+                let Some(stdout) = child.stdout.take() else { return false };
+                return status.success() && stdout.take(4097).read_to_string(&mut output).is_ok()
+                    && output.trim() == "codex-cli 0.174.0";
+            }
+            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(20)),
+            _ => { let _ = child.kill(); let _ = child.wait(); return false; }
+        }
+    }
+}
+
 /// Codex CLI App Server session + delivery adapter (S5a).
 pub struct CodexSessionAdapter {
     transport: CodexTransport,
@@ -107,6 +135,7 @@ impl CodexSessionAdapter {
     pub fn connect_stdio_existing_home(codex_home: &Path) -> Result<Self, AdapterError> {
         let home = codex_home.canonicalize().map_err(|_| AdapterError::new("Codex home unavailable"))?;
         let executable = resolve_codex_executable().map_err(AdapterError::new)?;
+        if !source_bound_version_at(&executable) { return Err(AdapterError::new("Codex version does not support verified source recovery")); }
         let home_string = home.to_str().ok_or_else(|| AdapterError::new("Codex home path is not UTF-8"))?;
         let env = [("CODEX_HOME".to_owned(), home_string.to_owned())];
         let transport = StdioAppServer::connect_with_env(&executable, Some(&env))?;
@@ -1979,6 +2008,23 @@ mod tests {
         let server =
             RecordedAppServer::new().respond("thread/start", json!({"thread": {"id": "thr-1"}}));
         CodexSessionAdapter::from_transport(CodexTransport::recorded(server))
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn source_bound_version_requires_exact_verified_release() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("pharos-version-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let exe = dir.join("codex");
+        std::fs::write(&exe, "#!/bin/sh\nprintf 'codex-cli 0.174.0\\n'\n").unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(source_bound_version_at(&exe));
+        std::fs::write(&exe, "#!/bin/sh\nprintf 'codex-cli 0.175.0\\n'\n").unwrap();
+        assert!(!source_bound_version_at(&exe));
+        std::fs::write(&exe, "#!/bin/sh\nprintf 'codex-cli 0.174.0\\n'\nexit 1\n").unwrap();
+        assert!(!source_bound_version_at(&exe));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
