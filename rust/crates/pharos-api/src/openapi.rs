@@ -117,8 +117,6 @@ fn complete_local_session_contracts(doc: &mut serde_json::Value) {
     ];
     doc["paths"][paths[1].0]["get"]["responses"]["200"]["content"]["application/json"]["schema"]["properties"]["turns"]["items"] = json!({"$ref":"#/components/schemas/NodeReceiptTurn"});
     doc["paths"][paths[4].0]["post"]["responses"]["200"]["content"] = json!({"application/json":{"schema":{"$ref":"#/components/schemas/NodeReceiptTurn"}}});
-    // SendSessionMessageRequest accepts unknown fields, unlike NativeQueueRequest.
-    doc["paths"][paths[4].0]["post"]["requestBody"]["content"]["application/json"]["schema"].as_object_mut().unwrap().remove("additionalProperties");
     for (path, method) in paths {
         let op = &mut doc["paths"][path][method];
         op["x-pharos-schema-status"] = json!("complete");
@@ -229,7 +227,7 @@ fn router_served_openapi_operations() -> Vec<(&'static str, &'static str, serde_
         (
             "/api/v1/sessions/{sessionId}/delivery-options",
             "get",
-            serde_json::json!({"operationId":"sessionDeliveryOptions","parameters":[{"name":"sessionId","in":"path","required":true,"schema":{"type":"string"}}],"responses":{"200":{"description":"Owner-scoped delivery options","content":{"application/json":{"schema":{"type":"object","required":["sessionId","provider","mode","reason"],"properties":{"sessionId":{"type":"string"},"provider":{"type":"string"},"mode":{"enum":["live","nativeQueue","readOnly"]},"reason":{"type":["string","null"]}}}}}},"404":{"description":"sessionNotFound"}}}),
+            serde_json::json!({"operationId":"sessionDeliveryOptions","parameters":[{"name":"sessionId","in":"path","required":true,"schema":{"type":"string"}}],"responses":{"200":{"description":"Owner-scoped delivery options","content":{"application/json":{"schema":{"type":"object","required":["sessionId","provider","mode","reason"],"properties":{"sessionId":{"type":"string"},"provider":{"type":"string"},"mode":{"enum":["live","nativeQueue","dormant","readOnly"]},"reason":{"type":["string","null"]}}}}}},"404":{"description":"sessionNotFound"}}}),
         ),
         (
             "/api/v1/sessions/{sessionId}/queue/native",
@@ -244,9 +242,9 @@ fn router_served_openapi_operations() -> Vec<(&'static str, &'static str, serde_
         (
             "/api/v1/sessions/{sessionId}/messages/live",
             "post",
-            serde_json::json!({"operationId":"sendLiveSessionMessage", "description":"Owner-only: sends only while this process still owns a live session; never revives it.",
+            serde_json::json!({"operationId":"sendLiveSessionMessage", "description":"Owner-only: by default sends only to a currently owned live session. resumeSourceBound explicitly consents to recovery with on-request approval and read-only sandbox; unknown outcomes must not be retried.",
                 "parameters":[{"name":"sessionId","in":"path","required":true,"schema":{"type":"string"}}],
-                "requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","additionalProperties":false,"required":["text"],"properties":{"text":{"type":"string"},"requestId":{"type":["string","null"]}}}}}},
+                "requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","additionalProperties":false,"required":["text"],"properties":{"text":{"type":"string"},"requestId":{"type":["string","null"]},"resumeSourceBound":{"type":"boolean","default":false,"description":"Explicitly consent to on-request approval and read-only sandbox; requires requestId."}}}}}},
                 "responses":{"200":{"description":"CanonicalTurn"},"400":{"description":"invalidRequest"},"404":{"description":"sessionNotFound"},"422":{"description":"invalid request body"},"502":{"description":"unsupportedOperation"},"503":{"description":"notDispatched or maintenance"}}
             }),
         ),

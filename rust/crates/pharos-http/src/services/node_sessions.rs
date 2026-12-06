@@ -204,6 +204,10 @@ pub fn build_node_sessions(
         SessionAdapterChoice::Codex => {
             let adapter = connect_node_codex(data_dir)
                 .map_err(|error| NodeSessionError::Adapter(error.to_string()))?;
+            let adapters: std::collections::HashMap<String, Box<dyn pharos_agent_session::SessionAdapter>> =
+                std::collections::HashMap::from([("codex".into(), Box::new(adapter) as Box<dyn pharos_agent_session::SessionAdapter>)]);
+            let adapter = crate::services::multi_provider::MultiProviderAdapter::new(adapters, "codex")
+                .with_lifecycle_store(lifecycle.clone());
             RealSessionService::with_live_adapter_on_host(
                 owner_device_id,
                 Box::new(adapter),

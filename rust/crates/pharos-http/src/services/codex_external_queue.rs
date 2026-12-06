@@ -40,6 +40,32 @@ pub(super) fn connect(binding: &NativeSessionBinding) -> Result<DaemonProxyAppSe
     Ok(rpc)
 }
 
+/// Read-only identity probe; it does not resume a thread or determine ownership.
+pub(super) fn verify_dormant_source(binding: &NativeSessionBinding) -> Result<(), &'static str> {
+    if binding.provider != "codex" || !pharos_codex_adapter::codex::source_bound_version_supported() { return Err("unsupportedCodexVersion"); }
+    let home = Path::new(&binding.home).canonicalize().map_err(|_| "sourceUnavailable")?;
+    let source = Path::new(&binding.source_path).canonicalize().map_err(|_| "sourceUnavailable")?;
+    let cwd = Path::new(&binding.cwd).canonicalize().map_err(|_| "sourceUnavailable")?;
+    if home != Path::new(&binding.home) || source != Path::new(&binding.source_path) || cwd != Path::new(&binding.cwd)
+        || !source.starts_with(home.join("sessions")) || uuid::Uuid::parse_str(&binding.native_id).is_err() { return Err("sourceMismatch"); }
+    let exe = pharos_codex_adapter::resolve::resolve_codex_executable().map_err(|_| "sourceUnavailable")?;
+    let env = [("CODEX_HOME".to_owned(), binding.home.clone())];
+    let mut rpc = pharos_codex_adapter::StdioAppServer::connect_with_env(&exe, Some(&env)).map_err(|_| "sourceUnavailable")?;
+    let result = rpc.request(json!("pharos-source"), "thread/read", json!({"threadId":binding.native_id,"includeTurns":false}));
+    rpc.close();
+    let response = result.map_err(|_| "sourceUnavailable")?;
+    verify_dormant_metadata(binding, &response)
+}
+
+fn verify_dormant_metadata(binding: &NativeSessionBinding, response: &Value) -> Result<(), &'static str> {
+    let source = Path::new(&binding.source_path);
+    let cwd = Path::new(&binding.cwd);
+    let thread = response.get("thread").ok_or("sourceUnavailable")?;
+    let matches_path = |key: &str, expected: &Path| thread.get(key).and_then(Value::as_str).and_then(|v| Path::new(v).canonicalize().ok()).as_deref() == Some(expected);
+    if thread.get("id").and_then(Value::as_str) != Some(binding.native_id.as_str()) || !matches_path("path", source) || !matches_path("cwd", cwd) { return Err("sourceMismatch"); }
+    Ok(())
+}
+
 fn verify(rpc: &mut dyn AppServerTransport, binding: &NativeSessionBinding) -> Result<(), &'static str> {
     let metadata = rpc.request(json!("pharos-read"),"thread/read",json!({"threadId":binding.native_id,"includeTurns":false})).map_err(|_| "sourceUnavailable")?;
     let thread = metadata.get("thread").ok_or("sourceUnavailable")?;
@@ -89,6 +115,18 @@ pub(super) fn find_queued(rpc: &mut dyn AppServerTransport, binding: &NativeSess
 mod tests {
     use super::*;
     use pharos_codex_adapter::RecordedAppServer;
+    #[test]
+    fn dormant_metadata_requires_same_native_source_and_workspace() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("rollout.jsonl"); std::fs::write(&source, "").unwrap();
+        let source = source.canonicalize().unwrap(); let cwd = dir.path().canonicalize().unwrap();
+        let binding = NativeSessionBinding {session_id:"s".into(), provider:"codex".into(), native_id:"native".into(), home:cwd.display().to_string(),source_path:source.display().to_string(),cwd:cwd.display().to_string()};
+        assert!(verify_dormant_metadata(&binding, &json!({"thread":{"id":"native","path":source,"cwd":cwd}})).is_ok());
+        assert_eq!(verify_dormant_metadata(&binding, &json!({"thread":{"id":"other","path":source,"cwd":cwd}})), Err("sourceMismatch"));
+        assert_eq!(verify_dormant_metadata(&binding, &json!({"thread":{"id":"native","path":source,"cwd":source}})), Err("sourceMismatch"));
+        assert_eq!(verify_dormant_metadata(&binding, &json!({"thread":{"id":"native","path":cwd,"cwd":cwd}})), Err("sourceMismatch"));
+    }
+
     #[test]
     fn queue_requires_matching_loaded_source_and_supported_list() {
         let dir=tempfile::tempdir().unwrap();

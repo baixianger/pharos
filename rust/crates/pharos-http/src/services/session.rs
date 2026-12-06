@@ -312,6 +312,10 @@ pub trait SessionService: Send + Sync {
         Err(unsupported_operation("send", "live-only sending is unavailable"))
     }
 
+    async fn send_source_bound_message(&self, _session_id: &str, _request: SendSessionMessageRequest) -> Result<CanonicalTurn, PharosApiError> {
+        Err(unsupported_operation("send", "source-bound sending is unavailable"))
+    }
+
     async fn steer(
         &self,
         session_id: &str,

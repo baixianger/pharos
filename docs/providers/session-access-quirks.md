@@ -69,6 +69,8 @@ Channel 与 Thread 共用的 [`thread_delivery.rs`](../../rust/crates/pharos-htt
 
 ## Pharos 验证边界
 
+源码中的 Codex dormant 恢复仅在用户明确选择 `on-request` 审批和 `read-only` 沙箱后尝试；这是一项新的保守选择，不代表找回了旧会话的权限设置。Node 只对已验证的 macOS Codex 0.174.0、匹配的 home / native ID / source / CWD 提供该选项。它先固定请求路径并保存回执，恢复结果不明或已有其他 writer 时不会自动改走队列或重发。同一原生会话的已知别名共用防重检查；来源或旧身份无法证明时拒绝恢复。当前只验证了原生空会话的锁和恢复，以及 Pharos 的故障回归；TUI 明确确认、真实消息端到端和其他平台尚未验收，不能视为已发布。
+
 - **本轮实测通过：** 真实 Codex 0.174 的 installed discovery 来源匹配和原生两页读取；新 Node 的真实 managed 空 Session + TUI 输入/草稿/终端恢复；新路由缺失和错误 owner token 均拒绝；锁内 live-only 发送、响应丢失不重复提交有代码回归。详见[组件登记](../components.md)。
 - **未验证：** Claude、DSH、AGY 经新版 TUI 的逐家实机读写；外部活跃会话 attach/send；新版 Node HTTP + 非空 native 历史 + TUI 的完整组合链路；这批改动的 Windows/Linux 原生终端验收。
 - **尚未接入：** 三家外部 discovered 历史的新分页 TUI、Channel/Thread 到 Codex 外部原生 queue 的投递，以及新 history-page 的 LAN/Server 转发。不要用发现列表、通用 adapter 单测或以前版本的成功覆盖这些空格。

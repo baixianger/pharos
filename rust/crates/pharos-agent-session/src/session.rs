@@ -110,6 +110,7 @@ pub enum NativeReplyDelivery {
 }
 
 pub trait SessionAdapter: Send {
+    fn supports_source_bound(&self) -> bool { false }
     /// Attempt source-verified recovery on a dedicated provider connection.
     /// Callers must hold the delivery gate and a durable request claim.
     fn resume_source_bound_for(

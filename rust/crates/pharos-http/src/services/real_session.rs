@@ -1081,13 +1081,19 @@ impl SessionService for RealSessionService {
         if self.live.as_ref().is_some_and(|s|s.owns_live_session(session_id)) {
             return Ok(pharos_api::SessionDeliveryOptions {session_id:session_id.into(),provider,mode:"live".into(),reason:None});
         }
+        let can_recover = self.live.as_ref().is_some_and(|s| s.supports_source_bound());
         let id=session_id.to_owned();
         let outcome=tokio::task::spawn_blocking(move || {
             let binding=super::codex_external_queue::binding(&store,&id)?;
-            let _rpc=super::codex_external_queue::connect(&binding)?;
-            Ok::<(), &'static str>(())
+            if super::codex_external_queue::connect(&binding).is_ok() { return Ok::<&'static str, &'static str>("nativeQueue"); }
+            if !can_recover { return Err("sourceRecoveryUnavailable"); }
+            super::codex_external_queue::verify_dormant_source(&binding)?;
+            Ok("dormant")
         }).await.unwrap_or(Err("daemonUnavailable"));
-        Ok(pharos_api::SessionDeliveryOptions {session_id:session_id.into(),provider,mode:if outcome.is_ok(){"nativeQueue"}else{"readOnly"}.into(),reason:outcome.err().map(str::to_owned)})
+        match outcome {
+            Ok(mode) => Ok(pharos_api::SessionDeliveryOptions {session_id:session_id.into(),provider,mode:mode.into(),reason:(mode == "dormant").then(||"requiresReadOnlyPolicyConsent".into())}),
+            Err(reason) => Ok(pharos_api::SessionDeliveryOptions {session_id:session_id.into(),provider,mode:"readOnly".into(),reason:Some(reason.into())}),
+        }
     }
 
     async fn native_queue_submit(&self, session_id: &str, request: pharos_api::NativeQueueRequest) -> Result<pharos_api::NativeQueueReceipt, PharosApiError> {
@@ -1160,6 +1166,22 @@ impl SessionService for RealSessionService {
         let _guard = gate.lock().await;
         let id = session_id.to_owned();
         self.on_live(move |service| service.send_live_message(&id, request).map_err(map_session_error)).await
+    }
+
+    async fn send_source_bound_message(&self, session_id: &str, request: SendSessionMessageRequest) -> Result<CanonicalTurn, PharosApiError> {
+        if request.request_id.as_ref().is_none_or(|id| id.is_empty() || id.len() > 128)
+            || request.text.trim().is_empty() || request.text.len() > 65536 {
+            return Err(PharosApiError::InvalidRequest { message:"invalid source-bound request".into() });
+        }
+        let gate = self.submission_gate(session_id);
+        let _guard = gate.lock().await;
+        let store = self.queue_store()?.clone();
+        let id = session_id.to_owned();
+        self.on_live(move |service| {
+            let binding = super::codex_external_queue::binding(&store, &id).map_err(|r| unsupported_operation("send", r))?;
+            super::codex_external_queue::verify_dormant_source(&binding).map_err(|r| unsupported_operation("send", r))?;
+            service.send_source_bound_message(&id, request, &binding).map_err(map_session_error)
+        }).await
     }
 
     async fn steer(

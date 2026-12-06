@@ -237,6 +237,11 @@ mod tests {
         let (status,_)=request(&app,"POST",&format!("/api/v1/sessions/{id}/queue/native"),r#"{"text":"hello","requestId":"r"}"#).await;
         assert_eq!(status,StatusCode::BAD_GATEWAY);
         assert!(ledger.native_queue_receipt(id,"r").unwrap().is_none());
+        let (status,_)=request(&app,"POST",&format!("/api/v1/sessions/{id}/messages/live"),r#"{"text":"hello","requestId":"r","resumeSourceBound":true}"#).await;
+        assert!(matches!(status, StatusCode::BAD_GATEWAY | StatusCode::SERVICE_UNAVAILABLE));
+        assert!(ledger.session_request(id,"r").unwrap().is_none());
+        let (status,_)=request(&app,"POST",&format!("/api/v1/sessions/{id}/messages/live"),r#"{"text":"hello","resumeSourceBound":true}"#).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]

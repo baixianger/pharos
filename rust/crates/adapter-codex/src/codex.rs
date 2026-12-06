@@ -212,6 +212,7 @@ impl CodexSessionAdapter {
         {
             params["model"] = Value::from(model.clone());
         }
+        if expected.is_some() { params["excludeTurns"] = Value::Bool(true); }
         // A transport failure can occur after Codex acquired the writer. Never
         // replay a resume whose outcome is unknown on another connection.
         let response = self.transport.request(
@@ -229,7 +230,7 @@ impl CodexSessionAdapter {
         if expected.is_some()
             && (result.get("approvalPolicy").and_then(Value::as_str) != Some("on-request")
                 || result.get("approvalsReviewer").and_then(Value::as_str) != Some("user")
-                || result.pointer("/sandbox/type").and_then(Value::as_str) != Some("read-only")
+                || result.pointer("/sandbox/type").and_then(Value::as_str) != Some("readOnly")
                 || !matches!(result.pointer("/sandbox/network_access"), None | Some(Value::Bool(false)))
                 || !matches!(result.pointer("/sandbox/networkAccess"), None | Some(Value::Bool(false))))
         {
@@ -2041,7 +2042,7 @@ mod tests {
         let cwd = cwd.canonicalize().unwrap();
         let source = source.canonicalize().unwrap();
         let metadata = json!({"thread":{"id":"018f6cd0-1234-7123-8123-123456789abc","path":source,"cwd":cwd}});
-        let resume_ok = json!({"thread":metadata["thread"],"approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":{"type":"read-only"}});
+        let resume_ok = json!({"thread":metadata["thread"],"approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":{"type":"readOnly"}});
         let request = StartSessionRequest {workspace_path:cwd.display().to_string(), model:None, mode:None};
         let make = |read: Value, resume: Value| {
             let server = RecordedAppServer::new().respond("thread/read",read).respond("thread/resume",resume);
@@ -2055,6 +2056,7 @@ mod tests {
         let resume = good.transport().as_recorded().unwrap().request_for("thread/resume").unwrap();
         assert_eq!(resume.params["approvalPolicy"], "on-request");
         assert_eq!(resume.params["sandbox"], "read-only");
+        assert_eq!(resume.params["excludeTurns"], true);
         assert_eq!(resume.params["cwd"], cwd.display().to_string());
         let mut wrong_home = make(metadata.clone(), metadata.clone());
         assert!(wrong_home.resume_source_bound(request.clone(), "018f6cd0-1234-7123-8123-123456789abc", &root, &source, &cwd).is_err());
@@ -2075,13 +2077,13 @@ mod tests {
         assert!(uncertain.transport().as_recorded().unwrap().is_closed());
         assert!(uncertain.resume_source_bound(request.clone(), "018f6cd0-1234-7123-8123-123456789abc", &home, &source, &cwd).is_err());
         assert_eq!(uncertain.transport().as_recorded().unwrap().methods(), ["thread/read", "thread/resume"]);
-        for bad in [json!({"approvalPolicy":"never","approvalsReviewer":"user","sandbox":{"type":"read-only"}}), json!({"approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":{"type":"workspace-write"}}), json!({"approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":{"type":"read-only","networkAccess":true}}), json!({"approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":{"type":"read-only","network_access":true}}), json!({})] {
+        for bad in [json!({"approvalPolicy":"never","approvalsReviewer":"user","sandbox":{"type":"readOnly"}}), json!({"approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":{"type":"workspaceWrite"}}), json!({"approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":{"type":"readOnly","networkAccess":true}}), json!({"approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":{"type":"readOnly","network_access":true}}), json!({})] {
             let mut denied = make(metadata.clone(), bad);
             assert!(denied.resume_source_bound(request.clone(), "018f6cd0-1234-7123-8123-123456789abc", &home, &source, &cwd).is_err());
             assert!(denied.sessions.is_empty());
             assert!(denied.transport().as_recorded().unwrap().is_closed());
         }
-        let mut wrong_result = make(metadata, json!({"approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":{"type":"read-only"},"thread":{"id":"018f6cd0-1234-7123-8123-123456789abc","path":source,"cwd":root}}));
+        let mut wrong_result = make(metadata, json!({"approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":{"type":"readOnly"},"thread":{"id":"018f6cd0-1234-7123-8123-123456789abc","path":source,"cwd":root}}));
         assert!(wrong_result.resume_source_bound(request, "018f6cd0-1234-7123-8123-123456789abc", &home, &source, &cwd).is_err());
         assert!(wrong_result.sessions.is_empty());
         assert!(wrong_result.transport().as_recorded().unwrap().is_closed());

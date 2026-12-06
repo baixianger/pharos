@@ -201,6 +201,7 @@ where
 }
 
 impl SessionAdapter for MultiProviderAdapter {
+    fn supports_source_bound(&self) -> bool { self.adapters.contains_key("codex") }
     fn resume_source_bound_for(
         &mut self, session_id: &str, request: StartSessionRequest, native_id: &str,
         home: &std::path::Path, source: &std::path::Path, cwd: &std::path::Path,

@@ -8565,6 +8565,7 @@
                       "enum": [
                         "live",
                         "nativeQueue",
+                        "dormant",
                         "readOnly"
                       ]
                     },
@@ -9858,7 +9859,7 @@
     },
     "/api/v1/sessions/{sessionId}/messages/live": {
       "post": {
-        "description": "Owner-only: sends only while this process still owns a live session; never revives it.",
+        "description": "Owner-only: by default sends only to a currently owned live session. resumeSourceBound explicitly consents to recovery with on-request approval and read-only sandbox; unknown outcomes must not be retried.",
         "operationId": "sendLiveSessionMessage",
         "parameters": [
           {
@@ -9874,12 +9875,18 @@
           "content": {
             "application/json": {
               "schema": {
+                "additionalProperties": false,
                 "properties": {
                   "requestId": {
                     "type": [
                       "string",
                       "null"
                     ]
+                  },
+                  "resumeSourceBound": {
+                    "default": false,
+                    "description": "Explicitly consent to on-request approval and read-only sandbox; requires requestId.",
+                    "type": "boolean"
                   },
                   "text": {
                     "type": "string"

@@ -252,6 +252,7 @@ pub struct AdapterSessionService {
 }
 
 impl AdapterSessionService {
+    pub fn supports_source_bound(&self) -> bool { self.adapter.lock().supports_source_bound() }
     /// Serialize external native delivery with sends and revive on all known aliases.
     pub fn with_native_delivery_gate<T>(&self, id: &str, action: impl FnOnce() -> T) -> Result<T, SessionError> {
         let gate=self.send_gate(id);
@@ -271,6 +272,7 @@ impl AdapterSessionService {
         if binding.session_id != session_id || binding.provider != "codex" || request.request_id.as_ref().is_none_or(String::is_empty) {
             return Err(SessionError::InvalidRequest("invalid source-bound delivery".into()));
         }
+        if !self.supports_source_bound() { return Err(SessionError::UnsupportedOperation { operation:"send".into(), message:"source-bound recovery unavailable".into() }); }
         self.send_message_inner(session_id, request, true, Some(binding))
     }
 
@@ -3653,8 +3655,26 @@ mod tests {
         let uncertain = crate::lifecycle_store::NativeSessionBinding {session_id:other.into(),provider:"codex".into(),native_id:"other".into(),home:"/fixture-unknown".into(),source_path:"/fixture-unknown/sessions/source".into(),cwd:"/repo".into()};
         let req = SendSessionMessageRequest {text:"fixture".into(),request_id:Some("uncertain".into())};
         assert!(service.send_source_bound_message(other, req.clone(), &uncertain).is_err());
-        assert!(matches!(service.send_source_bound_message(other, req, &uncertain), Err(SessionError::IdempotencyConflict(_))));
+        assert!(matches!(service.send_source_bound_message(other, req.clone(), &uncertain), Err(SessionError::IdempotencyConflict(_))));
         assert_eq!(resumed.lock().unwrap().as_slice(), ["native", "other"]);
+        store.upsert_discovered_session(&crate::DiscoveredSessionRecord {
+            agent:"codex".into(), machine_id:"local".into(), native_id:"occupied".into(), cwd:"/repo".into(), title:"fixture".into(), model:None,
+            updated_at:"2026-01-01T00:00:00Z".into(), source_path:"/fixture-occupied/sessions/source".into(), size:0, mtime:0, parse_offset:0, tokens_used:0,
+            resume_command:None, resume_command_known:true,
+        }).unwrap();
+        let occupied = "discovered:codex:local:occupied";
+        let bound = crate::lifecycle_store::NativeSessionBinding {session_id:occupied.into(),provider:"codex".into(),native_id:"occupied".into(),home:"/fixture-occupied".into(),source_path:"/fixture-occupied/sessions/source".into(),cwd:"/repo".into()};
+        let occupied_req = SendSessionMessageRequest {text:"fixture".into(),request_id:Some("occupied-request".into())};
+        assert!(service.send_source_bound_message(occupied, occupied_req.clone(), &bound).is_err());
+        assert!(store.native_queue_receipt(occupied,"occupied-request").unwrap().is_none());
+        assert!(matches!(service.send_source_bound_message(occupied, occupied_req, &bound), Err(SessionError::IdempotencyConflict(_))));
+        assert_eq!(resumed.lock().unwrap().as_slice(), ["native", "other", "occupied"]);
+        drop(service); drop(store);
+        let reopened = Arc::new(LifecycleStore::open_node_path(&dir.path().join("node.sqlite")).unwrap());
+        let recovered = AdapterSessionService::new(Box::new(ResumableFakeAdapter {resume_block:None,resumed:resumed.clone(),rotated_native:sent.clone()}),
+            pharos_goals::open_goals_db(dir.path()).unwrap(), Arc::new(RecordingEventSink::new()), "local", "codex").with_lifecycle_store(reopened);
+        assert!(matches!(recovered.send_source_bound_message(other, req, &uncertain), Err(SessionError::IdempotencyConflict(_))));
+        assert_eq!(resumed.lock().unwrap().as_slice(), ["native", "other", "occupied"]);
     }
 
     #[test]
@@ -3681,10 +3701,11 @@ mod tests {
     }
 
     impl SessionAdapter for ResumableFakeAdapter {
+        fn supports_source_bound(&self) -> bool { true }
         fn resume_source_bound_for(&mut self, _session_id: &str, request: StartSessionRequest, native_id: &str, home: &Path, _source: &Path, _cwd: &Path) -> Result<pharos_agent_session::StartedSession, AdapterError> {
-            if home == Path::new("/fixture-unknown") {
+            if home == Path::new("/fixture-unknown") || home == Path::new("/fixture-occupied") {
                 self.resumed.lock().unwrap().push(native_id.into());
-                return Err(AdapterError::new("connection lost after resume"));
+                return Err(AdapterError::new(if home == Path::new("/fixture-occupied") {"active writer"} else {"connection lost after resume"}));
             }
             self.resume_session(request, native_id)
         }
