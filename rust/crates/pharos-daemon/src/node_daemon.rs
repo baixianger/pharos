@@ -536,6 +536,11 @@ async fn require_machine_origin(
     let values = request.headers().get_all(axum::http::header::ORIGIN);
     let mut values = values.iter();
     let accepted = match (origin.as_deref(), values.next(), values.next()) {
+        // Standard installations expose the owner-only loopback API, with no
+        // browser bridge configured. Native clients authenticate with the
+        // private owner bearer and send no browser Origin. Browser requests
+        // remain denied unless an exact origin was explicitly configured.
+        (None, None, None) => true,
         (Some(expected), Some(actual), None) => actual.as_bytes() == expected.as_bytes(),
         _ => false,
     };

@@ -6981,14 +6981,14 @@
     },
     "/api/v1/node/directory/resolve-node": {
       "post": {
-        "description": "Node-local owner mapping: owner bearer and exactly one configured matching Origin required; online enrollment verified on each request.",
+        "description": "Node-local owner mapping: owner bearer required and online enrollment verified on each request. Without a configured browser bridge, native clients omit Origin and browser origins are rejected. With a configured bridge, exactly one matching Origin is required.",
         "operationId": "resolveNodeDirectoryNode",
         "parameters": [
           {
-            "description": "Exactly one Origin header matching the configured single Origin is required.",
+            "description": "Omit for native owner calls when no browser bridge is configured. A configured browser bridge requires exactly one matching Origin; other or duplicate origins are rejected.",
             "in": "header",
             "name": "Origin",
-            "required": true,
+            "required": false,
             "schema": {
               "minLength": 1,
               "type": "string"

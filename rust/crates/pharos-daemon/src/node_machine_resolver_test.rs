@@ -132,7 +132,7 @@ async fn owner_machine_resolution_requires_binding_origin_and_live_node() {
     check_error!(app.clone().oneshot(request(Some("Bearer owner-secret"), Some("https://app.example"), body.clone())).await.unwrap(), StatusCode::FORBIDDEN);
     std::fs::write(&device_path, device.to_string()).unwrap();
     std::fs::set_permissions(&device_path, std::fs::Permissions::from_mode(0o600)).unwrap();
-    let response = unconfigured
+    let response = unconfigured.clone()
         .oneshot(request(
             Some("Bearer owner-secret"),
             Some("https://app.example"),
@@ -141,6 +141,21 @@ async fn owner_machine_resolution_requires_binding_origin_and_live_node() {
         .await
         .unwrap();
     check_error!(response, StatusCode::FORBIDDEN);
+    let response = unconfigured.clone()
+        .oneshot(request(Some("Bearer owner-secret"), None, body.clone()))
+        .await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    let bytes = axum::body::to_bytes(response.into_body(), 4096).await.unwrap();
+    assert_eq!(serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(), serde_json::json!({"localNodeId":local_id}));
+    for (bearer, origin, expected) in [
+        (None, None, StatusCode::UNAUTHORIZED),
+        (Some("Bearer wrong"), None, StatusCode::UNAUTHORIZED),
+        (Some("Bearer owner-secret"), Some("https://evil.example"), StatusCode::FORBIDDEN),
+        (Some("Bearer owner-secret"), Some("null"), StatusCode::FORBIDDEN),
+    ] {
+        check_error!(unconfigured.clone().oneshot(request(bearer, origin, body.clone())).await.unwrap(), expected);
+    }
     for (bearer, origin, expected) in [
         (None, Some("https://app.example"), 401),
         (Some("Bearer wrong"), Some("https://app.example"), 401),

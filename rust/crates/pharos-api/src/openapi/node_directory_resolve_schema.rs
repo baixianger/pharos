@@ -15,8 +15,8 @@ pub(super) fn install(doc: &mut Value) {
     schemas.insert("NodeDirectoryResolveNodeRequest".into(), json!({"type":"object","additionalProperties":false,"required":["serverOrigin","tenantId","serverNodeId"],"properties":{"serverOrigin":{"type":"string","minLength":1},"tenantId":{"type":"string","minLength":1},"serverNodeId":{"type":"string","minLength":1}},"description":"Nonempty UTF-8 strings of at most 512 bytes without control characters."}));
     schemas.insert("NodeDirectoryResolveNodeResponse".into(), json!({"type":"object","additionalProperties":false,"required":["localNodeId"],"properties":{"localNodeId":{"type":"string","minLength":1}}}));
     op["operationId"] = json!("resolveNodeDirectoryNode");
-    op["description"] = json!("Node-local owner mapping: owner bearer and exactly one configured matching Origin required; online enrollment verified on each request.");
-    op["parameters"] = json!([{"name":"Origin","in":"header","required":true,"description":"Exactly one Origin header matching the configured single Origin is required.","schema":{"type":"string","minLength":1}}]);
+    op["description"] = json!("Node-local owner mapping: owner bearer required and online enrollment verified on each request. Without a configured browser bridge, native clients omit Origin and browser origins are rejected. With a configured bridge, exactly one matching Origin is required.");
+    op["parameters"] = json!([{"name":"Origin","in":"header","required":false,"description":"Omit for native owner calls when no browser bridge is configured. A configured browser bridge requires exactly one matching Origin; other or duplicate origins are rejected.","schema":{"type":"string","minLength":1}}]);
     op["requestBody"]["content"]["application/json"]["schema"]["$ref"] = json!("#/components/schemas/NodeDirectoryResolveNodeRequest");
     op["responses"]["200"]["description"] = json!("Resolved local Node identity");
     op["responses"]["200"]["content"]["application/json"]["schema"]["$ref"] = json!("#/components/schemas/NodeDirectoryResolveNodeResponse");
