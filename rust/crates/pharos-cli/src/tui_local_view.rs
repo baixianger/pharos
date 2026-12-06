@@ -172,7 +172,7 @@ fn visible_rows<'a>(rows: &'a [SessionRow], query: &str, recent: bool) -> Vec<&'
             let timestamp = |s: &str| time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339).ok().map(|v| v.unix_timestamp_nanos());
             timestamp(&b.updated_at).cmp(&timestamp(&a.updated_at))
         });
-        rows.truncate(20);
+
     }
     let query = query.to_lowercase();
     rows.into_iter().filter(|r| query.is_empty() || format!("{} {} {}", r.title, r.project, r.provider).to_lowercase().contains(&query)).collect()
@@ -195,7 +195,20 @@ fn grouped_rows<'a>(rows: Vec<&'a SessionRow>, collapsed: &std::collections::Has
     out
 }
 fn session_groups<'a>(rows: &'a [SessionRow], query: &str, collapsed: &std::collections::HashSet<String>, machine: bool, pinned: Option<&'a SessionRow>) -> Vec<SessionItem<'a>> {
+    session_groups_limited(rows, query, collapsed, machine, pinned, (4, 4))
+}
+fn session_groups_limited<'a>(rows: &'a [SessionRow], query: &str, collapsed: &std::collections::HashSet<String>, machine: bool, pinned: Option<&'a SessionRow>, limits: (usize, usize)) -> Vec<SessionItem<'a>> {
     let mut recent = visible_rows(rows, query, !machine);
+    if !machine {
+        let mut counts = std::collections::HashMap::<&str, usize>::new();
+        recent.retain(|row| {
+            if !counts.contains_key(row.project.as_str()) && counts.len() >= limits.0 { return false; }
+            let count = counts.entry(row.project.as_str()).or_default();
+            if *count >= limits.1 { return false; }
+            *count += 1;
+            true
+        });
+    }
     if !machine {
         if let Some(row) = pinned.filter(|row| !recent.iter().any(|r| r.id == row.id)) { recent.push(row); }
     }
@@ -209,7 +222,7 @@ fn session_groups<'a>(rows: &'a [SessionRow], query: &str, collapsed: &std::coll
     grouped_rows(rows, collapsed)
 }
 fn list_hit(area: Rect, offset: usize, position: Position, count: usize) -> Option<usize> {
-    let inner = area.inner(ratatui::layout::Margin::new(1, 1));
+    let inner = crate::tui_style::panel("").inner(area);
     if !inner.contains(position) {
         return None;
     }
@@ -225,10 +238,27 @@ fn prepend_history(mut older: Vec<serde_json::Value>, current: &mut Vec<serde_js
 mod tests {
     use super::*;
     #[test]
+    fn recent_limits_apply_per_project_and_preserve_full_machine_inventory() {
+        let rows: Vec<_> = (0..6).flat_map(|project| (0..6).map(move |n| SessionRow {
+            id: format!("{project}-{n}"), title: format!("Session {n}"), project: format!("/p{project}"), provider: "codex".into(),
+            updated_at: format!("2026-01-{:02}T00:00:00Z", project * 4 + n + 1),
+        })).collect();
+        let collapsed = std::collections::HashSet::new();
+        let recent = session_groups_limited(&rows, "", &collapsed, false, None, (4, 4));
+        assert_eq!(recent.iter().filter(|v| matches!(v, SessionItem::Project(_))).count(), 4);
+        assert_eq!(recent.iter().filter(|v| matches!(v, SessionItem::Row(_))).count(), 16);
+        let smaller = session_groups_limited(&rows, "", &collapsed, false, None, (2, 1));
+        assert_eq!(smaller.iter().filter(|v| matches!(v, SessionItem::Row(_))).count(), 2);
+        assert_eq!(session_groups_limited(&rows, "", &collapsed, true, None, (1, 1)).iter().filter(|v| matches!(v, SessionItem::Row(_))).count(), 36);
+        let first = recent.iter().find_map(|v| if let SessionItem::Row(row) = v { Some(row.id.as_str()) } else { None });
+        assert_eq!(first, Some("5-5"));
+    }
+
+    #[test]
     fn recent_is_bounded_sorted_and_unknown_timestamps_are_stable() {
         let rows: Vec<_> = (0..25).map(|i| SessionRow { id:i.to_string(), title:i.to_string(), project:String::new(), provider:"codex".into(), updated_at: if i < 2 { String::new() } else { format!("2026-01-{:02}T00:00:00Z", i) } }).collect();
         let recent = visible_rows(&rows, "", true);
-        assert_eq!(recent.len(), 20);
+        assert_eq!(recent.len(), 25);
         assert_eq!(recent[0].id, "24");
         assert_eq!(visible_rows(&rows, "", false).len(), 25);
         let unknown = visible_rows(&rows[..2], "", true);
@@ -435,7 +465,7 @@ mod tests {
             list: ListState::default(),
             rects: [Rect::default(); 3],
             history_rect: Rect::default(),
-            opened_session: None, pinned_session: None,
+            opened_session: None, pinned_session: None, recent_limits: (4, 4),
             opened_title: String::new(),
             history_turns: Vec::new(),
             queued_records: Vec::new(),
@@ -1011,9 +1041,9 @@ mod tests {
         assert_eq!(truncate_line("项目 ABCDEFG", 7), "项目 A…");
     }
     #[test]
-    fn list_hits_respect_borders_offsets_and_narrow_windows() {
+    fn list_hits_start_at_first_row_and_respect_offsets_and_narrow_windows() {
         let area = Rect::new(5, 3, 10, 5);
-        assert_eq!(list_hit(area, 20, Position::new(6, 4), 22), Some(20));
+        assert_eq!(list_hit(area, 20, Position::new(6, 3), 22), Some(20));
         assert_eq!(list_hit(area, 20, Position::new(6, 6), 22), None);
         assert_eq!(list_hit(area, 20, Position::new(5, 4), 22), None);
         assert_eq!(
@@ -1080,6 +1110,7 @@ pub(crate) struct LocalView {
     history_rect: Rect,
     opened_session: Option<String>,
     pinned_session: Option<SessionRow>,
+    recent_limits: (usize, usize),
     opened_title: String,
     history_turns: Vec<serde_json::Value>,
     queued_records: Vec<serde_json::Value>,
@@ -1272,7 +1303,7 @@ impl LocalView {
             list: ListState::default(),
             rects: [Rect::default(); 3],
             history_rect: Rect::default(),
-            opened_session: None, pinned_session: None,
+            opened_session: None, pinned_session: None, recent_limits: (4, 4),
             opened_title: String::new(),
             history_turns: Vec::new(),
             queued_records: Vec::new(),
@@ -1484,7 +1515,7 @@ impl LocalView {
                         if let Some(index) = self
                             .inventory
                             .as_ref()
-                            .and_then(|v| session_groups(&v.rows, &self.query, &self.collapsed_projects, self.machine && self.machine_sessions, self.pinned_session.as_ref()).iter().position(|item| matches!(item, SessionItem::Row(row) if row.id == id)))
+                            .and_then(|v| session_groups_limited(&v.rows, &self.query, &self.collapsed_projects, self.machine && self.machine_sessions, self.pinned_session.as_ref(), self.recent_limits).iter().position(|item| matches!(item, SessionItem::Row(row) if row.id == id)))
                         {
                             self.selected = index;
                             self.open_selected();
@@ -1676,7 +1707,7 @@ impl LocalView {
         if let (Some(inventory), Some(pinned)) = (&self.inventory, &self.pinned_session) {
             let project = if pinned.project.trim().is_empty() { "Other".to_owned() } else { single_line(&pinned.project) };
             self.collapsed_projects.remove(&project);
-            self.selected = session_groups(&inventory.rows, &self.query, &self.collapsed_projects, false, Some(pinned)).iter().position(|item| matches!(item, SessionItem::Row(row) if row.id == pinned.id)).unwrap_or(usize::MAX);
+            self.selected = session_groups_limited(&inventory.rows, &self.query, &self.collapsed_projects, false, Some(pinned), self.recent_limits).iter().position(|item| matches!(item, SessionItem::Row(row) if row.id == pinned.id)).unwrap_or(usize::MAX);
         }
     }
     fn toggle_all_projects(&mut self) {
@@ -1699,7 +1730,7 @@ impl LocalView {
     }
     fn open_selected(&mut self) {
         if !self.draft.is_empty() || self.pending_send { self.pending_status = "Finish or inspect Session draft first".into(); return; }
-        let project = self.inventory.as_ref().and_then(|v| match session_groups(&v.rows, &self.query, &self.collapsed_projects, self.machine && self.machine_sessions, self.pinned_session.as_ref()).get(self.selected) { Some(SessionItem::Project(name)) => Some(name.clone()), _ => None });
+        let project = self.inventory.as_ref().and_then(|v| match session_groups_limited(&v.rows, &self.query, &self.collapsed_projects, self.machine && self.machine_sessions, self.pinned_session.as_ref(), self.recent_limits).get(self.selected) { Some(SessionItem::Project(name)) => Some(name.clone()), _ => None });
         if let Some(name) = project {
             if !self.collapsed_projects.remove(&name) { self.collapsed_projects.insert(name); }
             return;
@@ -1707,7 +1738,7 @@ impl LocalView {
         if let Some(row) = self
             .inventory
             .as_ref()
-            .and_then(|v| match session_groups(&v.rows, &self.query, &self.collapsed_projects, self.machine && self.machine_sessions, self.pinned_session.as_ref()).get(self.selected) { Some(SessionItem::Row(row)) => Some((*row).clone()), _ => None })
+            .and_then(|v| match session_groups_limited(&v.rows, &self.query, &self.collapsed_projects, self.machine && self.machine_sessions, self.pinned_session.as_ref(), self.recent_limits).get(self.selected) { Some(SessionItem::Row(row)) => Some((*row).clone()), _ => None })
         {
             self.generation += 1;
             self.remote_loading = false;
@@ -1919,7 +1950,7 @@ impl LocalView {
                         if let Some(index) = self
                             .inventory
                             .as_ref()
-                            .and_then(|v| session_groups(&v.rows, &self.query, &self.collapsed_projects, self.machine && self.machine_sessions, self.pinned_session.as_ref()).iter().position(|item| matches!(item, SessionItem::Row(row) if row.id == id)))
+                            .and_then(|v| session_groups_limited(&v.rows, &self.query, &self.collapsed_projects, self.machine && self.machine_sessions, self.pinned_session.as_ref(), self.recent_limits).iter().position(|item| matches!(item, SessionItem::Row(row) if row.id == id)))
                         {
                             self.selected = index;
                             self.open_selected();
@@ -2077,6 +2108,12 @@ impl LocalView {
         }
     }
     pub(crate) fn cancel_pending_forget(&mut self) { self.forget_armed = false; }
+    pub(crate) fn set_recent_limits(&mut self, limits: (usize, usize)) {
+        if self.recent_limits != limits {
+            self.recent_limits = limits;
+            self.sync_opened_selection();
+        }
+    }
     pub(crate) fn set_image_providers(&mut self, names: &[&str]) { self.image_providers = names.iter().map(|s| s.to_ascii_lowercase()).collect(); }
     pub(crate) fn visible_provider_slots(&self) -> Vec<(String, Rect, String)> { if self.picker || self.create.visible || self.options.open || self.dormant_consent || self.diagnostic_open { Vec::new() } else { self.image_slots.clone() } }
     fn supports_image(&self, provider: &str) -> bool { self.image_providers.iter().any(|name| name.eq_ignore_ascii_case(provider)) }
@@ -2276,7 +2313,7 @@ impl LocalView {
                     let n = self
                         .inventory
                         .as_ref()
-                        .map(|v| session_groups(&v.rows, &self.query, &self.collapsed_projects, self.machine && self.machine_sessions, self.pinned_session.as_ref()).len())
+                        .map(|v| session_groups_limited(&v.rows, &self.query, &self.collapsed_projects, self.machine && self.machine_sessions, self.pinned_session.as_ref(), self.recent_limits).len())
                         .unwrap_or(0);
                     if let Some(index) = list_hit(self.rects[2], self.list.offset(), pos, n) {
                         self.searching = false;
@@ -2298,7 +2335,7 @@ impl LocalView {
                     let n = self
                         .inventory
                         .as_ref()
-                        .map(|v| session_groups(&v.rows, &self.query, &self.collapsed_projects, self.machine && self.machine_sessions, self.pinned_session.as_ref()).len())
+                        .map(|v| session_groups_limited(&v.rows, &self.query, &self.collapsed_projects, self.machine && self.machine_sessions, self.pinned_session.as_ref(), self.recent_limits).len())
                         .unwrap_or(0);
                     self.selected = self.selected.saturating_add(3).min(n.saturating_sub(1));
                 }
@@ -2434,7 +2471,7 @@ impl LocalView {
                 let n = self
                     .inventory
                     .as_ref()
-                    .map(|v| session_groups(&v.rows, &self.query, &self.collapsed_projects, self.machine && self.machine_sessions, self.pinned_session.as_ref()).len())
+                    .map(|v| session_groups_limited(&v.rows, &self.query, &self.collapsed_projects, self.machine && self.machine_sessions, self.pinned_session.as_ref(), self.recent_limits).len())
                     .unwrap_or(0);
                 self.selected = self.selected.saturating_add(1).min(n.saturating_sub(1));
             }
@@ -2453,7 +2490,7 @@ impl LocalView {
     pub(crate) fn draw(&mut self, frame: &mut ratatui::Frame<'_>, area: Rect) {
         self.image_slots.clear();
         if self.machine {
-            let columns = Layout::horizontal([Constraint::Length(crate::tui_layout::sidebar_width(area.width)), Constraint::Min(10)]).split(area);
+            let columns = crate::tui_layout::panes(area);
             frame.render_widget(crate::tui_style::sidebar(), columns[0]);
             self.machine_list_rect = columns[0];
             let mut machines = vec![format!("Local {}", self.local_machine_name.as_deref().map(single_line).unwrap_or_default())];
@@ -2474,8 +2511,9 @@ impl LocalView {
             self.machine_list.select(Some(self.machine_cursor));
             let machine_count = machines.len();
             frame.render_stateful_widget(List::new(machines).block(crate::tui_style::panel("").border_style(if self.machine_focus { crate::tui_style::accent() } else { crate::tui_style::muted() })).highlight_style(crate::tui_style::accent().add_modifier(Modifier::REVERSED)), columns[0], &mut self.machine_list);
-            crate::tui_style::draw_scrollbar(frame, columns[0], machine_count, self.machine_list.offset(), usize::from(columns[0].height.saturating_sub(2)));
+            crate::tui_style::draw_scrollbar(frame, columns[0], machine_count, self.machine_list.offset(), usize::from(crate::tui_style::panel("").inner(columns[0]).height));
             let area = columns[1];
+            frame.render_widget(crate::tui_style::content_panel(""), area);
             let parts = Layout::vertical([Constraint::Length(1), Constraint::Length(1), Constraint::Min(1)]).split(area);
             let header = Layout::horizontal([
                 Constraint::Min(0),
@@ -2597,7 +2635,7 @@ impl LocalView {
             return;
         }
         let panes =
-            Layout::horizontal([Constraint::Length(crate::tui_layout::sidebar_width(area.width)), Constraint::Min(10)]).split(area);
+            crate::tui_layout::panes(area);
         frame.render_widget(crate::tui_style::sidebar(), panes[0]);
         let left = Layout::vertical([
             Constraint::Length(3),
@@ -2613,15 +2651,16 @@ impl LocalView {
         let (draft_rows, cursor_column) = draft_lines(&self.draft, usize::from(panes[1].width.saturating_sub(2)));
         let max_composer = panes[1].height.saturating_sub(4).max(3);
         let composer_height = (draft_rows.len().saturating_add(3).clamp(4, 9) as u16).min(max_composer);
-        let history_parts = Layout::vertical([Constraint::Min(1), Constraint::Length(1), Constraint::Length(composer_height)]).split(panes[1]);
+        let history_parts = crate::tui_layout::conversation(panes[1], 1, composer_height);
+        frame.render_widget(crate::tui_style::content_panel(""), history_parts[1]);
         self.composer_rect = history_parts[2];
         let options_bar = Rect::new(self.composer_rect.x.saturating_add(1), self.composer_rect.y, self.composer_rect.width.saturating_sub(2), self.composer_rect.height.min(1));
         let usage = crate::tui_context::ContextUsage::from_turns(&serde_json::Value::Array(self.history_turns.clone()));
         if let Some(ratio) = usage.ratio() { frame.render_widget(Gauge::default().ratio(ratio).label(usage.label()).gauge_style(crate::tui_style::accent()), history_parts[1]); } else { frame.render_widget(Paragraph::new(usage.label()).style(crate::tui_style::muted()), history_parts[1]); }
-        let _composer_title = if self.pending_send { "Pending · Ctrl-G" } else if self.send_allowed && self.route == MachineRoute::Local && self.delivery_mode == "nativeQueue" { "Native queue · Enter" } else if self.send_allowed && self.route == MachineRoute::Local { "Message · Enter" } else { "Read only" };
+        let composer_title = if self.pending_send { "Pending · Ctrl-G" } else if self.send_allowed && self.route == MachineRoute::Local && self.delivery_mode == "nativeQueue" { "Native queue · Enter" } else if self.send_allowed && self.route == MachineRoute::Local { "Message · Enter" } else { "Read only" };
         let visible_height = usize::from(self.composer_rect.height.saturating_sub(2));
         let offset = draft_rows.len().saturating_sub(visible_height);
-        let composer = Paragraph::new(draft_rows.iter().skip(offset).cloned().collect::<Vec<_>>().join("\n")).block(crate::tui_style::sidebar().padding(ratatui::widgets::Padding::new(1, 1, 1, 1)));
+        let composer = Paragraph::new(draft_rows.iter().skip(offset).cloned().collect::<Vec<_>>().join("\n")).block(crate::tui_style::input_panel(composer_title));
         frame.render_widget(composer, self.composer_rect);
         if self.composer_focus && visible_height > 0 && self.composer_rect.width > 2 {
             frame.set_cursor_position(Position::new(self.composer_rect.x + 1 + cursor_column.min(usize::from(self.composer_rect.width.saturating_sub(3))) as u16, self.composer_rect.y + 1 + draft_rows.len().saturating_sub(1 + offset) as u16));
@@ -2643,7 +2682,7 @@ impl LocalView {
         let rows = self
             .inventory
             .as_ref()
-            .map(|v| session_groups(&v.rows, &self.query, &self.collapsed_projects, self.machine && self.machine_sessions, self.pinned_session.as_ref()))
+            .map(|v| session_groups_limited(&v.rows, &self.query, &self.collapsed_projects, self.machine && self.machine_sessions, self.pinned_session.as_ref(), self.recent_limits))
             .unwrap_or_default();
         let items: Vec<_> = rows
             .iter()
@@ -2667,7 +2706,7 @@ impl LocalView {
                 }
             }
         }
-        crate::tui_style::draw_scrollbar(frame, left[2], rows.len(), self.list.offset(), usize::from(left[2].height.saturating_sub(2)));
+        crate::tui_style::draw_scrollbar(frame, left[2], rows.len(), self.list.offset(), usize::from(crate::tui_style::panel("").inner(left[2]).height));
         let detail_title = if self.opened_title.is_empty() { "History".to_string() } else { self.opened_title.clone() };
         let detail_title = if self.history_refresh_failed { format!("{detail_title} · Refresh failed") } else if !self.pending_status.is_empty() { format!("{detail_title} · {}", single_line(&self.pending_status)) } else { detail_title };
         let transcript = crate::tui_conversation::Transcript::from_turn_rows(&self.history_turns).ok().map(|t| t.render(&self.transcript_state, self.history_rect.width.saturating_sub(2)));

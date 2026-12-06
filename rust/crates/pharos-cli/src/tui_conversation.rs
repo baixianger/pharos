@@ -23,6 +23,7 @@ struct Block {
     title: String,
     body: String,
     fold: bool,
+    human: bool,
 }
 #[derive(Default)]
 pub(crate) struct TranscriptState {
@@ -103,9 +104,6 @@ fn author_title(message: &Value) -> String {
     let author = message.get("author").unwrap_or(&Value::Null);
     let role = field(message, "role");
     let kind = field(author, "kind");
-    if matches!(role, "user" | "human") {
-        return "You".into();
-    }
     let actor_id = field(author, "actorId");
     let name = [
         field(author, "displayName"),
@@ -135,6 +133,7 @@ fn add(blocks: &mut Vec<Block>, id: String, title: &str, body: &str, fold: bool)
         title: clean(title),
         body: clean(body),
         fold,
+        human: false,
     });
 }
 impl Transcript {
@@ -210,7 +209,12 @@ impl Transcript {
                             add(&mut blocks, key, &title, &details, true);
                         }
                         "error" => add(&mut blocks, key, "Error", field(p, "message"), false),
-                        _ => {}
+                        _ => {
+                            let label = field(p, "type");
+                            let label = if label.is_empty() { "Event" } else { label };
+                            let body: String = p.to_string().chars().take(2048).collect();
+                            add(&mut blocks, key, label, &body, true);
+                        }
                     }
                 }
             } else if let Some(a) = t.get("assistantText").and_then(Value::as_array) {
@@ -241,6 +245,11 @@ impl Transcript {
                     .unwrap_or_else(|| format!("message-{i}"));
                 let title = author_title(m);
                 add(&mut blocks, id, &title, body, false);
+                let author = m.get("author").unwrap_or(&Value::Null);
+                let role = field(m, "role");
+                let kind = field(author, "kind");
+                blocks.last_mut().unwrap().human =
+                    matches!(role, "user" | "human") || matches!(kind, "user" | "human");
             }
         }
         Ok(Self {
@@ -257,41 +266,68 @@ impl Transcript {
                 lines.push(Line::default());
                 visual += 1;
             }
-            let title = if b.fold {
-                format!("{} {}", if state.open(&b.id) { "▾" } else { "▸" }, b.title)
-            } else if self.kind == TranscriptKind::Coding {
-                match b.title.as_str() {
-                    "You" => "› You".to_owned(),
-                    "Agent" => "● Agent".to_owned(),
-                    "Error" => "! Error".to_owned(),
-                    _ => b.title.clone(),
-                }
-            } else {
-                b.title.clone()
-            };
-            let head = Line::styled(
-                title,
-                if b.title == "Error" {
-                    crate::tui_style::error()
-                } else if b.fold {
-                    crate::tui_style::reasoning()
-                } else if matches!(b.title.as_str(), "You" | "user" | "human") {
-                    crate::tui_style::user()
+            let coding_text = self.kind == TranscriptKind::Coding
+                && !b.fold
+                && matches!(b.title.as_str(), "You" | "Agent");
+            let head = if self.kind == TranscriptKind::Chat {
+                let shade = if b.human {
+                    crate::tui_style::muted()
                 } else {
-                    Style::default().add_modifier(Modifier::BOLD)
-                },
-            );
-            let n = Paragraph::new(head.clone())
-                .wrap(Wrap { trim: false })
-                .line_count(width.max(1))
-                .max(1);
-            if b.fold {
-                hits.push((visual, visual + n, b.id.clone()));
+                    match b.title.bytes().fold(0u32, |acc, c| {
+                        acc.wrapping_mul(31).wrapping_add(u32::from(c))
+                    }) % 3
+                    {
+                        0 => crate::tui_style::reasoning(),
+                        1 => crate::tui_style::accent(),
+                        _ => crate::tui_style::user(),
+                    }
+                };
+                let fill = shade.fg.unwrap_or(ratatui::style::Color::Reset);
+                let ink = crate::tui_style::base()
+                    .bg
+                    .unwrap_or(ratatui::style::Color::Reset);
+                Some(Line::from(vec![
+                    Span::raw("› "),
+                    Span::styled(
+                        format!(" {} ", b.title),
+                        Style::default()
+                            .fg(ink)
+                            .bg(fill)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                ]))
+            } else if coding_text {
+                None
+            } else {
+                let title = if b.fold {
+                    format!("{} {}", if state.open(&b.id) { "▾" } else { "▸" }, b.title)
+                } else if b.title == "Error" {
+                    "! Error".into()
+                } else {
+                    b.title.clone()
+                };
+                Some(Line::styled(
+                    title,
+                    if b.title == "Error" {
+                        crate::tui_style::error()
+                    } else {
+                        crate::tui_style::reasoning()
+                    },
+                ))
+            };
+            if let Some(head) = head {
+                let n = Paragraph::new(head.clone())
+                    .wrap(Wrap { trim: false })
+                    .line_count(width.max(1))
+                    .max(1);
+                if b.fold {
+                    hits.push((visual, visual + n, b.id.clone()));
+                }
+                visual += n;
+                lines.push(head);
             }
-            visual += n;
-            lines.push(head);
             if !b.fold || state.open(&b.id) {
-                let body = if b.fold {
+                let mut body = if b.fold {
                     b.body
                         .lines()
                         .map(|line| Line::raw(line.to_owned()))
@@ -299,6 +335,16 @@ impl Transcript {
                 } else {
                     markdown(&b.body)
                 };
+                if self.kind == TranscriptKind::Chat || coding_text && b.title == "You" {
+                    for (i, line) in body.iter_mut().enumerate() {
+                        let prefix = if self.kind == TranscriptKind::Coding && i == 0 {
+                            "› "
+                        } else {
+                            "  "
+                        };
+                        line.spans.insert(0, Span::raw(prefix));
+                    }
+                }
                 let n = Paragraph::new(Text::from(body.clone()))
                     .wrap(Wrap { trim: false })
                     .line_count(width.max(1));
@@ -578,6 +624,29 @@ fn markdown(s: &str) -> Vec<Line<'static>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires an explicitly supplied real Node history response; never fetches or sends"]
+    fn real_node_execution_history_preserves_tool_expansion() {
+        let path = std::env::var("PHAROS_REAL_HISTORY_RESPONSE").expect("real history response path");
+        let page: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let turns = page["turns"].as_array().expect("actual Node page");
+        let tool_count = turns.iter().flat_map(|t| t["parts"].as_array().into_iter().flatten())
+            .filter(|p| p["type"] == "toolCall").count();
+        assert!(tool_count > 0, "real Node response has no tools");
+        let transcript = Transcript::from_turns(&page["turns"]).unwrap();
+        let mut state = TranscriptState::default();
+        let collapsed = transcript.render(&state, 100);
+        assert!(!collapsed.hits.is_empty());
+        let first = &collapsed.hits[0];
+        let body = &transcript.blocks.iter().find(|b| b.id == first.2).unwrap().body;
+        assert!(!body.is_empty(), "real tool has no expandable details");
+        assert!(collapsed.toggle_at(first.0, &mut state));
+        let expanded = transcript.render(&state, 100);
+        assert!(expanded.line_count > collapsed.line_count);
+        assert_eq!(transcript.kind, TranscriptKind::Coding);
+        eprintln!("real Node history: {} turns, {} tools, expansion passed", turns.len(), tool_count);
+    }
     use serde_json::json;
     #[test]
     fn markdown_keeps_links_lists_html_and_code_literal() {
@@ -682,7 +751,7 @@ mod tests {
             .join("\n");
         assert_eq!(visible.matches(id).count(), 1);
         assert!(visible.contains("明明"));
-        assert!(visible.contains("You"));
+        assert!(visible.contains("Member"));
     }
     #[test]
     fn code_highlighting_uses_palette_and_falls_back_without_losing_text() {
@@ -708,6 +777,40 @@ mod tests {
         assert_eq!(bounded[0].spans[0].content, source.trim_end());
         crate::tui_style::configure(Some("mocha")).unwrap();
     }
+    #[test]
+    fn chat_identity_uses_names_and_filled_labels_without_ids() {
+        let t = Transcript::from_messages(&json!([
+            {"role":"user","author":{"actorId":"id1","displayName":"Pai"},"body":"hello"},
+            {"role":"assistant","author":{"actorId":"id2","displayName":"Nova"},"body":"reply"},
+        ]))
+        .unwrap();
+        let rendered = t.render(&TranscriptState::default(), 40);
+        let lines = &rendered.text.lines;
+        assert_eq!(lines[0].spans[0].content, "› ");
+        assert_eq!(lines[0].spans[1].content, " Pai ");
+        assert!(lines[0].spans[1].style.bg.is_some());
+        assert_eq!(lines[1].spans[0].content, "  ");
+        let text = format!("{:?}", rendered.text);
+        assert!(text.contains(" Nova ") && !text.contains("id1") && !text.contains("id2"));
+    }
+    #[test]
+    fn coding_timeline_has_no_chat_roles_and_retains_unknown_events() {
+        let t = Transcript::from_turns(&json!([{"turnId":"x","parts":[
+            {"type":"userText","text":"Fix it"}, {"type":"toolCall","name":"read","status":"completed","output":"found"},
+            {"type":"futureThing","payload":"actual"}, {"type":"text","text":"Done"}
+        ]}])).unwrap();
+        let mut state = TranscriptState::default();
+        state.toggle_all();
+        let text = format!("{:?}", t.render(&state, 60).text);
+        assert!(
+            text.contains("Fix it")
+                && text.contains("found")
+                && text.contains("actual")
+                && text.contains("Done")
+        );
+        assert!(!text.contains("› You") && !text.contains("● Agent"));
+    }
+
     #[test]
     fn coding_stream_preserves_order_and_real_tool_details() {
         let t = Transcript::from_turns(&json!([{"turnId":"one","parts":[

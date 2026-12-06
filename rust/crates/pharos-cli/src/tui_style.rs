@@ -155,13 +155,17 @@ pub(crate) fn surface() -> Style {
     })
 }
 
-/// A continuous navigation surface, including the gaps between sidebar controls.
-pub(crate) fn sidebar() -> Block<'static> {
-    let style = COLORS.with(|colors| {
+/// Background of the main content and sidebar surfaces.
+pub(crate) fn content_surface() -> Style {
+    COLORS.with(|colors| {
         let c = colors.get();
         Style::default().fg(c.text).bg(c.panel)
-    });
-    Block::default().style(style)
+    })
+}
+
+/// A continuous navigation surface, including the gaps between sidebar controls.
+pub(crate) fn sidebar() -> Block<'static> {
+    Block::default().style(content_surface())
 }
 
 /// A low-contrast surface with the same one-cell content inset as a bordered block.
@@ -170,18 +174,22 @@ pub(crate) fn panel(title: &str) -> Block<'_> {
         let c = colors.get();
         Style::default().fg(c.text).bg(c.panel)
     });
-    Block::default()
+    let block = Block::default()
         .style(style)
-        .padding(Padding::new(1, 1, 0, 1))
-        .title(Span::styled(
+        .padding(Padding::new(1, 1, 0, 1));
+    if title.is_empty() {
+        block
+    } else {
+        block.title(Span::styled(
             title,
             Style::default().add_modifier(Modifier::BOLD),
         ))
+    }
 }
 
-/// Main content keeps the page background, distinct from the sidebar surface.
+/// Main content is a filled surface, separated from adjacent areas by the layout gap.
 pub(crate) fn content_panel(title: &str) -> Block<'_> {
-    panel(title).style(base())
+    panel(title)
 }
 
 /// Modal windows retain an explicit boundary.
@@ -200,18 +208,21 @@ pub(crate) fn dialog(title: &str) -> Block<'_> {
 pub(crate) fn input_panel(title: &str) -> Block<'_> {
     // The composer is a solid surface with the same inset as transcript content.
     // Keeping geometry shared also keeps mouse focus and IME caret coordinates aligned.
-    panel(title)
+    panel(title).style(surface())
 }
 
 /// One shared page origin for all four sections, below the two-row navigation.
 pub(crate) fn page_areas(area: Rect) -> [Rect; 2] {
     let content_offset = area.height.min(3);
+    let margin = u16::from(area.width >= 3);
+    let x = area.x.saturating_add(margin);
+    let width = area.width.saturating_sub(margin * 2);
     [
-        Rect::new(area.x, area.y, area.width, area.height.min(2)),
+        Rect::new(x, area.y, width, area.height.min(2)),
         Rect::new(
-            area.x,
+            x,
             area.y.saturating_add(content_offset),
-            area.width,
+            width,
             area.height.saturating_sub(content_offset),
         ),
     ]
@@ -291,13 +302,15 @@ pub(crate) fn draw_scrollbar(
     let mut state = ScrollbarState::new(positions)
         .position(position.min(positions - 1))
         .viewport_content_length(viewport);
+    let height = viewport.min(usize::from(area.height)) as u16;
+    let top = area.height.saturating_sub(height.saturating_add(1)).min(1);
     frame.render_stateful_widget(
         Scrollbar::new(ScrollbarOrientation::VerticalRight)
             .begin_symbol(None)
             .end_symbol(None)
             .thumb_style(accent())
             .track_style(muted()),
-        area.inner(ratatui::layout::Margin::new(0, 1)),
+        Rect::new(area.x, area.y.saturating_add(top), area.width, height),
         &mut state,
     );
 }
@@ -318,6 +331,23 @@ mod tests {
                 panel("Title").inner(area)
             );
         }
+    }
+    #[test]
+    fn untitled_sidebar_starts_at_its_first_row() {
+        let area = Rect::new(5, 7, 24, 10);
+        assert_eq!(panel("").inner(area).y, area.y);
+        assert_eq!(panel("Title").inner(area).y, area.y + 1);
+        assert_eq!(panel("").inner(area).x, area.x + 1);
+    }
+    #[test]
+    fn content_and_input_are_filled_surfaces() {
+        configure(Some("mocha")).unwrap();
+        let area = Rect::new(0, 0, 20, 5);
+        let mut b = ratatui::buffer::Buffer::empty(area);
+        ratatui::widgets::Widget::render(content_panel(""), area, &mut b);
+        assert_ne!(b[(5, 2)].bg, base().bg.unwrap());
+        ratatui::widgets::Widget::render(input_panel(""), area, &mut b);
+        assert_eq!(b[(5, 2)].bg, surface().bg.unwrap());
     }
     #[test]
     fn palette_surfaces_use_official_colors() {
