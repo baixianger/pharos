@@ -1,11 +1,11 @@
 //! Shared terminal layout and emphasis; keep local and cloud panes consistent.
 use ratatui::{
-    layout::{Constraint, Layout, Rect},
+    layout::Rect,
     style::{Color, Modifier, Style},
     text::Span,
     widgets::{
-        Block, BorderType, Borders, Padding, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState,
-        Tabs,
+        Block, BorderType, Borders, Padding, Paragraph, Scrollbar, ScrollbarOrientation,
+        ScrollbarState,
     },
 };
 use std::cell::Cell;
@@ -79,10 +79,17 @@ pub(crate) fn configure(name: Option<&str>) -> Result<(), String> {
         "mocha" | "catppuccin-mocha" => Colors::catppuccin(catppuccin::PALETTE.mocha.colors),
         "latte" | "catppuccin-latte" => Colors::catppuccin(catppuccin::PALETTE.latte.colors),
         "frappe" | "catppuccin-frappe" => Colors::catppuccin(catppuccin::PALETTE.frappe.colors),
-        "macchiato" | "catppuccin-macchiato" => Colors::catppuccin(catppuccin::PALETTE.macchiato.colors),
+        "macchiato" | "catppuccin-macchiato" => {
+            Colors::catppuccin(catppuccin::PALETTE.macchiato.colors)
+        }
         "nord" => Colors::nord(),
         "terminal" => Colors::terminal(),
-        _ => return Err("Unknown TUI theme; choose mocha, latte, frappe, macchiato, nord or terminal".into()),
+        _ => {
+            return Err(
+                "Unknown TUI theme; choose mocha, latte, frappe, macchiato, nord or terminal"
+                    .into(),
+            );
+        }
     };
     COLORS.set(colors);
     Ok(())
@@ -128,62 +135,129 @@ pub(crate) fn user() -> Style {
 }
 
 pub(crate) fn surface() -> Style {
-    COLORS.with(|colors| { let c = colors.get(); Style::default().fg(c.text).bg(c.surface) })
+    COLORS.with(|colors| {
+        let c = colors.get();
+        Style::default().fg(c.text).bg(c.surface)
+    })
+}
+
+/// A continuous navigation surface, including the gaps between sidebar controls.
+pub(crate) fn sidebar() -> Block<'static> {
+    let style = COLORS.with(|colors| {
+        let c = colors.get();
+        Style::default().fg(c.text).bg(c.panel)
+    });
+    Block::default().style(style)
 }
 
 /// A low-contrast surface with the same one-cell content inset as a bordered block.
 pub(crate) fn panel(title: &str) -> Block<'_> {
-    let style = COLORS.with(|colors| { let c = colors.get(); Style::default().fg(c.text).bg(c.panel) });
-    Block::default().style(style).padding(Padding::new(1, 1, 0, 1))
-        .title(Span::styled(title, Style::default().add_modifier(Modifier::BOLD)))
+    let style = COLORS.with(|colors| {
+        let c = colors.get();
+        Style::default().fg(c.text).bg(c.panel)
+    });
+    Block::default()
+        .style(style)
+        .padding(Padding::new(1, 1, 0, 1))
+        .title(Span::styled(
+            title,
+            Style::default().add_modifier(Modifier::BOLD),
+        ))
+}
+
+/// Main content keeps the page background, distinct from the sidebar surface.
+pub(crate) fn content_panel(title: &str) -> Block<'_> {
+    panel(title).style(base())
 }
 
 /// Inputs and modal windows retain an explicit boundary.
 pub(crate) fn dialog(title: &str) -> Block<'_> {
-    Block::default().style(base()).borders(Borders::ALL).border_type(BorderType::Rounded)
-        .border_style(muted()).title(Span::styled(title, Style::default().add_modifier(Modifier::BOLD)))
+    Block::default()
+        .style(base())
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(muted())
+        .title(Span::styled(
+            title,
+            Style::default().add_modifier(Modifier::BOLD),
+        ))
 }
 
-pub(crate) fn input_panel(title: &str) -> Block<'_> { dialog(title) }
+pub(crate) fn input_panel(title: &str) -> Block<'_> {
+    dialog(title)
+}
+
+/// One shared page origin for all four sections, below the two-row navigation.
+pub(crate) fn page_areas(area: Rect) -> [Rect; 2] {
+    let content_offset = area.height.min(3);
+    [
+        Rect::new(area.x, area.y, area.width, area.height.min(2)),
+        Rect::new(
+            area.x,
+            area.y.saturating_add(content_offset),
+            area.width,
+            area.height.saturating_sub(content_offset),
+        ),
+    ]
+}
 
 pub(crate) fn navigation(
     frame: &mut ratatui::Frame<'_>,
     area: Rect,
     selected: usize,
-    mouse: bool,
+    _mouse: bool,
 ) -> ([Rect; 4], Rect, Rect, Rect) {
     const LABELS: [&str; 4] = ["Super Agent", "Channel", "Session", "Machine"];
-    let columns = Layout::horizontal([
-        Constraint::Length(43),
-        Constraint::Length(9),
-        Constraint::Length(13),
-        Constraint::Min(0),
-    ])
-    .split(area);
-    let mut x = columns[0].x;
+    let mut x = area.x;
     let rects = std::array::from_fn(|i| {
-        // Tabs uses one space on each side and a one-column divider between titles.
-        let width = (LABELS[i].len() as u16 + 2 + u16::from(i < 3))
-            .min(columns[0].right().saturating_sub(x));
+        let width = (LABELS[i].len() as u16 + 4).min(area.right().saturating_sub(x));
         let rect = Rect::new(x, area.y, width, area.height);
         x += width;
         rect
     });
-    frame.render_widget(
-        Tabs::new(LABELS)
-            .select(selected)
-            .padding(" ", " ")
-            .divider(" ")
-            .highlight_style(accent().add_modifier(Modifier::REVERSED)),
-        columns[0],
+    let settings = Rect::new(
+        x,
+        area.y,
+        12.min(area.right().saturating_sub(x)),
+        area.height,
     );
-    frame.render_widget(Paragraph::new("F1 Help"), columns[1]);
-    frame.render_widget(
-        Paragraph::new(if mouse { "F2 Mouse on" } else { "F2 Mouse off" }),
-        columns[2],
+    x += settings.width;
+    let right_x = area.right().saturating_sub(20).max(x);
+    let help = Rect::new(
+        right_x,
+        area.y,
+        8.min(area.right().saturating_sub(right_x)),
+        area.height,
     );
-    frame.render_widget(Paragraph::new("F4 Settings"), columns[3]);
-    (rects, columns[1], columns[2], columns[3])
+    let mouse = Rect::new(
+        help.right(),
+        area.y,
+        12.min(area.right().saturating_sub(help.right())),
+        area.height,
+    );
+    let line = |r: Rect| Rect::new(r.x, r.y + r.height / 2, r.width, u16::from(r.height > 0));
+    for (i, label) in LABELS.iter().enumerate() {
+        let style = if i == selected {
+            accent().add_modifier(Modifier::REVERSED)
+        } else {
+            Style::default()
+        };
+        frame.render_widget(
+            Paragraph::new(format!("F{} {label} ", i + 1)).style(style),
+            line(rects[i]),
+        );
+    }
+    frame.render_widget(Paragraph::new("F5 Settings"), line(settings));
+    frame.render_widget(Paragraph::new("F6 Help"), line(help));
+    frame.render_widget(
+        Paragraph::new(if _mouse {
+            "F7 Mouse on"
+        } else {
+            "F7 Mouse off"
+        }),
+        line(mouse),
+    );
+    (rects, help, mouse, settings)
 }
 
 /// `total` and `position` are measured in rendered rows, not unseen remote history.
@@ -214,17 +288,68 @@ pub(crate) fn draw_scrollbar(
 
 #[cfg(test)]
 mod tests {
- use super::*;
- #[test] fn surface_keeps_border_geometry() {
-  for area in [Rect::new(0,0,80,24),Rect::new(0,0,20,5),Rect::new(0,0,2,2)] {
-   assert_eq!(panel("Title").inner(area),dialog("Title").inner(area));
-  }
- }
- #[test] fn palette_surfaces_use_official_colors() {
-  for name in ["mocha","latte","frappe","macchiato","nord"] {
-   configure(Some(name)).unwrap(); let mut b=ratatui::buffer::Buffer::empty(Rect::new(0,0,20,5)); ratatui::widgets::Widget::render(panel("Title"),Rect::new(0,0,20,5),&mut b); assert_ne!(base().bg,Some(b[(1,1)].bg)); assert_ne!(surface().bg,Some(b[(1,1)].bg));
-  }
-  configure(Some("terminal")).unwrap();assert_eq!(base().bg,surface().bg);
-  configure(Some("mocha")).unwrap();
- }
+    use super::*;
+    #[test]
+    fn surface_keeps_border_geometry() {
+        for area in [
+            Rect::new(0, 0, 80, 24),
+            Rect::new(0, 0, 20, 5),
+            Rect::new(0, 0, 2, 2),
+        ] {
+            assert_eq!(panel("Title").inner(area), dialog("Title").inner(area));
+            assert_eq!(
+                content_panel("Title").inner(area),
+                panel("Title").inner(area)
+            );
+        }
+    }
+    #[test]
+    fn palette_surfaces_use_official_colors() {
+        for name in ["mocha", "latte", "frappe", "macchiato", "nord"] {
+            configure(Some(name)).unwrap();
+            let mut b = ratatui::buffer::Buffer::empty(Rect::new(0, 0, 20, 5));
+            ratatui::widgets::Widget::render(panel("Title"), Rect::new(0, 0, 20, 5), &mut b);
+            assert_ne!(base().bg, Some(b[(1, 1)].bg));
+            assert_ne!(surface().bg, Some(b[(1, 1)].bg));
+        }
+        configure(Some("terminal")).unwrap();
+        assert_eq!(base().bg, surface().bg);
+        configure(Some("mocha")).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod navigation_layout_tests {
+    use super::*;
+    #[test]
+    fn every_page_starts_below_the_same_navigation_and_gap() {
+        for (width, height) in [(80, 24), (120, 40), (158, 48), (20, 2), (2, 1)] {
+            let area = Rect::new(0, 0, width, height);
+            let [nav, content] = page_areas(area);
+            assert_eq!(nav.height, height.min(2));
+            assert_eq!(content.y, height.min(3));
+            assert_eq!(content.height, height.saturating_sub(3));
+            assert!(nav.bottom() <= content.y && content.bottom() <= area.bottom());
+        }
+    }
+    #[test]
+    fn navigation_buttons_are_centered_and_nonoverlapping() {
+        for width in [80, 120, 158] {
+            let mut terminal =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 8)).unwrap();
+            terminal
+                .draw(|f| {
+                    let (tabs, help, mouse, settings) =
+                        navigation(f, Rect::new(0, 0, width, 2), 0, true);
+                    let all = [tabs[0], tabs[1], tabs[2], tabs[3], settings, help, mouse];
+                    assert!(all.iter().all(|r| r.height == 2 && r.right() <= width));
+                    assert!(all.windows(2).all(|pair| pair[0].right() <= pair[1].x));
+                })
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            assert_eq!(buffer[(1, 0)].symbol(), " ");
+            assert_eq!(buffer[(0, 1)].symbol(), "F");
+            assert_eq!(buffer[(width - 20, 1)].symbol(), "F");
+        }
+    }
 }

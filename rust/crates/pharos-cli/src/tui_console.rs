@@ -11,7 +11,7 @@ use ratatui::{
     Terminal,
     backend::CrosstermBackend,
     layout::{Constraint, Direction, Layout},
-    widgets::{Block, Borders, Gauge, List, ListItem, ListState, Paragraph, Wrap},
+    widgets::{Block, Gauge, List, ListItem, ListState, Paragraph, Wrap},
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -25,24 +25,78 @@ use std::{
 };
 use url::Url;
 
-fn help_lines(tab: usize) -> Vec<&'static str> {
-    let mut lines = vec!["Alt 1–4  Switch tab", "F1 / ?  Help   F2  Mouse   F3  Expand", "Ctrl-C  Exit", ""];
-    if tab < 2 {
-        lines.extend(["Tab  List / message focus", "↑ ↓  Select context   Enter  Open / send", "Alt-Enter  New line", "Ctrl-R  Refresh   Ctrl-O  Older history", "Page Up / Down  Scroll", "Ctrl-P  Permissions   Ctrl-G  Receipt", "Ctrl-D twice  Cancel Super Agent run", "Ctrl-X twice  Clear checked uncertain send", "? opens help in list focus; drafts keep ?"]);
-    } else {
-        lines.extend(["n  Machines   /  Search", "↑ ↓  Select   Enter  Open / collapse project", "Ctrl-N  Create Session   r / Ctrl-R  Refresh", "a  All Sessions   s / o  Sessions / Overview", "Tab  List / message or Machine details", "Enter  Send live local Session message", "Alt-Enter  New line   Esc  Leave message", "Ctrl-O / scroll at top  Older local history", "Ctrl-B  Queue details   Ctrl-G  Receipt", "Ctrl-X twice  Forget checked pending send", "Home / End  Machine list start / end", "m  Next remote page   Page Up / Down  Scroll"]);
+fn navigation_tab(event: &Event) -> Option<usize> {
+    let Event::Key(key) = event else {
+        return None;
+    };
+    if key.kind != KeyEventKind::Press {
+        return None;
     }
-    lines.extend(["", "Esc / F1  Close"]);
+    match (key.code, key.modifiers) {
+        (KeyCode::F(number @ 1..=4), KeyModifiers::NONE) => Some(usize::from(number - 1)),
+        (KeyCode::Char(number @ '1'..='4'), KeyModifiers::ALT) => {
+            Some(number as usize - '1' as usize)
+        }
+        _ => None,
+    }
+}
+
+fn help_lines(tab: usize) -> Vec<&'static str> {
+    let mut lines = vec![
+        "F1–F4 / Alt 1–4  Switch tab   F5  Settings",
+        "F6 / ?  Help   F7  Mouse   F8  Expand",
+        "Ctrl-C  Exit",
+        "",
+    ];
+    if tab < 2 {
+        lines.extend([
+            "Tab  List / message focus",
+            "↑ ↓  Select context   Enter  Open / send",
+            "Alt-Enter  New line",
+            "Ctrl-R  Refresh   Ctrl-O  Older history",
+            "Page Up / Down  Scroll",
+            "Ctrl-P  Permissions   Ctrl-G  Receipt",
+            "Ctrl-D twice  Cancel Super Agent run",
+            "Ctrl-X twice  Clear checked uncertain send",
+            "? opens help in list focus; drafts keep ?",
+        ]);
+    } else {
+        lines.extend([
+            "n  Machines   g  Collapse / expand all",
+            "↑ ↓  Select   Enter  Open / collapse project",
+            "Ctrl-N  Create Session   r / Ctrl-R  Refresh",
+            "a  All Sessions   s / o  Sessions / Overview",
+            "Tab  List / message or Machine details",
+            "Enter  Send live local Session message",
+            "Alt-Enter  New line   Esc  Leave message",
+            "Ctrl-O / scroll at top  Older local history",
+            "Ctrl-B  Queue details   Ctrl-G  Receipt",
+            "Ctrl-X twice  Forget checked pending send",
+            "Home / End  Machine list start / end",
+            "m  Next remote page   Page Up / Down  Scroll",
+        ]);
+    }
+    lines.extend(["", "Esc / F6  Close"]);
     lines
 }
 fn draw_help(frame: &mut ratatui::Frame<'_>, tab: usize, scroll: u16) {
     let area = frame.area();
     let width = area.width.min(60);
     let height = area.height.min(20);
-    let popup = ratatui::layout::Rect::new(area.x + (area.width - width) / 2, area.y + (area.height - height) / 2, width, height);
+    let popup = ratatui::layout::Rect::new(
+        area.x + (area.width - width) / 2,
+        area.y + (area.height - height) / 2,
+        width,
+        height,
+    );
     frame.render_widget(ratatui::widgets::Clear, popup);
     frame.render_widget(Paragraph::new("").style(crate::tui_style::base()), popup);
-    frame.render_widget(Paragraph::new(help_lines(tab).join("\n")).scroll((scroll, 0)).block(crate::tui_style::dialog("Keyboard shortcuts")), popup);
+    frame.render_widget(
+        Paragraph::new(help_lines(tab).join("\n"))
+            .scroll((scroll, 0))
+            .block(crate::tui_style::dialog("Keyboard shortcuts")),
+        popup,
+    );
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum LoginTarget {
@@ -509,11 +563,7 @@ impl Client {
             })
             .collect()
     }
-    fn messages(
-        &self,
-        target: &Target,
-        before: Option<&str>,
-    ) -> Result<MessagePage, String> {
+    fn messages(&self, target: &Target, before: Option<&str>) -> Result<MessagePage, String> {
         let mut query = vec![("window", "latest")];
         if let Some(cursor) = before {
             query.push(("before", cursor));
@@ -527,46 +577,90 @@ impl Client {
             Target::Node(_) => return Err("Select a Session".into()),
             Target::Session(_, _) => return Err("Select a local Session".into()),
         };
-        let messages = value["messages"].as_array().ok_or("Invalid message list")?.clone();
+        let messages = value["messages"]
+            .as_array()
+            .ok_or("Invalid message list")?
+            .clone();
         for m in &messages {
-            if let Target::Channel(c) = target { if field(m, "channelId")? != c { return Err("Channel mismatch".into()); } }
-            if let Target::Thread(_, t) = target { if field(m, "threadId")? != t { return Err("Thread mismatch".into()); } }
+            if let Target::Channel(c) = target {
+                if field(m, "channelId")? != c {
+                    return Err("Channel mismatch".into());
+                }
+            }
+            if let Target::Thread(_, t) = target {
+                if field(m, "threadId")? != t {
+                    return Err("Thread mismatch".into());
+                }
+            }
             field(m, "body")?;
         }
         let mut run = None;
         let mut run_status = None;
         let mut status_detail = Vec::new();
         let mut context = crate::tui_context::ContextUsage::default();
-        if let Target::Agent(c) = target && before.is_none() {
-            run = messages.iter().rev().find_map(|m| m["runId"].as_str().filter(|id| !id.is_empty()).map(str::to_owned));
-            if let Some(id) = &run && let Ok(status) = self.get(&["channels", c, "superagent", "runs", id], None) {
+        if let Target::Agent(c) = target
+            && before.is_none()
+        {
+            run = messages.iter().rev().find_map(|m| {
+                m["runId"]
+                    .as_str()
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_owned)
+            });
+            if let Some(id) = &run
+                && let Ok(status) = self.get(&["channels", c, "superagent", "runs", id], None)
+            {
                 run_status = status["status"].as_str().map(safe_text);
-                if let Some(reason) = status["blockedReason"].as_str().filter(|v| !v.is_empty()) { status_detail.push(format!("Blocked: {}", safe_text(reason))); }
+                if let Some(reason) = status["blockedReason"].as_str().filter(|v| !v.is_empty()) {
+                    status_detail.push(format!("Blocked: {}", safe_text(reason)));
+                }
             }
             if let Ok(status) = self.get(&["channels", c, "superagent", "status"], None) {
                 context = crate::tui_context::ContextUsage::from_superagent(&status);
                 status_detail.extend(context_details(&status));
             }
-            if let Some(id) = &run { status_detail.push(format!("Run ID: {}", safe_text(id))); }
+            if let Some(id) = &run {
+                status_detail.push(format!("Run ID: {}", safe_text(id)));
+            }
         }
         let previous = match &value["previousCursor"] {
             Value::Null => None,
             Value::String(s) if !s.is_empty() => Some(s.clone()),
             _ => return Err("Invalid message cursor".into()),
         };
-        Ok(MessagePage { messages, previous, run, run_status, status_detail, context })
+        Ok(MessagePage {
+            messages,
+            previous,
+            run,
+            run_status,
+            status_detail,
+            context,
+        })
     }
 }
 fn should_poll_run(status: Option<&str>) -> bool {
     matches!(status, Some("accepted" | "running" | "waiting" | "blocked"))
 }
 fn context_details(status: &Value) -> Vec<String> {
-    let observed = status["lastUsage"]["observedAtMs"].as_i64()
-        .and_then(|ms| time::OffsetDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000).ok())
-        .and_then(|dt| dt.format(&time::format_description::well_known::Rfc3339).ok())
+    let observed = status["lastUsage"]["observedAtMs"]
+        .as_i64()
+        .and_then(|ms| {
+            time::OffsetDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000).ok()
+        })
+        .and_then(|dt| {
+            dt.format(&time::format_description::well_known::Rfc3339)
+                .ok()
+        })
         .unwrap_or_else(|| "—".into());
-    let compaction = status["compactionState"].as_str().filter(|s| !s.is_empty()).map(safe_text).unwrap_or_else(|| "—".into());
-    vec![format!("Observed: {observed}"), format!("Compaction: {compaction}")]
+    let compaction = status["compactionState"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(safe_text)
+        .unwrap_or_else(|| "—".into());
+    vec![
+        format!("Observed: {observed}"),
+        format!("Compaction: {compaction}"),
+    ]
 }
 // Save only an opaque request key and a hash before the first network write. Repeating
 // the same text reuses the original key; different text is fenced until resolved.
@@ -732,8 +826,12 @@ enum Work {
     Cancel(u64, String, String),
 }
 struct MessagePage {
-    messages: Vec<Value>, previous: Option<String>, run: Option<String>,
-    run_status: Option<String>, status_detail: Vec<String>, context: crate::tui_context::ContextUsage,
+    messages: Vec<Value>,
+    previous: Option<String>,
+    run: Option<String>,
+    run_status: Option<String>,
+    status_detail: Vec<String>,
+    context: crate::tui_context::ContextUsage,
 }
 enum Reply {
     Sent(u64, Result<(), String>),
@@ -747,14 +845,14 @@ enum Reply {
     Inventory(u64, String, Result<(Vec<Entry>, Vec<String>), String>),
 }
 enum RemoteWork {
-    Initialize(String),
+    Initialize(String, u64),
     Inventory(String, Option<String>, u64),
     History(String, String, u64),
     Usage(String, bool, u64),
     Create(crate::tui_local_view::RemoteCreateAction),
 }
 enum RemoteReply {
-    Nodes(Result<Vec<(String, String)>, String>),
+    Nodes(String, u64, Result<Vec<(String, String)>, String>),
     Inventory(String, u64, bool, Result<Value, String>),
     History(String, u64, Result<Value, String>),
     Usage(String, u64, Result<Value, String>),
@@ -782,29 +880,32 @@ fn run_ui(
     let remote_origin = origin.clone();
     let remote_file = file.clone();
     thread::spawn(move || {
-        let tenant = loop {
-            match remote_rx.recv() {
-                Ok(RemoteWork::Initialize(t)) => break t,
-                Ok(_) => continue,
-                Err(_) => return,
-            }
-        };
-        let client = match crate::tui_remote::RemoteClient::new(
-            remote_base,
-            remote_origin,
-            remote_file,
-            tenant,
-        ) {
-            Ok(c) => c,
-            Err(e) => {
-                let _ = remote_reply_tx.send(RemoteReply::Nodes(Err(e)));
-                return;
-            }
-        };
-        let _ = remote_reply_tx.send(RemoteReply::Nodes(client.list_nodes()));
+        let mut client = None;
         while let Ok(work) = remote_rx.recv() {
+            if let RemoteWork::Initialize(tenant, epoch) = work {
+                client = match crate::tui_remote::RemoteClient::new(
+                    remote_base.clone(),
+                    remote_origin.clone(),
+                    remote_file.clone(),
+                    tenant.clone(),
+                ) {
+                    Ok(c) => {
+                        let _ =
+                            remote_reply_tx.send(RemoteReply::Nodes(tenant, epoch, c.list_nodes()));
+                        Some(c)
+                    }
+                    Err(e) => {
+                        let _ = remote_reply_tx.send(RemoteReply::Nodes(tenant, epoch, Err(e)));
+                        None
+                    }
+                };
+                continue;
+            }
+            let Some(client) = client.as_ref() else {
+                continue;
+            };
             match work {
-                RemoteWork::Initialize(_) => {}
+                RemoteWork::Initialize(_, _) => unreachable!(),
                 RemoteWork::Inventory(node, cursor, g) => {
                     let append = cursor.is_some();
                     let result = client.inventory_page(&node, cursor.as_deref());
@@ -945,6 +1046,7 @@ fn run_ui(
     let mut auth_abandoned = false;
     let mut reopen_machine_picker = false;
     let mut current_tenant: Option<String> = None;
+    let mut remote_epoch = 0u64;
     let mut workspace_state = ListState::default();
     let mut terminal = Terminal::new(CrosstermBackend::new(stdout())).map_err(|e| e.to_string())?;
     let mut entries: Vec<Entry> = Vec::new();
@@ -960,6 +1062,7 @@ fn run_ui(
     let mut editing_thread = false;
     let mut actions = [false; 4];
     let mut consent_thread = String::new();
+    let mut consent_original = ([false; 4], String::new());
     let mut confirm_cancel = false;
     let mut last_run: Option<String> = None;
     let mut cancelled_unknown: Option<String> = None;
@@ -992,7 +1095,9 @@ fn run_ui(
     };
     loop {
         local.update();
-        local.refresh_history_if_due(tab >= 2 && !settings.open && !help_open && login_target.is_none());
+        local.refresh_history_if_due(
+            tab >= 2 && !settings.open && !help_open && login_target.is_none(),
+        );
         if let Some(action) = local.take_action() {
             if !cloud_ready
                 && !matches!(
@@ -1016,7 +1121,8 @@ fn run_ui(
                 crate::tui_local_view::LocalAction::NeedCloud => {
                     if let Some(tenant) = &current_tenant {
                         reopen_machine_picker = true;
-                        let _ = remote_tx.send(RemoteWork::Initialize(tenant.clone()));
+                        let _ =
+                            remote_tx.send(RemoteWork::Initialize(tenant.clone(), remote_epoch));
                     }
                 }
                 crate::tui_local_view::LocalAction::OpenMachineSessions => {
@@ -1039,13 +1145,24 @@ fn run_ui(
         }
         while let Ok(reply) = remote_replies.try_recv() {
             match reply {
-                RemoteReply::Nodes(Ok(nodes)) => {
-                    local.set_nodes(nodes);
-                    if std::mem::take(&mut reopen_machine_picker) {
-                        local.open_picker();
+                RemoteReply::Nodes(tenant, epoch, result) => {
+                    if current_tenant.as_deref() != Some(tenant.as_str()) || epoch != remote_epoch {
+                        continue;
+                    }
+                    match result {
+                        Ok(nodes) => {
+                            local.set_nodes_scoped(
+                                nodes,
+                                origin.origin().ascii_serialization(),
+                                Some(tenant),
+                            );
+                            if std::mem::take(&mut reopen_machine_picker) {
+                                local.open_picker();
+                            }
+                        }
+                        Err(e) => auth_lines = vec![safe_text(&e)],
                     }
                 }
-                RemoteReply::Nodes(Err(e)) => auth_lines = vec![safe_text(&e)],
                 RemoteReply::Inventory(node, g, append, result) => {
                     local.remote_inventory(&node, g, result, append)
                 }
@@ -1105,6 +1222,12 @@ fn run_ui(
                     crate::tui_cloud_auth::AuthEvent::Accepted { tenant, lock } => {
                         cloud_ready = true;
                         current_tenant = Some(tenant.clone());
+                        remote_epoch = remote_epoch.wrapping_add(1);
+                        local.set_nodes_scoped(
+                            Vec::new(),
+                            origin.origin().ascii_serialization(),
+                            Some(tenant.clone()),
+                        );
                         if let Some(target) = login_target.take() {
                             match target {
                                 LoginTarget::CloudTab(next) => {
@@ -1119,7 +1242,8 @@ fn run_ui(
                         }
                         login_uri = None;
                         workspaces.clear();
-                        let _ = remote_tx.send(RemoteWork::Initialize(tenant.clone()));
+                        let _ =
+                            remote_tx.send(RemoteWork::Initialize(tenant.clone(), remote_epoch));
                         let _ = work_tx.send(Work::Initialize(tenant, lock));
                     }
                     crate::tui_cloud_auth::AuthEvent::Failed(error) => {
@@ -1190,7 +1314,14 @@ fn run_ui(
                     }
                 }
                 Reply::Directory(Ok(v)) => {
-                    cloud_messages = None; context_usage = Default::default(); run_status = None; status_detail.clear(); last_run = None; scroll_back = 0; history_extended = false; previous = None;
+                    cloud_messages = None;
+                    context_usage = Default::default();
+                    run_status = None;
+                    status_detail.clear();
+                    last_run = None;
+                    scroll_back = 0;
+                    history_extended = false;
+                    previous = None;
                     entries = v;
                     if let Some(i) = entries
                         .iter()
@@ -1246,7 +1377,9 @@ fn run_ui(
                 }
                 Reply::Messages(g, Ok(page)) if g == generation => {
                     loading = false;
-                    if scroll_back > 0 || history_extended { continue; }
+                    if scroll_back > 0 || history_extended {
+                        continue;
+                    }
                     last_run = page.run;
                     run_status = page.run_status;
                     status_detail = page.status_detail;
@@ -1260,11 +1393,16 @@ fn run_ui(
                     match result {
                         Ok(mut page) => {
                             history_extended = true;
-                            if let Some(old) = cloud_messages.take() { page.messages.extend(old); }
+                            if let Some(old) = cloud_messages.take() {
+                                page.messages.extend(old);
+                            }
                             cloud_messages = Some(page.messages);
                             previous = page.previous;
                         }
-                        Err(e) => { cloud_messages = None; lines.push(e); },
+                        Err(e) => {
+                            cloud_messages = None;
+                            lines.push(e);
+                        }
                     }
                 }
                 Reply::Messages(g, Err(e)) if g == generation => {
@@ -1296,54 +1434,26 @@ fn run_ui(
             .draw(|f| {
                 f.render_widget(Paragraph::new("").style(crate::tui_style::base()), f.area());
                 (|| {
-                    let outer = Layout::vertical([Constraint::Length(1), Constraint::Min(1)])
-                        .split(f.area());
-                    (tabs, help_rect, mouse_rect, settings_rect) = crate::tui_style::navigation(f, outer[0], tab, screen.mouse_enabled());
+                    let outer = crate::tui_style::page_areas(f.area());
+                    (tabs, help_rect, mouse_rect, settings_rect) =
+                        crate::tui_style::navigation(f, outer[0], tab, screen.mouse_enabled());
                     if tab >= 2 {
                         local.draw(f, outer[1]);
                         return;
                     }
-                    let cloud_parts = Layout::vertical([Constraint::Length(1), Constraint::Min(1)])
-                        .split(outer[1]);
-                    let controls = Layout::horizontal([
-                        Constraint::Length(0),
-                        Constraint::Length(14),
-                        Constraint::Length(10),
-                        Constraint::Min(0),
-                    ])
-                    .split(cloud_parts[0]);
-                    action_rects.copy_from_slice(&controls[..3]);
-                    for (rect, label) in controls.iter().zip([
-                        "",
-                        if !sending
-                            && !consent_mode
-                            && !show_directory
-                            && matches!(active, Some(Target::Agent(_)))
-                        {
-                            "[Permissions]"
-                        } else {
-                            ""
-                        },
-                        if mouse_send_enabled(
-                            sending,
-                            show_directory,
-                            consent_mode,
-                            active.as_ref(),
-                            &input,
-                        ) {
-                            "[Send]"
-                        } else {
-                            ""
-                        },
-                        "",
-                    ]) {
-                        f.render_widget(Paragraph::new(label), *rect);
-                    }
+                    let cloud_parts = [ratatui::layout::Rect::default(), outer[1]];
+                    action_rects = [ratatui::layout::Rect::default(); 3];
                     let body = {
                         let chunks = Layout::default()
                             .direction(Direction::Horizontal)
-                            .constraints([Constraint::Length(crate::tui_style::sidebar_width(cloud_parts[1].width)), Constraint::Min(20)])
+                            .constraints([
+                                Constraint::Length(crate::tui_style::sidebar_width(
+                                    cloud_parts[1].width,
+                                )),
+                                Constraint::Min(20),
+                            ])
                             .split(cloud_parts[1]);
+                        f.render_widget(crate::tui_style::sidebar(), chunks[0]);
                         cloud_list_rect = chunks[0];
                         let items: Vec<_> = entries
                             .iter()
@@ -1353,7 +1463,15 @@ fn run_ui(
                                 ListItem::new(format!(
                                     "{} {}",
                                     if i == selected { "›" } else { " " },
-                                    format!("{}{}", if matches!(e.target, Target::Thread(_, _)) { "  ↳ " } else { "" }, safe_text(&e.title))
+                                    format!(
+                                        "{}{}",
+                                        if matches!(e.target, Target::Thread(_, _)) {
+                                            "  ↳ "
+                                        } else {
+                                            ""
+                                        },
+                                        safe_text(&e.title)
+                                    )
                                 ))
                             })
                             .collect();
@@ -1366,9 +1484,17 @@ fn run_ui(
                         );
                         f.render_stateful_widget(
                             List::new(items)
-                                .highlight_style(crate::tui_style::accent().add_modifier(ratatui::style::Modifier::REVERSED))
-                                .block(crate::tui_style::panel(if cloud_tab == 0 { "Super Agents" } else { "Channels" })
-                                    .border_style(if show_directory { crate::tui_style::accent() } else { crate::tui_style::muted() })),
+                                .highlight_style(
+                                    crate::tui_style::accent()
+                                        .add_modifier(ratatui::style::Modifier::REVERSED),
+                                )
+                                .block(crate::tui_style::panel("").border_style(
+                                    if show_directory {
+                                        crate::tui_style::accent()
+                                    } else {
+                                        crate::tui_style::muted()
+                                    },
+                                )),
                             chunks[0],
                             &mut list_state,
                         );
@@ -1378,11 +1504,11 @@ fn run_ui(
                         f.render_widget(Paragraph::new("Sign in required"), body);
                         return;
                     }
-                    let draft_display = input.replace('\t', "    ");
-                    let draft_measure = Paragraph::new(draft_display.as_str())
-                        .wrap(Wrap { trim: false })
-                        .block(Block::default().borders(Borders::ALL));
-                    let draft_lines = draft_measure.line_count(body.width.saturating_sub(2));
+                    let (draft_rows, cursor_column) = crate::tui_input::draft_lines(
+                        &input,
+                        usize::from(body.width.saturating_sub(2)),
+                    );
+                    let draft_lines = draft_rows.len().saturating_add(2);
                     let max_editor = body.height.saturating_sub(3).min(8).max(3);
                     let editor_height = (draft_lines.min(u16::MAX as usize) as u16)
                         .max(3)
@@ -1390,17 +1516,49 @@ fn run_ui(
                     let has_context = matches!(active, Some(Target::Agent(_)));
                     let right = Layout::default()
                         .direction(Direction::Vertical)
-                        .constraints([Constraint::Min(3), Constraint::Length(if has_context { 2 } else { 0 }), Constraint::Length(editor_height)])
+                        .constraints([
+                            Constraint::Min(3),
+                            Constraint::Length(if has_context { 2 } else { 0 }),
+                            Constraint::Length(editor_height),
+                        ])
                         .split(body);
                     if has_context {
-                        let label = match &run_status { Some(status) => format!("{} · Run: {}", context_usage.label(), status), None => context_usage.label() };
+                        let label = match &run_status {
+                            Some(status) => format!("{} · Run: {}", context_usage.label(), status),
+                            None => context_usage.label(),
+                        };
                         let ratio = context_usage.ratio();
-                        let rows = Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).split(right[1]);
-                        if let Some(ratio) = ratio { f.render_widget(Gauge::default().gauge_style(crate::tui_style::accent()).ratio(ratio).label(label), rows[0]); } else { f.render_widget(Paragraph::new(label).style(crate::tui_style::muted()), rows[0]); }
+                        let rows = Layout::vertical([Constraint::Length(1), Constraint::Length(1)])
+                            .split(right[1]);
+                        if let Some(ratio) = ratio {
+                            f.render_widget(
+                                Gauge::default()
+                                    .gauge_style(crate::tui_style::accent())
+                                    .ratio(ratio)
+                                    .label(label),
+                                rows[0],
+                            );
+                        } else {
+                            f.render_widget(
+                                Paragraph::new(label).style(crate::tui_style::muted()),
+                                rows[0],
+                            );
+                        }
                         f.render_widget(Paragraph::new(status_detail.join(" · ")), rows[1]);
                     }
                     cloud_history_rect = right[0];
                     cloud_input_rect = right[2];
+                    if mouse_send_enabled(
+                        sending,
+                        show_directory,
+                        consent_mode,
+                        active.as_ref(),
+                        &input,
+                    ) && right[2].width >= 12
+                    {
+                        action_rects[2] =
+                            ratatui::layout::Rect::new(right[2].right() - 7, right[2].y, 6, 1);
+                    }
                     let active_title = entries
                         .iter()
                         .find(|e| Some(&e.target) == active.as_ref())
@@ -1442,24 +1600,64 @@ fn run_ui(
                     } else {
                         let height = usize::from(right[0].height.saturating_sub(2));
                         if let Some(messages) = &cloud_messages {
-                            if let Ok(transcript) = crate::tui_conversation::Transcript::from_message_rows(messages) {
-                                let rendered = transcript.render(&transcript_state, right[0].width.saturating_sub(2));
+                            if let Ok(transcript) =
+                                crate::tui_conversation::Transcript::from_message_rows(messages)
+                            {
+                                let rendered = transcript
+                                    .render(&transcript_state, right[0].width.saturating_sub(2));
                                 let mut text = rendered.text.clone();
-                                for notice in &lines { text.lines.push(ratatui::text::Line::raw(safe_text(notice))); }
-                                let visual_lines = rendered.line_count + if lines.is_empty() { 0 } else { Paragraph::new(lines.join("\n")).wrap(Wrap { trim: false }).line_count(right[0].width.saturating_sub(2)) };
-                                let bottom = visual_lines.saturating_sub(height).min(u16::MAX as usize) as u16;
+                                for notice in &lines {
+                                    text.lines.push(ratatui::text::Line::raw(safe_text(notice)));
+                                }
+                                let visual_lines = rendered.line_count
+                                    + if lines.is_empty() {
+                                        0
+                                    } else {
+                                        Paragraph::new(lines.join("\n"))
+                                            .wrap(Wrap { trim: false })
+                                            .line_count(right[0].width.saturating_sub(2))
+                                    };
+                                let bottom =
+                                    visual_lines.saturating_sub(height).min(u16::MAX as usize)
+                                        as u16;
                                 cloud_scroll = usize::from(bottom.saturating_sub(scroll_back));
-                                f.render_widget(Paragraph::new(text).wrap(Wrap { trim: false }).block(crate::tui_style::panel(&active_title)).scroll((cloud_scroll as u16, 0)), right[0]);
-                                crate::tui_style::draw_scrollbar(f, right[0], visual_lines, cloud_scroll, height);
+                                f.render_widget(
+                                    Paragraph::new(text)
+                                        .wrap(Wrap { trim: false })
+                                        .block(crate::tui_style::content_panel(&active_title))
+                                        .scroll((cloud_scroll as u16, 0)),
+                                    right[0],
+                                );
+                                crate::tui_style::draw_scrollbar(
+                                    f,
+                                    right[0],
+                                    visual_lines,
+                                    cloud_scroll,
+                                    height,
+                                );
                                 rendered_cloud = Some(rendered);
                             }
                         } else {
                             rendered_cloud = None;
-                            let paragraph = Paragraph::new(lines.join("\n\n")).wrap(Wrap { trim: false }).block(crate::tui_style::panel(&active_title));
-                            let visual_lines = paragraph.line_count(right[0].width.saturating_sub(2)).saturating_sub(2);
-                            let bottom = visual_lines.saturating_sub(height).min(u16::MAX as usize) as u16;
-                            f.render_widget(paragraph.scroll((bottom.saturating_sub(scroll_back), 0)), right[0]);
-                            crate::tui_style::draw_scrollbar(f, right[0], visual_lines, usize::from(bottom.saturating_sub(scroll_back)), height);
+                            let paragraph = Paragraph::new(lines.join("\n\n"))
+                                .wrap(Wrap { trim: false })
+                                .block(crate::tui_style::content_panel(&active_title));
+                            let visual_lines = paragraph
+                                .line_count(right[0].width.saturating_sub(2))
+                                .saturating_sub(2);
+                            let bottom =
+                                visual_lines.saturating_sub(height).min(u16::MAX as usize) as u16;
+                            f.render_widget(
+                                paragraph.scroll((bottom.saturating_sub(scroll_back), 0)),
+                                right[0],
+                            );
+                            crate::tui_style::draw_scrollbar(
+                                f,
+                                right[0],
+                                visual_lines,
+                                usize::from(bottom.saturating_sub(scroll_back)),
+                                height,
+                            );
                         }
                     }
                     let action_label = if actions.iter().any(|v| *v) {
@@ -1470,23 +1668,51 @@ fn run_ui(
                     } else {
                         "Message · Enter to send".into()
                     };
+                    let visible_rows = usize::from(right[2].height.saturating_sub(2));
+                    let draft_display = draft_rows
+                        .iter()
+                        .skip(draft_rows.len().saturating_sub(visible_rows))
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join("\n");
                     f.render_widget(
-                        Paragraph::new(draft_display.as_str())
-                            .wrap(Wrap { trim: false })
-                            .scroll((
-                                (draft_lines.saturating_sub(usize::from(right[2].height)))
-                                    .min(u16::MAX as usize) as u16,
-                                0,
-                            ))
-                            .block(crate::tui_style::input_panel(if sending {
+                        Paragraph::new(draft_display).block(
+                            crate::tui_style::input_panel(if sending {
                                 "Sending…"
                             } else if show_directory {
                                 "Choose context · Enter"
                             } else {
                                 action_label.as_str()
-                            }).border_style(if show_directory { crate::tui_style::muted() } else { crate::tui_style::accent() })),
+                            })
+                            .border_style(if show_directory {
+                                crate::tui_style::muted()
+                            } else {
+                                crate::tui_style::accent()
+                            }),
+                        ),
                         right[2],
                     );
+                    if action_rects[2].width > 0 {
+                        f.render_widget(
+                            Paragraph::new("[Send]").style(crate::tui_style::accent()),
+                            action_rects[2],
+                        );
+                    }
+                    if !show_directory
+                        && !sending
+                        && !consent_mode
+                        && !settings.open
+                        && !help_open
+                        && login_target.is_none()
+                    {
+                        if let Some(cursor) = crate::tui_input::end_cursor(
+                            right[2].inner(ratatui::layout::Margin::new(1, 1)),
+                            draft_rows.len(),
+                            cursor_column,
+                        ) {
+                            f.set_cursor_position(cursor);
+                        }
+                    }
                 })();
                 if login_target.is_some() {
                     login_layout = draw_login(
@@ -1499,50 +1725,127 @@ fn run_ui(
                         auth.is_none(),
                     );
                 }
-                if help_open { draw_help(f, tab, help_scroll); }
-                if settings.open { settings.draw(f, f.area()); }
+                if help_open {
+                    draw_help(f, tab, help_scroll);
+                }
+                if settings.open {
+                    settings.set_context(
+                        screen.mouse_enabled(),
+                        tab < 2
+                            && !sending
+                            && !consent_mode
+                            && !show_directory
+                            && matches!(active, Some(Target::Agent(_))),
+                    );
+                    settings.draw(f, f.area());
+                }
             })
             .map_err(|e| e.to_string())?;
         if event::poll(Duration::from_millis(100)).map_err(|e| e.to_string())? {
             let mut event = event::read().map_err(|e| e.to_string())?;
             if settings.open {
-                if matches!(&event, Event::Key(k) if k.kind == KeyEventKind::Press && k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL)) { break; }
-                settings.handle(&event); continue;
+                if matches!(&event, Event::Key(k) if k.kind == KeyEventKind::Press && k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL))
+                {
+                    break;
+                }
+                match settings.handle(&event) {
+                    crate::tui_settings::SettingsAction::ToggleMouse => {
+                        screen.toggle_mouse().map_err(|e| e.to_string())?
+                    }
+                    crate::tui_settings::SettingsAction::Permissions => {
+                        consent_original = (actions, consent_thread.clone());
+                        consent_mode = true;
+                        editing_thread = false;
+                    }
+                    crate::tui_settings::SettingsAction::None => {}
+                }
+                continue;
             }
-            let settings_key = matches!(&event, Event::Key(k) if k.kind == KeyEventKind::Press && k.code == KeyCode::F(4));
+            let settings_key = matches!(&event, Event::Key(k) if k.kind == KeyEventKind::Press && k.code == KeyCode::F(5));
             let settings_click = matches!(&event, Event::Mouse(m) if m.kind == crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left) && settings_rect.contains(ratatui::layout::Position::new(m.column,m.row)));
-            if login_target.is_none() && !help_open && !consent_mode && (settings_key || settings_click) { local.cancel_pending_forget(); confirm_cancel=false; confirm_forget=false; settings.show(); continue; }
-            if !matches!(&event, Event::Key(k) if k.kind == KeyEventKind::Press && k.code == KeyCode::Char('x') && k.modifiers == KeyModifiers::CONTROL) {
+            if login_target.is_none()
+                && !help_open
+                && !consent_mode
+                && (settings_key || settings_click)
+            {
+                local.cancel_pending_forget();
+                confirm_cancel = false;
+                confirm_forget = false;
+                settings.show();
+                continue;
+            }
+            if !matches!(&event, Event::Key(k) if k.kind == KeyEventKind::Press && k.code == KeyCode::Char('x') && k.modifiers == KeyModifiers::CONTROL)
+            {
                 local.cancel_pending_forget();
             }
             if let Event::Key(k) = &event {
-                if k.kind == KeyEventKind::Press && k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL) { break; }
+                if k.kind == KeyEventKind::Press
+                    && k.code == KeyCode::Char('c')
+                    && k.modifiers.contains(KeyModifiers::CONTROL)
+                {
+                    break;
+                }
                 let browse_help = login_target.is_none()
                     && !consent_mode
                     && ((tab >= 2 && local.help_shortcut_allowed()) || (tab < 2 && show_directory));
-                if k.kind == KeyEventKind::Press && (k.code == KeyCode::F(1) || (k.code == KeyCode::Char('?') && browse_help)) { help_open = !help_open; help_scroll = 0; confirm_cancel = false; confirm_forget = false; continue; }
+                if k.kind == KeyEventKind::Press
+                    && (k.code == KeyCode::F(6) || (k.code == KeyCode::Char('?') && browse_help))
+                {
+                    help_open = !help_open;
+                    help_scroll = 0;
+                    confirm_cancel = false;
+                    confirm_forget = false;
+                    continue;
+                }
             }
             if help_open {
                 match &event {
                     Event::Key(k) if k.kind == KeyEventKind::Press => match k.code {
                         KeyCode::Esc => help_open = false,
                         KeyCode::Up => help_scroll = help_scroll.saturating_sub(1),
-                        KeyCode::Down => help_scroll = help_scroll.saturating_add(1).min(help_lines(tab).len().saturating_sub(1) as u16),
+                        KeyCode::Down => {
+                            help_scroll = help_scroll
+                                .saturating_add(1)
+                                .min(help_lines(tab).len().saturating_sub(1) as u16)
+                        }
                         KeyCode::PageUp => help_scroll = help_scroll.saturating_sub(8),
-                        KeyCode::PageDown => help_scroll = help_scroll.saturating_add(8).min(help_lines(tab).len().saturating_sub(1) as u16),
+                        KeyCode::PageDown => {
+                            help_scroll = help_scroll
+                                .saturating_add(8)
+                                .min(help_lines(tab).len().saturating_sub(1) as u16)
+                        }
                         _ => {}
                     },
                     Event::Mouse(m) => match m.kind {
-                        crossterm::event::MouseEventKind::ScrollUp => help_scroll = help_scroll.saturating_sub(1),
-                        crossterm::event::MouseEventKind::ScrollDown => help_scroll = help_scroll.saturating_add(1).min(help_lines(tab).len().saturating_sub(1) as u16),
+                        crossterm::event::MouseEventKind::ScrollUp => {
+                            help_scroll = help_scroll.saturating_sub(1)
+                        }
+                        crossterm::event::MouseEventKind::ScrollDown => {
+                            help_scroll = help_scroll
+                                .saturating_add(1)
+                                .min(help_lines(tab).len().saturating_sub(1) as u16)
+                        }
                         _ => {}
                     },
                     _ => {}
                 }
                 continue;
             }
-            if login_target.is_none() && matches!(&event, Event::Mouse(m) if m.kind == crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left) && help_rect.contains(ratatui::layout::Position::new(m.column, m.row))) { help_open = true; help_scroll = 0; confirm_cancel = false; confirm_forget = false; continue; }
-            if login_target.is_none() && matches!(&event, Event::Mouse(m) if m.kind == crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left) && mouse_rect.contains(ratatui::layout::Position::new(m.column, m.row))) { screen.toggle_mouse().map_err(|e| e.to_string())?; continue; }
+            if login_target.is_none()
+                && matches!(&event, Event::Mouse(m) if m.kind == crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left) && help_rect.contains(ratatui::layout::Position::new(m.column, m.row)))
+            {
+                help_open = true;
+                help_scroll = 0;
+                confirm_cancel = false;
+                confirm_forget = false;
+                continue;
+            }
+            if login_target.is_none()
+                && matches!(&event, Event::Mouse(m) if m.kind == crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left) && mouse_rect.contains(ratatui::layout::Position::new(m.column, m.row)))
+            {
+                screen.toggle_mouse().map_err(|e| e.to_string())?;
+                continue;
+            }
             if matches!(event, Event::Mouse(_)) {
                 confirm_cancel = false;
                 confirm_forget = false;
@@ -1554,7 +1857,7 @@ fn run_ui(
                 match &event {
                     Event::Key(k) if k.kind == KeyEventKind::Press => match k.code {
                         KeyCode::Char('c') if k.modifiers.contains(KeyModifiers::CONTROL) => break,
-                        KeyCode::F(2) => {
+                        KeyCode::F(7) => {
                             screen.toggle_mouse().map_err(|e| e.to_string())?;
                         }
                         KeyCode::Esc => cancel = true,
@@ -1632,21 +1935,7 @@ fn run_ui(
             } else {
                 None
             };
-            let shortcut = if let Event::Key(k) = &event {
-                if k.kind == KeyEventKind::Press && k.modifiers.contains(KeyModifiers::ALT) {
-                    match k.code {
-                        KeyCode::Char('1') => Some(0),
-                        KeyCode::Char('2') => Some(1),
-                        KeyCode::Char('3') => Some(2),
-                        KeyCode::Char('4') => Some(3),
-                        _ => None,
-                    }
-                } else {
-                    None
-                }
-            } else {
-                None
-            };
+            let shortcut = navigation_tab(&event);
             if let Some(next) = clicked.or(shortcut) {
                 if tab < 2 && (sending || consent_mode) {
                     continue;
@@ -1675,7 +1964,14 @@ fn run_ui(
                 if tab < 2 {
                     cloud_tab = tab;
                     if cloud_ready && change_cloud_target {
-                        cloud_messages = None; context_usage = Default::default(); run_status = None; status_detail.clear(); last_run = None; scroll_back = 0; history_extended = false; previous = None;
+                        cloud_messages = None;
+                        context_usage = Default::default();
+                        run_status = None;
+                        status_detail.clear();
+                        last_run = None;
+                        scroll_back = 0;
+                        history_extended = false;
+                        previous = None;
                         if let Some(i) = entries.iter().position(|e| target_in_tab(&e.target, tab))
                         {
                             selected = i;
@@ -1704,8 +2000,11 @@ fn run_ui(
                 continue;
             }
             if let Event::Key(k) = &event {
-                if k.kind == KeyEventKind::Press && k.code == KeyCode::F(3) && tab < 2 { transcript_state.toggle_all(); continue; }
-                if k.kind == KeyEventKind::Press && k.code == KeyCode::F(2) {
+                if k.kind == KeyEventKind::Press && k.code == KeyCode::F(8) && tab < 2 {
+                    transcript_state.toggle_all();
+                    continue;
+                }
+                if k.kind == KeyEventKind::Press && k.code == KeyCode::F(7) {
                     screen.toggle_mouse().map_err(|e| e.to_string())?;
                     continue;
                 }
@@ -1731,18 +2030,6 @@ fn run_ui(
                         let code = mouse_consent_key(i).expect("visible consent action");
                         event =
                             Event::Key(crossterm::event::KeyEvent::new(code, KeyModifiers::NONE));
-                    }
-                    crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left)
-                        if !sending
-                            && !consent_mode
-                            && !show_directory
-                            && matches!(active, Some(Target::Agent(_)))
-                            && action_rects[1].contains(pos) =>
-                    {
-                        event = Event::Key(crossterm::event::KeyEvent::new(
-                            KeyCode::Char('p'),
-                            KeyModifiers::CONTROL,
-                        ));
                     }
                     crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left)
                         if mouse_send_enabled(
@@ -1780,11 +2067,20 @@ fn run_ui(
                         }
                     }
                     crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left)
-                        if cloud_history_rect.inner(ratatui::layout::Margin::new(1, 1)).contains(pos) && !consent_mode => {
-                            let inner = cloud_history_rect.inner(ratatui::layout::Margin::new(1, 1));
-                            if let Some(rendered) = &rendered_cloud { rendered.toggle_at(cloud_scroll + usize::from(mouse.row - inner.y), &mut transcript_state); }
-                            continue;
+                        if cloud_history_rect
+                            .inner(ratatui::layout::Margin::new(1, 1))
+                            .contains(pos)
+                            && !consent_mode =>
+                    {
+                        let inner = cloud_history_rect.inner(ratatui::layout::Margin::new(1, 1));
+                        if let Some(rendered) = &rendered_cloud {
+                            rendered.toggle_at(
+                                cloud_scroll + usize::from(mouse.row - inner.y),
+                                &mut transcript_state,
+                            );
                         }
+                        continue;
+                    }
                     crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left)
                         if cloud_input_rect.contains(pos) && !consent_mode =>
                     {
@@ -1856,8 +2152,8 @@ fn run_ui(
                         KeyCode::Esc => {
                             consent_mode = false;
                             editing_thread = false;
-                            actions = [false; 4];
-                            consent_thread.clear();
+                            actions = consent_original.0;
+                            consent_thread = consent_original.1.clone();
                         }
                         KeyCode::Enter => {
                             if actions[1..].iter().any(|x| *x) && consent_thread.trim().is_empty() {
@@ -1974,6 +2270,7 @@ fn run_ui(
                         if k.modifiers.contains(KeyModifiers::CONTROL)
                             && matches!(active, Some(Target::Agent(_))) =>
                     {
+                        consent_original = (actions, consent_thread.clone());
                         consent_mode = true;
                         editing_thread = false;
                     }
@@ -2143,13 +2440,22 @@ fn choose_tenant(list: &[String], input: &str) -> Result<String, String> {
 }
 fn execute(args: Vec<String>) -> Result<(), String> {
     if args.iter().any(|a| a == "--help" || a == "-h") {
-        println!("pharos tui [--base-url URL] [--origin ORIGIN] [--cookie-file ABS] [--tenant ID] [--theme mocha|latte|frappe|macchiato|nord|terminal]");
+        println!(
+            "pharos tui [--base-url URL] [--origin ORIGIN] [--cookie-file ABS] [--tenant ID] [--theme mocha|latte|frappe|macchiato|nord|terminal]"
+        );
         return Ok(());
     }
     let mut opts = std::collections::HashMap::new();
     let mut it = args.into_iter();
     while let Some(k) = it.next() {
-        if !["--base-url", "--origin", "--cookie-file", "--tenant", "--theme"].contains(&k.as_str())
+        if ![
+            "--base-url",
+            "--origin",
+            "--cookie-file",
+            "--tenant",
+            "--theme",
+        ]
+        .contains(&k.as_str())
             || opts.contains_key(&k)
         {
             return Err("invalid option".into());
@@ -2160,7 +2466,10 @@ fn execute(args: Vec<String>) -> Result<(), String> {
             .ok_or("missing option value")?;
         opts.insert(k, v);
     }
-    let settings = crate::tui_settings::Settings::new(config_root()?.join("settings.json"), opts.get("--theme").map(String::as_str))?;
+    let settings = crate::tui_settings::Settings::new(
+        config_root()?.join("settings.json"),
+        opts.get("--theme").map(String::as_str),
+    )?;
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err("pharos tui needs an interactive terminal".into());
     }
@@ -2205,16 +2514,27 @@ mod tests {
         let workspaces: Vec<_> = (0..30).map(|i| format!("workspace-{i}")).collect();
         let mut state = ListState::default();
         let mut layout = LoginLayout::default();
-        terminal.draw(|frame| {
-            layout = draw_login(frame, &[], &workspaces, 29, &mut state, false, false);
-        }).unwrap();
+        terminal
+            .draw(|frame| {
+                layout = draw_login(frame, &[], &workspaces, 29, &mut state, false, false);
+            })
+            .unwrap();
         assert!(state.offset() > 0);
         let buffer = terminal.backend().buffer();
-        assert_eq!(buffer[(layout.workspaces.x + 2, layout.workspaces.y)].symbol(), "w");
+        assert_eq!(
+            buffer[(layout.workspaces.x + 2, layout.workspaces.y)].symbol(),
+            "w"
+        );
         let first = &workspaces[state.offset()];
-        let displayed: String = (0..first.len()).map(|x| buffer[(layout.workspaces.x + 2 + x as u16, layout.workspaces.y)].symbol()).collect();
+        let displayed: String = (0..first.len())
+            .map(|x| buffer[(layout.workspaces.x + 2 + x as u16, layout.workspaces.y)].symbol())
+            .collect();
         assert_eq!(&displayed, first);
-        assert!(!layout.workspaces.contains(Position::new(layout.workspaces.x, layout.workspaces.y - 1)));
+        assert!(
+            !layout
+                .workspaces
+                .contains(Position::new(layout.workspaces.x, layout.workspaces.y - 1))
+        );
         assert!(!layout.workspaces.intersects(layout.cancel));
     }
     #[test]
@@ -2224,17 +2544,40 @@ mod tests {
             let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
             let mut state = ListState::default();
             let mut layout = LoginLayout::default();
-            terminal.draw(|frame| {
-                layout = draw_login(frame, &["Code: TEST".into()], &[], 0, &mut state, true, false);
-            }).unwrap();
+            terminal
+                .draw(|frame| {
+                    layout = draw_login(
+                        frame,
+                        &["Code: TEST".into()],
+                        &[],
+                        0,
+                        &mut state,
+                        true,
+                        false,
+                    );
+                })
+                .unwrap();
             for rect in [layout.primary, layout.cancel, layout.workspaces] {
                 assert!(rect.right() <= width && rect.bottom() <= height);
             }
         }
-        for (ready, retry, expected, absent) in [(true, false, "[Open browser]", "[Retry]"), (false, true, "[Retry]", "[Open browser]")] {
+        for (ready, retry, expected, absent) in [
+            (true, false, "[Open browser]", "[Retry]"),
+            (false, true, "[Retry]", "[Open browser]"),
+        ] {
             let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
-            terminal.draw(|frame| { draw_login(frame, &[], &[], 0, &mut ListState::default(), ready, retry); }).unwrap();
-            let text: String = terminal.backend().buffer().content.iter().map(|c| c.symbol()).collect();
+            terminal
+                .draw(|frame| {
+                    draw_login(frame, &[], &[], 0, &mut ListState::default(), ready, retry);
+                })
+                .unwrap();
+            let text: String = terminal
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .map(|c| c.symbol())
+                .collect();
             assert!(text.contains(expected) && text.contains("[Cancel]"));
             assert!(!text.contains(absent));
         }
@@ -2263,15 +2606,69 @@ mod tests {
         }
     }
     #[test]
+    fn function_navigation_does_not_consume_text_or_released_keys() {
+        use crossterm::event::KeyEvent;
+        for number in 1..=4 {
+            assert_eq!(
+                navigation_tab(&Event::Key(KeyEvent::new(
+                    KeyCode::F(number),
+                    KeyModifiers::NONE
+                ))),
+                Some(usize::from(number - 1))
+            );
+        }
+        assert_eq!(
+            navigation_tab(&Event::Key(KeyEvent::new(
+                KeyCode::Char('1'),
+                KeyModifiers::NONE
+            ))),
+            None
+        );
+        assert_eq!(
+            navigation_tab(&Event::Key(KeyEvent::new(
+                KeyCode::Char('4'),
+                KeyModifiers::ALT
+            ))),
+            Some(3)
+        );
+        assert_eq!(
+            navigation_tab(&Event::Key(KeyEvent::new_with_kind(
+                KeyCode::F(1),
+                KeyModifiers::NONE,
+                KeyEventKind::Release
+            ))),
+            None
+        );
+        assert_eq!(
+            navigation_tab(&Event::Key(KeyEvent::new(
+                KeyCode::F(5),
+                KeyModifiers::NONE
+            ))),
+            None
+        );
+    }
+    #[test]
     fn help_overlay_displays_tab_specific_bindings() {
         let backend = ratatui::backend::TestBackend::new(80, 24);
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
         terminal.draw(|frame| draw_help(frame, 0, 0)).unwrap();
-        let text: String = terminal.backend().buffer().content().iter().map(|c| c.symbol()).collect();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
         assert!(text.contains("Ctrl-P"));
-        assert!(text.contains("F1 / ?  Help"));
+        assert!(text.contains("F6 / ?  Help"));
         terminal.draw(|frame| draw_help(frame, 3, 0)).unwrap();
-        let text: String = terminal.backend().buffer().content().iter().map(|c| c.symbol()).collect();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
         assert!(text.contains("n  Machines"));
         assert!(!text.contains("Ctrl-P"));
     }
@@ -2372,8 +2769,16 @@ mod tests {
     }
     #[test]
     fn context_details_preserve_observation_and_compaction() {
-        assert_eq!(context_details(&json!({"lastUsage":{"observedAtMs":123},"compactionState":"complete"})), ["Observed: 1970-01-01T00:00:00.123Z", "Compaction: complete"]);
-        assert_eq!(context_details(&json!({})), ["Observed: —", "Compaction: —"]);
+        assert_eq!(
+            context_details(
+                &json!({"lastUsage":{"observedAtMs":123},"compactionState":"complete"})
+            ),
+            ["Observed: 1970-01-01T00:00:00.123Z", "Compaction: complete"]
+        );
+        assert_eq!(
+            context_details(&json!({})),
+            ["Observed: —", "Compaction: —"]
+        );
     }
     #[test]
     fn stale_thread_reply_does_not_replace_another_conversation() {
@@ -2663,7 +3068,7 @@ mod tests {
 THE-END";
         let paragraph = Paragraph::new(text)
             .wrap(Wrap { trim: false })
-            .block(Block::default().borders(Borders::ALL));
+            .block(Block::default().borders(ratatui::widgets::Borders::ALL));
         let width = 12;
         let height = 5;
         let count = paragraph.line_count(width - 2).saturating_sub(2);
@@ -2778,7 +3183,7 @@ THE-END";
         let text = "开始中文🌟\n    more code\nLAST";
         let p = Paragraph::new(text)
             .wrap(Wrap { trim: false })
-            .block(Block::default().borders(Borders::ALL));
+            .block(Block::default().borders(ratatui::widgets::Borders::ALL));
         let (width, height) = (12u16, 4u16);
         let count = p.line_count(width - 2);
         let scroll = count.saturating_sub(height as usize) as u16;

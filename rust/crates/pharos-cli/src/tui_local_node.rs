@@ -231,6 +231,11 @@ impl LocalNode {
         crate::owner_api::request("POST", &["sessions".into()], body, &self.options)
             .map_err(|(_, e)| e)
     }
+    pub(crate) fn resolve_server_node(&self, origin: &str, tenant: &str, node: &str) -> Result<String, String> {
+        let path = ["node", "directory", "resolve-node"].map(str::to_string);
+        let value = crate::owner_api::request_with_timeout("POST", &path, json!({"serverOrigin":origin,"tenantId":tenant,"serverNodeId":node}), &self.options, std::time::Duration::from_secs(8)).map_err(|(_, e)| e)?;
+        value["localNodeId"].as_str().filter(|s| !s.is_empty()).map(str::to_owned).ok_or_else(|| "Invalid local identity".into())
+    }
     pub(crate) fn lan_discover(&self) -> Result<Value, String> {
         let path = ["node", "lan", "discovery"].map(str::to_string);
         crate::owner_api::request("POST", &path, json!({"waitMs": 1000}), &self.options)
