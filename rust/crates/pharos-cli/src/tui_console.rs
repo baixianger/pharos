@@ -11,7 +11,7 @@ use ratatui::{
     Terminal,
     backend::CrosstermBackend,
     layout::{Constraint, Direction, Layout},
-    widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap},
+    widgets::{Block, Borders, Gauge, List, ListItem, ListState, Paragraph, Wrap},
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -26,7 +26,7 @@ use std::{
 use url::Url;
 
 fn help_lines(tab: usize) -> Vec<&'static str> {
-    let mut lines = vec!["Alt 1–4  Switch tab", "F1 / ?  Help   F2  Mouse", "Ctrl-C  Exit", ""];
+    let mut lines = vec!["Alt 1–4  Switch tab", "F1 / ?  Help   F2  Mouse   F3  Expand", "Ctrl-C  Exit", ""];
     if tab < 2 {
         lines.extend(["Tab  List / message focus", "↑ ↓  Select context   Enter  Open / send", "Alt-Enter  New line", "Ctrl-R  Refresh   Ctrl-O  Older history", "Page Up / Down  Scroll", "Ctrl-P  Permissions   Ctrl-G  Receipt", "Ctrl-D twice  Cancel Super Agent run", "Ctrl-X twice  Clear checked uncertain send", "? opens help in list focus; drafts keep ?"]);
     } else {
@@ -42,7 +42,7 @@ fn draw_help(frame: &mut ratatui::Frame<'_>, tab: usize, scroll: u16) {
     let popup = ratatui::layout::Rect::new(area.x + (area.width - width) / 2, area.y + (area.height - height) / 2, width, height);
     frame.render_widget(ratatui::widgets::Clear, popup);
     frame.render_widget(Paragraph::new("").style(crate::tui_style::base()), popup);
-    frame.render_widget(Paragraph::new(help_lines(tab).join("\n")).scroll((scroll, 0)).block(crate::tui_style::panel("Keyboard shortcuts")), popup);
+    frame.render_widget(Paragraph::new(help_lines(tab).join("\n")).scroll((scroll, 0)).block(crate::tui_style::dialog("Keyboard shortcuts")), popup);
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum LoginTarget {
@@ -78,9 +78,7 @@ fn draw_login(
         height,
     );
     frame.render_widget(ratatui::widgets::Clear, modal);
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .title("Sign in required");
+    let block = crate::tui_style::dialog("Sign in required");
     let inner = block.inner(modal);
     frame.render_widget(block, modal);
     let rows = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).split(inner);
@@ -515,7 +513,7 @@ impl Client {
         &self,
         target: &Target,
         before: Option<&str>,
-    ) -> Result<(Vec<String>, Option<String>), String> {
+    ) -> Result<MessagePage, String> {
         let mut query = vec![("window", "latest")];
         if let Some(cursor) = before {
             query.push(("before", cursor));
@@ -527,108 +525,48 @@ impl Client {
             Target::Channel(c) => self.get(&["channels", c, "messages"], Some(&query))?,
             Target::Thread(_, t) => self.get(&["threads", t, "messages"], Some(&query))?,
             Target::Node(_) => return Err("Select a Session".into()),
-            Target::Session(n, id) => {
-                let value = self.get(&["nodes", n, "sessions", id, "history"], None)?;
-                return Ok((
-                    vec![safe_text(
-                        &serde_json::to_string_pretty(&value)
-                            .map_err(|_| "Invalid Session history")?,
-                    )],
-                    None,
-                ));
-            }
+            Target::Session(_, _) => return Err("Select a local Session".into()),
         };
-        let mut lines = Vec::new();
-        for m in value["messages"].as_array().ok_or("Invalid message list")? {
-            if let Target::Channel(c) = target {
-                if field(m, "channelId")? != c {
-                    return Err("Channel mismatch".into());
-                }
-            }
-            if let Target::Thread(_, t) = target {
-                if field(m, "threadId")? != t {
-                    return Err("Thread mismatch".into());
-                }
-            }
-            let author = m["role"]
-                .as_str()
-                .or_else(|| m["author"]["actorId"].as_str())
-                .unwrap_or("unknown");
-            lines.push(format!(
-                "{}: {}",
-                safe_text(author),
-                safe_text(field(m, "body")?)
-            ));
+        let messages = value["messages"].as_array().ok_or("Invalid message list")?.clone();
+        for m in &messages {
+            if let Target::Channel(c) = target { if field(m, "channelId")? != c { return Err("Channel mismatch".into()); } }
+            if let Target::Thread(_, t) = target { if field(m, "threadId")? != t { return Err("Thread mismatch".into()); } }
+            field(m, "body")?;
         }
-        if let Target::Agent(c) = target
-            && before.is_none()
-        {
-            if let Some(run) = value["messages"].as_array().and_then(|v| {
-                v.iter()
-                    .rev()
-                    .find_map(|m| m["runId"].as_str().filter(|id| !id.is_empty()))
-            }) {
-                if let Ok(status) = self.get(&["channels", c, "superagent", "runs", run], None) {
-                    if let Some(s) = status["status"].as_str() {
-                        lines.push(format!("Run: {}", safe_text(s)));
-                        lines.push(format!("Run ID: {}", safe_text(run)));
-                        if let Some(reason) = status["blockedReason"].as_str() {
-                            lines.push(format!("Blocked: {}", safe_text(reason)));
-                        }
-                    }
-                }
+        let mut run = None;
+        let mut run_status = None;
+        let mut status_detail = Vec::new();
+        let mut context = crate::tui_context::ContextUsage::default();
+        if let Target::Agent(c) = target && before.is_none() {
+            run = messages.iter().rev().find_map(|m| m["runId"].as_str().filter(|id| !id.is_empty()).map(str::to_owned));
+            if let Some(id) = &run && let Ok(status) = self.get(&["channels", c, "superagent", "runs", id], None) {
+                run_status = status["status"].as_str().map(safe_text);
+                if let Some(reason) = status["blockedReason"].as_str().filter(|v| !v.is_empty()) { status_detail.push(format!("Blocked: {}", safe_text(reason))); }
             }
-            match self.get(&["channels", c, "superagent", "status"], None) {
-                Ok(status) => lines.extend(format_context_status(&status)),
-                Err(_) => lines.push("Context: unavailable".into()),
+            if let Ok(status) = self.get(&["channels", c, "superagent", "status"], None) {
+                context = crate::tui_context::ContextUsage::from_superagent(&status);
+                status_detail.extend(context_details(&status));
             }
+            if let Some(id) = &run { status_detail.push(format!("Run ID: {}", safe_text(id))); }
         }
         let previous = match &value["previousCursor"] {
             Value::Null => None,
             Value::String(s) if !s.is_empty() => Some(s.clone()),
             _ => return Err("Invalid message cursor".into()),
         };
-        Ok((lines, previous))
+        Ok(MessagePage { messages, previous, run, run_status, status_detail, context })
     }
 }
-fn format_context_status(status: &Value) -> Vec<String> {
-    fn count(value: &Value) -> String {
-        value
-            .as_u64()
-            .map(|n| n.to_string())
-            .unwrap_or_else(|| "—".into())
-    }
-    let input = count(&status["lastUsage"]["usage"]["inputTokens"]);
-    let window = status["contextWindow"]
-        .as_u64()
-        .filter(|n| *n > 0)
-        .map(|n| n.to_string())
+fn should_poll_run(status: Option<&str>) -> bool {
+    matches!(status, Some("accepted" | "running" | "waiting" | "blocked"))
+}
+fn context_details(status: &Value) -> Vec<String> {
+    let observed = status["lastUsage"]["observedAtMs"].as_i64()
+        .and_then(|ms| time::OffsetDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000).ok())
+        .and_then(|dt| dt.format(&time::format_description::well_known::Rfc3339).ok())
         .unwrap_or_else(|| "—".into());
-    let percent = status["contextPercent"]
-        .as_u64()
-        .filter(|n| *n <= 100)
-        .map(|n| format!("{n}%"))
-        .unwrap_or_else(|| "—".into());
-    let observed = status["lastUsage"]["observedAtMs"]
-        .as_i64()
-        .and_then(|ms| {
-            time::OffsetDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000).ok()
-        })
-        .and_then(|dt| {
-            dt.format(&time::format_description::well_known::Rfc3339)
-                .ok()
-        })
-        .unwrap_or_else(|| "—".into());
-    let compaction = status["compactionState"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .map(safe_text)
-        .unwrap_or_else(|| "—".into());
-    vec![
-        format!("Context: {input} / {window} tokens · {percent}"),
-        format!("Observed: {observed}"),
-        format!("Compaction: {compaction}"),
-    ]
+    let compaction = status["compactionState"].as_str().filter(|s| !s.is_empty()).map(safe_text).unwrap_or_else(|| "—".into());
+    vec![format!("Observed: {observed}"), format!("Compaction: {compaction}")]
 }
 // Save only an opaque request key and a hash before the first network write. Repeating
 // the same text reuses the original key; different text is fenced until resolved.
@@ -793,6 +731,10 @@ enum Work {
     InspectPending(u64),
     Cancel(u64, String, String),
 }
+struct MessagePage {
+    messages: Vec<Value>, previous: Option<String>, run: Option<String>,
+    run_status: Option<String>, status_detail: Vec<String>, context: crate::tui_context::ContextUsage,
+}
 enum Reply {
     Sent(u64, Result<(), String>),
     Recovered(u64, Result<String, String>),
@@ -800,8 +742,8 @@ enum Reply {
     PendingDescription(u64, Result<String, String>),
     Directory(Result<Vec<Entry>, String>),
     Threads(u64, String, Result<Vec<Entry>, String>),
-    Messages(u64, Result<(Vec<String>, Option<String>), String>),
-    Older(u64, Result<(Vec<String>, Option<String>), String>),
+    Messages(u64, Result<MessagePage, String>),
+    Older(u64, Result<MessagePage, String>),
     Inventory(u64, String, Result<(Vec<Entry>, Vec<String>), String>),
 }
 enum RemoteWork {
@@ -827,6 +769,7 @@ fn run_ui(
     file: PathBuf,
     preferred: Option<String>,
     create_config: bool,
+    mut settings: crate::tui_settings::Settings,
 ) -> Result<(), String> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err("pharos tui needs an interactive terminal".into());
@@ -983,6 +926,7 @@ fn run_ui(
     let mut cloud_tab = 0usize;
     let mut tabs = [ratatui::layout::Rect::default(); 4];
     let mut help_rect = ratatui::layout::Rect::default();
+    let mut settings_rect = ratatui::layout::Rect::default();
     let mut mouse_rect = ratatui::layout::Rect::default();
     let mut help_open = false;
     let mut help_scroll = 0u16;
@@ -1025,6 +969,13 @@ fn run_ui(
     let mut previous: Option<String> = None;
     let mut history_extended = false;
     let mut scroll_back: u16 = 0;
+    let mut cloud_messages: Option<Vec<Value>> = None;
+    let mut transcript_state = crate::tui_conversation::TranscriptState::default();
+    let mut rendered_cloud: Option<crate::tui_conversation::RenderedTranscript> = None;
+    let mut cloud_scroll = 0usize;
+    let mut context_usage = crate::tui_context::ContextUsage::default();
+    let mut run_status: Option<String> = None;
+    let mut status_detail: Vec<String> = Vec::new();
     let mut list_state = ListState::default();
     let begin_auth = || -> Result<crate::tui_cloud_auth::AuthHandle, String> {
         if create_config && let Some(parent) = file.parent() {
@@ -1041,6 +992,7 @@ fn run_ui(
     };
     loop {
         local.update();
+        local.refresh_history_if_due(tab >= 2 && !settings.open && !help_open && login_target.is_none());
         if let Some(action) = local.take_action() {
             if !cloud_ready
                 && !matches!(
@@ -1238,6 +1190,7 @@ fn run_ui(
                     }
                 }
                 Reply::Directory(Ok(v)) => {
+                    cloud_messages = None; context_usage = Default::default(); run_status = None; status_detail.clear(); last_run = None; scroll_back = 0; history_extended = false; previous = None;
                     entries = v;
                     if let Some(i) = entries
                         .iter()
@@ -1291,31 +1244,35 @@ fn run_ui(
                 {
                     lines = vec![e]
                 }
-                Reply::Messages(g, Ok((v, cursor))) if g == generation => {
+                Reply::Messages(g, Ok(page)) if g == generation => {
                     loading = false;
-                    if scroll_back > 0 || history_extended {
-                        continue;
-                    }
-                    last_run = v
-                        .iter()
-                        .find_map(|line| line.strip_prefix("Run ID: ").map(str::to_owned));
-                    lines = v;
-                    previous = cursor;
+                    if scroll_back > 0 || history_extended { continue; }
+                    last_run = page.run;
+                    run_status = page.run_status;
+                    status_detail = page.status_detail;
+                    context_usage = page.context;
+                    cloud_messages = Some(page.messages);
+                    lines.clear();
+                    previous = page.previous;
                 }
                 Reply::Older(g, result) if g == generation => {
                     older_pending = false;
                     match result {
-                        Ok((mut v, cursor)) => {
+                        Ok(mut page) => {
                             history_extended = true;
-                            v.extend(lines);
-                            lines = v;
-                            previous = cursor;
+                            if let Some(old) = cloud_messages.take() { page.messages.extend(old); }
+                            cloud_messages = Some(page.messages);
+                            previous = page.previous;
                         }
-                        Err(e) => lines.push(e),
+                        Err(e) => { cloud_messages = None; lines.push(e); },
                     }
                 }
                 Reply::Messages(g, Err(e)) if g == generation => {
                     loading = false;
+                    cloud_messages = None;
+                    context_usage = Default::default();
+                    run_status = None;
+                    status_detail.clear();
                     lines = vec![e];
                 }
                 _ => {}
@@ -1327,12 +1284,7 @@ fn run_ui(
             && !history_extended
             && last_refresh.elapsed() >= Duration::from_secs(5)
             && matches!(active, Some(Target::Agent(_)))
-            && lines.iter().any(|line| {
-                matches!(
-                    line.as_str(),
-                    "Run: accepted" | "Run: running" | "Run: waiting" | "Run: blocked"
-                )
-            })
+            && should_poll_run(run_status.as_deref())
         {
             if let Some(target) = active.clone() {
                 loading = true;
@@ -1346,7 +1298,7 @@ fn run_ui(
                 (|| {
                     let outer = Layout::vertical([Constraint::Length(1), Constraint::Min(1)])
                         .split(f.area());
-                    (tabs, help_rect, mouse_rect) = crate::tui_style::navigation(f, outer[0], tab, screen.mouse_enabled());
+                    (tabs, help_rect, mouse_rect, settings_rect) = crate::tui_style::navigation(f, outer[0], tab, screen.mouse_enabled());
                     if tab >= 2 {
                         local.draw(f, outer[1]);
                         return;
@@ -1354,7 +1306,7 @@ fn run_ui(
                     let cloud_parts = Layout::vertical([Constraint::Length(1), Constraint::Min(1)])
                         .split(outer[1]);
                     let controls = Layout::horizontal([
-                        Constraint::Length(12),
+                        Constraint::Length(0),
                         Constraint::Length(14),
                         Constraint::Length(10),
                         Constraint::Min(0),
@@ -1362,11 +1314,7 @@ fn run_ui(
                     .split(cloud_parts[0]);
                     action_rects.copy_from_slice(&controls[..3]);
                     for (rect, label) in controls.iter().zip([
-                        if !sending && !consent_mode {
-                            "[Contexts]"
-                        } else {
-                            ""
-                        },
+                        "",
                         if !sending
                             && !consent_mode
                             && !show_directory
@@ -1439,12 +1387,20 @@ fn run_ui(
                     let editor_height = (draft_lines.min(u16::MAX as usize) as u16)
                         .max(3)
                         .min(max_editor);
+                    let has_context = matches!(active, Some(Target::Agent(_)));
                     let right = Layout::default()
                         .direction(Direction::Vertical)
-                        .constraints([Constraint::Min(3), Constraint::Length(editor_height)])
+                        .constraints([Constraint::Min(3), Constraint::Length(if has_context { 2 } else { 0 }), Constraint::Length(editor_height)])
                         .split(body);
+                    if has_context {
+                        let label = match &run_status { Some(status) => format!("{} · Run: {}", context_usage.label(), status), None => context_usage.label() };
+                        let ratio = context_usage.ratio();
+                        let rows = Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).split(right[1]);
+                        if let Some(ratio) = ratio { f.render_widget(Gauge::default().gauge_style(crate::tui_style::accent()).ratio(ratio).label(label), rows[0]); } else { f.render_widget(Paragraph::new(label).style(crate::tui_style::muted()), rows[0]); }
+                        f.render_widget(Paragraph::new(status_detail.join(" · ")), rows[1]);
+                    }
                     cloud_history_rect = right[0];
-                    cloud_input_rect = right[1];
+                    cloud_input_rect = right[2];
                     let active_title = entries
                         .iter()
                         .find(|e| Some(&e.target) == active.as_ref())
@@ -1484,20 +1440,27 @@ fn run_ui(
                             f.render_widget(Paragraph::new(label), *rect);
                         }
                     } else {
-                        let paragraph = Paragraph::new(lines.join("\n\n"))
-                            .wrap(Wrap { trim: false })
-                            .block(crate::tui_style::panel(&active_title));
                         let height = usize::from(right[0].height.saturating_sub(2));
-                        let visual_lines = paragraph
-                            .line_count(right[0].width.saturating_sub(2))
-                            .saturating_sub(2);
-                        let bottom =
-                            visual_lines.saturating_sub(height).min(u16::MAX as usize) as u16;
-                        f.render_widget(
-                            paragraph.scroll((bottom.saturating_sub(scroll_back), 0)),
-                            right[0],
-                        );
-                        crate::tui_style::draw_scrollbar(f, right[0], visual_lines, usize::from(bottom.saturating_sub(scroll_back)), height);
+                        if let Some(messages) = &cloud_messages {
+                            if let Ok(transcript) = crate::tui_conversation::Transcript::from_message_rows(messages) {
+                                let rendered = transcript.render(&transcript_state, right[0].width.saturating_sub(2));
+                                let mut text = rendered.text.clone();
+                                for notice in &lines { text.lines.push(ratatui::text::Line::raw(safe_text(notice))); }
+                                let visual_lines = rendered.line_count + if lines.is_empty() { 0 } else { Paragraph::new(lines.join("\n")).wrap(Wrap { trim: false }).line_count(right[0].width.saturating_sub(2)) };
+                                let bottom = visual_lines.saturating_sub(height).min(u16::MAX as usize) as u16;
+                                cloud_scroll = usize::from(bottom.saturating_sub(scroll_back));
+                                f.render_widget(Paragraph::new(text).wrap(Wrap { trim: false }).block(crate::tui_style::panel(&active_title)).scroll((cloud_scroll as u16, 0)), right[0]);
+                                crate::tui_style::draw_scrollbar(f, right[0], visual_lines, cloud_scroll, height);
+                                rendered_cloud = Some(rendered);
+                            }
+                        } else {
+                            rendered_cloud = None;
+                            let paragraph = Paragraph::new(lines.join("\n\n")).wrap(Wrap { trim: false }).block(crate::tui_style::panel(&active_title));
+                            let visual_lines = paragraph.line_count(right[0].width.saturating_sub(2)).saturating_sub(2);
+                            let bottom = visual_lines.saturating_sub(height).min(u16::MAX as usize) as u16;
+                            f.render_widget(paragraph.scroll((bottom.saturating_sub(scroll_back), 0)), right[0]);
+                            crate::tui_style::draw_scrollbar(f, right[0], visual_lines, usize::from(bottom.saturating_sub(scroll_back)), height);
+                        }
                     }
                     let action_label = if actions.iter().any(|v| *v) {
                         format!(
@@ -1511,18 +1474,18 @@ fn run_ui(
                         Paragraph::new(draft_display.as_str())
                             .wrap(Wrap { trim: false })
                             .scroll((
-                                (draft_lines.saturating_sub(usize::from(right[1].height)))
+                                (draft_lines.saturating_sub(usize::from(right[2].height)))
                                     .min(u16::MAX as usize) as u16,
                                 0,
                             ))
-                            .block(crate::tui_style::panel(if sending {
+                            .block(crate::tui_style::input_panel(if sending {
                                 "Sending…"
                             } else if show_directory {
                                 "Choose context · Enter"
                             } else {
                                 action_label.as_str()
                             }).border_style(if show_directory { crate::tui_style::muted() } else { crate::tui_style::accent() })),
-                        right[1],
+                        right[2],
                     );
                 })();
                 if login_target.is_some() {
@@ -1537,10 +1500,18 @@ fn run_ui(
                     );
                 }
                 if help_open { draw_help(f, tab, help_scroll); }
+                if settings.open { settings.draw(f, f.area()); }
             })
             .map_err(|e| e.to_string())?;
         if event::poll(Duration::from_millis(100)).map_err(|e| e.to_string())? {
             let mut event = event::read().map_err(|e| e.to_string())?;
+            if settings.open {
+                if matches!(&event, Event::Key(k) if k.kind == KeyEventKind::Press && k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL)) { break; }
+                settings.handle(&event); continue;
+            }
+            let settings_key = matches!(&event, Event::Key(k) if k.kind == KeyEventKind::Press && k.code == KeyCode::F(4));
+            let settings_click = matches!(&event, Event::Mouse(m) if m.kind == crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left) && settings_rect.contains(ratatui::layout::Position::new(m.column,m.row)));
+            if login_target.is_none() && !help_open && !consent_mode && (settings_key || settings_click) { local.cancel_pending_forget(); confirm_cancel=false; confirm_forget=false; settings.show(); continue; }
             if !matches!(&event, Event::Key(k) if k.kind == KeyEventKind::Press && k.code == KeyCode::Char('x') && k.modifiers == KeyModifiers::CONTROL) {
                 local.cancel_pending_forget();
             }
@@ -1704,6 +1675,7 @@ fn run_ui(
                 if tab < 2 {
                     cloud_tab = tab;
                     if cloud_ready && change_cloud_target {
+                        cloud_messages = None; context_usage = Default::default(); run_status = None; status_detail.clear(); last_run = None; scroll_back = 0; history_extended = false; previous = None;
                         if let Some(i) = entries.iter().position(|e| target_in_tab(&e.target, tab))
                         {
                             selected = i;
@@ -1732,6 +1704,7 @@ fn run_ui(
                 continue;
             }
             if let Event::Key(k) = &event {
+                if k.kind == KeyEventKind::Press && k.code == KeyCode::F(3) && tab < 2 { transcript_state.toggle_all(); continue; }
                 if k.kind == KeyEventKind::Press && k.code == KeyCode::F(2) {
                     screen.toggle_mouse().map_err(|e| e.to_string())?;
                     continue;
@@ -1758,14 +1731,6 @@ fn run_ui(
                         let code = mouse_consent_key(i).expect("visible consent action");
                         event =
                             Event::Key(crossterm::event::KeyEvent::new(code, KeyModifiers::NONE));
-                    }
-                    crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left)
-                        if !sending && !consent_mode && action_rects[0].contains(pos) =>
-                    {
-                        event = Event::Key(crossterm::event::KeyEvent::new(
-                            KeyCode::Tab,
-                            KeyModifiers::NONE,
-                        ));
                     }
                     crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left)
                         if !sending
@@ -1814,6 +1779,12 @@ fn run_ui(
                             }
                         }
                     }
+                    crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left)
+                        if cloud_history_rect.inner(ratatui::layout::Margin::new(1, 1)).contains(pos) && !consent_mode => {
+                            let inner = cloud_history_rect.inner(ratatui::layout::Margin::new(1, 1));
+                            if let Some(rendered) = &rendered_cloud { rendered.toggle_at(cloud_scroll + usize::from(mouse.row - inner.y), &mut transcript_state); }
+                            continue;
+                        }
                     crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left)
                         if cloud_input_rect.contains(pos) && !consent_mode =>
                     {
@@ -1965,6 +1936,11 @@ fn run_ui(
                                 history_extended = false;
                                 scroll_back = 0;
                                 older_pending = false;
+                                cloud_messages = None;
+                                transcript_state = Default::default();
+                                context_usage = Default::default();
+                                run_status = None;
+                                status_detail.clear();
                                 lines = vec!["Loading…".into()];
                                 loading = true;
                                 show_directory = false;
@@ -2167,7 +2143,7 @@ fn choose_tenant(list: &[String], input: &str) -> Result<String, String> {
 }
 fn execute(args: Vec<String>) -> Result<(), String> {
     if args.iter().any(|a| a == "--help" || a == "-h") {
-        println!("pharos tui [--base-url URL] [--origin ORIGIN] [--cookie-file ABS] [--tenant ID] [--theme mocha|nord|terminal]");
+        println!("pharos tui [--base-url URL] [--origin ORIGIN] [--cookie-file ABS] [--tenant ID] [--theme mocha|latte|frappe|macchiato|nord|terminal]");
         return Ok(());
     }
     let mut opts = std::collections::HashMap::new();
@@ -2184,7 +2160,7 @@ fn execute(args: Vec<String>) -> Result<(), String> {
             .ok_or("missing option value")?;
         opts.insert(k, v);
     }
-    crate::tui_style::configure(opts.get("--theme").map(String::as_str))?;
+    let settings = crate::tui_settings::Settings::new(config_root()?.join("settings.json"), opts.get("--theme").map(String::as_str))?;
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err("pharos tui needs an interactive terminal".into());
     }
@@ -2215,6 +2191,7 @@ fn execute(args: Vec<String>) -> Result<(), String> {
         file,
         opts.get("--tenant").cloned(),
         !opts.contains_key("--cookie-file"),
+        settings,
     )
 }
 
@@ -2376,39 +2353,27 @@ mod tests {
                 .build(),
             pending: dir.path().join("pending"),
         };
-        let (lines, _) = client
+        let page = client
             .messages(&Target::Agent("channel".into()), None)
             .unwrap();
         server.join().unwrap();
-        assert!(lines.iter().any(|v| v == "assistant: answer"));
-        assert!(lines.iter().any(|v| v == "user: next"));
-        assert!(lines.iter().any(|v| v == "Run ID: run-1"));
-        assert!(lines.iter().any(|v| v == "Run: running"));
-        assert!(lines.iter().any(|v| v == "Context: unavailable"));
+        assert_eq!(page.messages[0]["body"], "answer");
+        assert_eq!(page.messages[1]["body"], "next");
+        assert_eq!(page.run.as_deref(), Some("run-1"));
+        assert_eq!(page.run_status.as_deref(), Some("running"));
+        assert_eq!(page.context.ratio(), None);
     }
     #[test]
-    fn context_status_uses_input_and_preserves_unknowns() {
-        let lines = format_context_status(
-            &json!({"lastUsage":{"observedAtMs":123,"usage":{"inputTokens":400,"totalTokens":900}},"contextWindow":1000,"contextPercent":40,"compactionState":"complete"}),
-        );
-        assert_eq!(
-            lines,
-            [
-                "Context: 400 / 1000 tokens · 40%",
-                "Observed: 1970-01-01T00:00:00.123Z",
-                "Compaction: complete"
-            ]
-        );
-        let invalid = format_context_status(
-            &json!({"contextWindow":0,"contextPercent":101,"lastUsage":{"observedAtMs":i64::MAX}}),
-        );
-        assert_eq!(invalid[0], "Context: — / — tokens · —");
-        assert_eq!(invalid[1], "Observed: —");
-        let unknown = format_context_status(&json!({"lastUsage":{"usage":{"totalTokens":900}}}));
-        assert_eq!(
-            unknown,
-            ["Context: — / — tokens · —", "Observed: —", "Compaction: —"]
-        );
+    fn polling_uses_separate_run_status() {
+        assert!(should_poll_run(Some("running")));
+        assert!(should_poll_run(Some("blocked")));
+        assert!(!should_poll_run(Some("completed")));
+        assert!(!should_poll_run(None));
+    }
+    #[test]
+    fn context_details_preserve_observation_and_compaction() {
+        assert_eq!(context_details(&json!({"lastUsage":{"observedAtMs":123},"compactionState":"complete"})), ["Observed: 1970-01-01T00:00:00.123Z", "Compaction: complete"]);
+        assert_eq!(context_details(&json!({})), ["Observed: —", "Compaction: —"]);
     }
     #[test]
     fn stale_thread_reply_does_not_replace_another_conversation() {

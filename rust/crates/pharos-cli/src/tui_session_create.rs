@@ -3,7 +3,7 @@ use crate::tui_local_node::LocalNode;
 use crossterm::event::{Event, KeyCode, KeyEventKind, MouseButton, MouseEventKind};
 use ratatui::{
     layout::{Constraint, Layout, Position, Rect},
-    widgets::{Block, Borders, Clear, List, ListItem, Paragraph},
+    widgets::{Clear, List, ListItem, Paragraph},
 };
 use serde_json::Value;
 use std::{sync::mpsc, thread};
@@ -689,9 +689,7 @@ impl SessionCreate {
         frame.render_widget(Clear, box_);
         let inner = box_.inner(ratatui::layout::Margin::new(1, 1));
         frame.render_widget(
-            Block::default()
-                .borders(Borders::ALL)
-                .title("Create Session"),
+            crate::tui_style::dialog("Create Session"),
             box_,
         );
         let rows = Layout::vertical([

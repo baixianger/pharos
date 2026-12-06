@@ -6,7 +6,7 @@ use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, 
 use ratatui::{
     layout::{Constraint, Layout, Position, Rect},
     style::Modifier,
-    widgets::{List, ListItem, ListState, Paragraph, Wrap},
+    widgets::{Gauge, List, ListItem, ListState, Paragraph, Wrap},
 };
 use std::{sync::mpsc, thread};
 pub(crate) use tui_session_create::RemoteCreateAction;
@@ -186,6 +186,18 @@ fn grouped_rows<'a>(rows: Vec<&'a SessionRow>, collapsed: &std::collections::Has
     }
     out
 }
+fn session_groups<'a>(rows: &'a [SessionRow], query: &str, collapsed: &std::collections::HashSet<String>, machine: bool) -> Vec<SessionItem<'a>> {
+    let mut groups = grouped_rows(visible_rows(rows, query, !machine), collapsed);
+    if machine {
+        let mut start = 0;
+        while start < groups.len() {
+            let end = (start + 1..groups.len()).find(|&i| matches!(groups[i], SessionItem::Project(_))).unwrap_or(groups.len());
+            groups[start + 1..end].sort_by(|a, b| match (a, b) { (SessionItem::Row(a), SessionItem::Row(b)) => a.provider.cmp(&b.provider), _ => std::cmp::Ordering::Equal });
+            start = end;
+        }
+    }
+    groups
+}
 fn list_hit(area: Rect, offset: usize, position: Position, count: usize) -> Option<usize> {
     let inner = area.inner(ratatui::layout::Margin::new(1, 1));
     if !inner.contains(position) {
@@ -198,47 +210,6 @@ fn prepend_history(mut older: Vec<serde_json::Value>, current: &mut Vec<serde_js
     older.retain(|v| !current.iter().any(|old| old["turnId"] == v["turnId"]));
     older.append(current);
     older
-}
-fn history(value: &serde_json::Value) -> Result<String, String> {
-    let turns = value.as_array().ok_or("Invalid Session history")?;
-    let mut lines = Vec::new();
-    for turn in turns {
-        if let Some(parts) = turn["parts"].as_array().filter(|parts| !parts.is_empty()) {
-            for part in parts {
-                let kind = part["type"].as_str().unwrap_or("");
-                if let Some(text) = part["text"].as_str() {
-                    let role = match kind { "userText" => "You", "text" => "Agent", "reasoning" => "Thinking", _ => kind };
-                    lines.push(format!("{}: {}", safe(role), safe(text)));
-                } else if kind == "toolCall" {
-                    lines.push(format!(
-                        "Tool: {}",
-                        safe(part["name"].as_str().unwrap_or("unknown"))
-                    ));
-                } else if kind == "usage" {
-                    if let (Some(used), Some(window)) =
-                        (part["usedTokens"].as_u64(), part["contextWindow"].as_u64())
-                    {
-                        lines.push(format!("Context: {used} / {window} tokens"));
-                    }
-                } else if kind == "error" {
-                    if let Some(message) = part["message"].as_str() {
-                        lines.push(format!("Error: {}", safe(message)));
-                    }
-                }
-            }
-        } else if let Some(texts) = turn["assistantText"].as_array() {
-            for text in texts {
-                if let Some(text) = text.as_str() {
-                    lines.push(safe(text));
-                }
-            }
-        }
-    }
-    Ok(if lines.is_empty() {
-        "No available history".into()
-    } else {
-        lines.join("\n\n")
-    })
 }
 #[cfg(test)]
 mod tests {
@@ -276,6 +247,7 @@ mod tests {
         let (reply_tx, replies) = mpsc::channel();
         let (lan_tx, lan_rx) = mpsc::channel();
         let view = LocalView {
+            refresh_work: work.clone(),
             work,
             replies,
             inventory: None,
@@ -297,8 +269,13 @@ mod tests {
             opened_session: None,
             opened_title: String::new(),
             history_turns: Vec::new(),
+            transcript_state: crate::tui_conversation::TranscriptState::default(),
             history_cursor: None,
             history_loading: false,
+            history_refreshing: false,
+            history_refresh_failed: false,
+            history_has_older_pages: false,
+            history_next_refresh: std::time::Instant::now() + std::time::Duration::from_secs(5),
             history_bottom: 0,
             send_allowed: false,
             delivery_mode: "readOnly".into(),
@@ -314,6 +291,11 @@ mod tests {
             machine: true,
             machine_sessions: false,
             view_switch_rect: Rect::default(),
+            machine_stats_rect: Rect::default(),
+            machine_details_rect: Rect::default(),
+            machine_session_hits: Vec::new(),
+            machine_follow_selection: false,
+            machine_details: false,
             nodes: Vec::new(),
             nodes_loaded: false,
             remote: None,
@@ -400,6 +382,116 @@ mod tests {
         assert!(view.pending_status.contains("Queued")); assert!(!view.pending_status.contains("complete"));
     }
     #[test]
+    fn visible_local_history_refreshes_readonly_single_flight_and_keeps_draft() {
+        let (mut view, commands, replies, _) = test_view();
+        view.machine = false; view.scroll = 0; view.generation = 4;
+        view.opened_session = Some("session-1".into()); view.body.clear();
+        view.send_allowed = false; view.draft = "unsent draft".into();
+        let now = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        view.refresh_history_at(false, now); assert!(commands.try_recv().is_err());
+        view.refresh_history_at(true, now);
+        assert!(matches!(commands.try_recv(), Ok(Command::History(4, ref id, None)) if id == "session-1"));
+        view.refresh_history_at(true, now + std::time::Duration::from_secs(20)); assert!(commands.try_recv().is_err());
+        replies.send(Reply::History(4, None, Ok(test_page(vec![test_turn("one", "newly persisted answer")])))).unwrap(); view.update();
+        assert_eq!(view.history_turns[0]["parts"][0]["text"], "newly persisted answer");
+        assert_eq!(view.draft, "unsent draft"); assert!(!view.send_allowed);
+        view.set_route(MachineRoute::Lan("other".into()));
+        view.refresh_history_at(true, now + std::time::Duration::from_secs(30)); assert!(commands.try_recv().is_err());
+    }
+    #[test]
+    fn reading_older_history_pauses_refresh_and_background_failure_keeps_content() {
+        let (mut view, commands, replies, _) = test_view();
+        view.machine = false; view.generation = 4; view.body.clear();
+        view.opened_session = Some("session-1".into());
+        view.history_turns = vec![test_turn("one", "retained history")];
+        let now = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        view.scroll = 3; view.refresh_history_at(true, now); assert!(commands.try_recv().is_err());
+        view.scroll = 0; view.refresh_history_at(true, now); assert!(matches!(commands.try_recv(), Ok(Command::History(_, _, None))));
+        replies.send(Reply::History(4, None, Err("offline".into()))).unwrap(); view.update();
+        assert!(!view.history_turns.is_empty()); assert!(view.history_refresh_failed); assert!(view.body.is_empty());
+        view.refresh_history_at(true, now + std::time::Duration::from_secs(20)); assert!(commands.try_recv().is_err());
+    }
+    #[test]
+    fn background_refresh_preserves_explicit_older_pages_and_updates_same_turn() {
+        let (mut view, commands, replies, _) = test_view();
+        view.machine = false; view.generation = 4; view.scroll = 0; view.body.clear();
+        view.opened_session = Some("session-1".into()); view.history_has_older_pages = true;
+        view.history_cursor = Some("older-boundary".into());
+        view.history_turns = vec![test_turn("zero", "older"), test_turn("one", "partial")];
+        view.refresh_history_at(true, std::time::Instant::now() + std::time::Duration::from_secs(10)); let _ = commands.try_recv().unwrap();
+        replies.send(Reply::History(4, None, Ok(test_page(vec![test_turn("one", "complete"), test_turn("two", "next")])))).unwrap(); view.update();
+        assert_eq!(view.history_turns.iter().map(|t|t["turnId"].as_str().unwrap()).collect::<Vec<_>>(), ["zero", "one", "two"]);
+        assert_eq!(view.history_turns[1]["parts"][0]["text"], "complete"); assert_eq!(view.history_cursor.as_deref(), Some("older-boundary"));
+    }
+    #[test]
+    fn terminal_receipt_cannot_overlap_history_or_discard_loaded_older_pages() {
+        for older_page_in_flight in [false, true] {
+            let (mut view, commands, replies, _) = test_view();
+            view.machine = false; view.generation = 4; view.scroll = 0;
+            view.opened_session = Some("session-1".into());
+            view.history_has_older_pages = true;
+            view.history_cursor = Some("old-boundary".into());
+            view.history_turns = vec![test_turn("zero", "older"), test_turn("one", "partial")];
+            view.history_loading = true;
+            view.history_refreshing = !older_page_in_flight;
+            let receipt = || Reply::Receipt(4, Ok(serde_json::json!({"receipt":{"state":"terminal","turn":{"status":"completed"}},"pending":{"sessionId":"session-1","text":"sent","transport":"live"}})));
+            replies.send(receipt()).unwrap(); view.update();
+            assert!(commands.try_recv().is_err(), "receipt must not issue an overlapping read");
+            assert!(view.history_loading);
+            let cursor = older_page_in_flight.then(|| "old-boundary".to_owned());
+            let turns = if older_page_in_flight { vec![test_turn("minus-one", "earlier")] } else { vec![test_turn("one", "complete")] };
+            replies.send(Reply::History(4, cursor, Ok(test_page(turns)))).unwrap(); view.update();
+            assert!(!view.history_loading);
+            assert!(view.history_turns.iter().any(|t| t["turnId"] == "zero"));
+            replies.send(receipt()).unwrap(); view.update();
+            assert!(matches!(commands.try_recv(), Ok(Command::History(4, _, None))));
+            assert!(view.history_refreshing, "latest read must retain explicitly loaded older pages");
+        }
+    }
+    #[test]
+    fn history_click_and_f3_change_visible_details() {
+        let (mut view, _, _, _) = test_view(); view.machine = false; view.scroll = 0;
+        view.history_turns = vec![serde_json::json!({"turnId":"one","parts":[{"type":"reasoning","text":"visible thought"}]})];
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80,24)).unwrap();
+        terminal.draw(|f| view.draw(f,f.area())).unwrap();
+        let visible = |t: &ratatui::Terminal<ratatui::backend::TestBackend>| t.backend().buffer().content().iter().map(|c| c.symbol()).collect::<String>();
+        assert!(!visible(&terminal).contains("visible thought"));
+        view.handle(&Event::Mouse(crossterm::event::MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column: view.history_rect.x + 1, row: view.history_rect.y + 1, modifiers: KeyModifiers::NONE }));
+        terminal.draw(|f| view.draw(f,f.area())).unwrap(); assert!(visible(&terminal).contains("visible thought"));
+        view.handle(&Event::Key(crossterm::event::KeyEvent::new(KeyCode::F(3), KeyModifiers::NONE)));
+        terminal.draw(|f| view.draw(f,f.area())).unwrap(); assert!(visible(&terminal).contains("visible thought"));
+        view.handle(&Event::Key(crossterm::event::KeyEvent::new(KeyCode::F(3), KeyModifiers::NONE)));
+        terminal.draw(|f| view.draw(f,f.area())).unwrap(); assert!(!visible(&terminal).contains("visible thought"));
+    }
+    fn test_turn(id: &str, body: &str) -> serde_json::Value { serde_json::json!({"turnId":id,"sessionId":"s","turnNumber":1,"status":"completed","createdAt":"","parts":[{"type":"text","text":body}]}) }
+    fn test_page(turns: Vec<serde_json::Value>) -> serde_json::Value { serde_json::json!({"turns":turns,"nextCursor":null,"capabilities":{"readHistory":true,"sendMessage":false}}) }
+    #[test]
+    fn history_refresh_append_and_prepend_preserve_viewport() {
+        let (mut view, _, replies, _) = test_view(); view.machine=false; view.generation=4; view.body.clear(); view.scroll=0;
+        let first = test_turn("one", &(0..30).map(|i| format!("line {i}\n\n")).collect::<String>());
+        view.history_turns=vec![first.clone()];
+        let mut term=ratatui::Terminal::new(ratatui::backend::TestBackend::new(80,24)).unwrap();term.draw(|f| view.draw(f,f.area())).unwrap();
+        view.scroll=5; let old_top=view.history_bottom-view.scroll;
+        let added=test_turn("two", &(0..10).map(|i|format!("added {i}\n\n")).collect::<String>());
+        replies.send(Reply::History(4,None,Ok(test_page(vec![first.clone(),added])))).unwrap();view.update();term.draw(|f|view.draw(f,f.area())).unwrap();
+        assert_eq!(view.history_bottom-view.scroll,old_top);
+        let before_scroll=view.scroll;
+        replies.send(Reply::History(4,Some("older".into()),Ok(test_page(vec![test_turn("zero","previous\nprevious")])))).unwrap();view.update();term.draw(|f|view.draw(f,f.area())).unwrap();
+        assert_eq!(view.scroll,before_scroll); assert_eq!(view.history_turns[0]["turnId"],"zero");
+    }
+    #[test]
+    fn history_f3_keeps_absolute_top_and_error_clears_old_turns() {
+        let (mut view, _, replies, _) = test_view();view.machine=false;view.generation=4;view.body.clear();
+        view.history_turns=vec![serde_json::json!({"turnId":"one","parts":[{"type":"reasoning","text":(0..40).map(|i|format!("thought {i}\n")).collect::<String>()},{"type":"text","text":"end"}]})];
+        let mut term=ratatui::Terminal::new(ratatui::backend::TestBackend::new(80,24)).unwrap();term.draw(|f|view.draw(f,f.area())).unwrap();
+        view.handle(&Event::Key(crossterm::event::KeyEvent::new(KeyCode::F(3),KeyModifiers::NONE)));term.draw(|f|view.draw(f,f.area())).unwrap();
+        view.scroll=view.history_bottom.saturating_sub(3);let top=view.history_bottom-view.scroll;
+        view.handle(&Event::Key(crossterm::event::KeyEvent::new(KeyCode::F(3),KeyModifiers::NONE)));term.draw(|f|view.draw(f,f.area())).unwrap();
+        assert_eq!(view.history_bottom-view.scroll, top.min(view.history_bottom));
+        replies.send(Reply::History(4,None,Err("offline".into()))).unwrap();view.update();assert!(view.history_turns.is_empty());assert!(view.body.contains("offline"));
+        view.history_turns=vec![test_turn("stale","old")];view.pick(0);assert!(view.history_turns.is_empty());
+    }
+    #[test]
     fn older_history_supports_scroll_and_click_without_duplicate_request() {
         let (mut view, commands, _, _) = test_view();
         view.machine = false;
@@ -418,6 +510,58 @@ mod tests {
         view.history_loading = false;
         view.history_cursor = None;
         view.send_allowed = false;
+    }
+    #[test]
+    fn machine_sessions_stay_on_machine_and_mouse_opens_the_selected_id() {
+        let (mut view, _commands, _, _) = test_view();
+        view.inventory = Some(LocalInventory { machine_id: "local".into(), machine_name: "Local".into(), stale: false, rows: vec![
+            SessionRow { id: "first".into(), title: "First".into(), project: "/project".into(), provider: "codex".into(), updated_at: String::new() },
+            SessionRow { id: "second".into(), title: "Second".into(), project: "/project".into(), provider: "codex".into(), updated_at: String::new() },
+        ] });
+        view.open_machine_sessions();
+        assert!(view.machine && view.machine_sessions);
+        for (width, height) in [(80,24), (120,40), (158,48)] {
+            let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(width,height)).unwrap();
+            term.draw(|f| view.draw(f,f.area())).unwrap();
+            assert_eq!(view.machine_list_rect.width, crate::tui_style::sidebar_width(width));
+            let first = view.machine_session_hits.iter().find(|(_, index)| *index == 1).unwrap().0;
+            let second = view.machine_session_hits.iter().find(|(_, index)| *index == 2).unwrap().0;
+            if width == 80 { assert_eq!(first.x, second.x); } else { assert_ne!(first.x, second.x); }
+        }
+        let pos = view.machine_session_hits.iter().find(|(_, index)| *index == 2).unwrap().0;
+        view.handle(&Event::Mouse(crossterm::event::MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column: pos.x, row: pos.y, modifiers: KeyModifiers::NONE }));
+        assert_eq!(view.opened_session.as_deref(), Some("second"));
+        assert!(!view.machine);
+        view.handle(&Event::Key(crossterm::event::KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)));
+        assert!(view.machine && view.machine_sessions);
+    }
+    #[test]
+    fn machine_groups_interleaved_providers_and_follows_keyboard_selection() {
+        let (mut view, _, _, _) = test_view();
+        let rows: Vec<_> = (0..40).map(|i| SessionRow { id: format!("{i}"), title: format!("Task {i}"), project: "/project".into(), provider: if i % 2 == 0 { "codex" } else { "claude" }.into(), updated_at: String::new() }).collect();
+        let groups = session_groups(&rows, "", &std::collections::HashSet::new(), true);
+        let names: Vec<_> = groups.iter().filter_map(|v| if let SessionItem::Row(r) = v { Some(r.provider.as_str()) } else { None }).collect();
+        assert_eq!(names.windows(2).filter(|pair| pair[0] != pair[1]).count(), 1);
+        view.inventory = Some(LocalInventory { machine_id: "local".into(), machine_name: "Local".into(), stale: false, rows });
+        view.open_machine_sessions();
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80,24)).unwrap();
+        for _ in 0..30 { view.handle(&Event::Key(crossterm::event::KeyEvent::new(KeyCode::Down, KeyModifiers::NONE))); term.draw(|f| view.draw(f, f.area())).unwrap(); }
+        assert!(view.machine_scroll > 0);
+        assert!(view.machine_session_hits.iter().any(|(_, index)| *index == view.selected));
+    }
+    #[test]
+    fn machine_tabs_are_readable_and_separated_at_80_columns() {
+        let (mut view, _, _, _) = test_view();
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        for sessions in [false, true] {
+            view.machine_sessions = sessions;
+            term.draw(|f| view.draw(f, f.area())).unwrap();
+            let buf = term.backend().buffer();
+            let line = (0..80).map(|x| buf[(x, 0)].symbol()).collect::<String>();
+            assert!(line.contains("Statistics"), "{line}");
+            assert!(line.contains("Sessions"), "{line}");
+            assert!(line.contains("Statistics  Sessions"), "{line}");
+        }
     }
     #[test]
     fn machine_mouse_scroll_and_refresh_use_machine_state() {
@@ -449,7 +593,7 @@ mod tests {
         assert_eq!(view.machine_scroll, 3);
         assert_eq!(view.scroll, 7);
         view.handle(&Event::Key(crossterm::event::KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE)));
-        assert!(!view.machine && view.machine_sessions);
+        assert!(view.machine && view.machine_sessions);
         view.handle(&Event::Key(crossterm::event::KeyEvent::new(KeyCode::Char('o'), KeyModifiers::NONE)));
         assert!(view.machine && !view.machine_sessions);
         while commands.try_recv().is_ok() {}
@@ -457,12 +601,7 @@ mod tests {
         terminal.draw(|f| view.draw(f, f.area())).unwrap();
         let shown: String = terminal.backend().buffer().content().iter().map(|cell| cell.symbol()).collect();
         assert!(shown.contains("42.0%"));
-        let refresh = Event::Mouse(crossterm::event::MouseEvent {
-            kind: MouseEventKind::Down(MouseButton::Left),
-            column: view.refresh_rect.x,
-            row: 0,
-            modifiers: KeyModifiers::NONE,
-        });
+        let refresh = Event::Key(crossterm::event::KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE));
         view.handle(&refresh);
         assert!(view.machine_usage.is_none());
         assert!(matches!(commands.try_recv(), Ok(Command::Usage(_, true))));
@@ -591,23 +730,6 @@ mod tests {
         assert_eq!(merged.iter().map(|v| v["turnId"].as_str().unwrap()).collect::<Vec<_>>(), ["1", "2", "3"]);
     }
     #[test]
-    fn history_shows_only_reported_context_and_sanitizes_controls() {
-        let turns = serde_json::json!([{"parts": [
-            {"type":"userText", "text":"hello\u{1b}[2J"},
-            {"type":"usage", "usedTokens":123, "contextWindow":1000},
-            {"type":"toolCall", "name":"read"}
-        ]}]);
-        let rendered = history(&turns).unwrap();
-        assert!(rendered.contains("Context: 123 / 1000 tokens"));
-        assert!(rendered.contains("Tool: read"));
-        assert!(!rendered.contains('\u{1b}'));
-        assert!(
-            !history(&serde_json::json!([{"parts":[{"type":"usage"}]}]))
-                .unwrap()
-                .contains("Context:")
-        );
-    }
-    #[test]
     fn project_labels_use_basename_without_merging_paths() {
         assert_eq!(project_label("/Users/pai/project/"), "project");
         assert_eq!(project_label(r"C:\work\project\"), "project");
@@ -687,6 +809,7 @@ pub(crate) enum LocalAction {
 /// State for embedding local views in the shared terminal event loop.
 pub(crate) struct LocalView {
     work: mpsc::Sender<Command>,
+    refresh_work: mpsc::Sender<Command>,
     replies: mpsc::Receiver<Reply>,
     inventory: Option<LocalInventory>,
     local_machine_id: Option<String>,
@@ -707,8 +830,13 @@ pub(crate) struct LocalView {
     opened_session: Option<String>,
     opened_title: String,
     history_turns: Vec<serde_json::Value>,
+    transcript_state: crate::tui_conversation::TranscriptState,
     history_cursor: Option<String>,
     history_loading: bool,
+    history_refreshing: bool,
+    history_refresh_failed: bool,
+    history_has_older_pages: bool,
+    history_next_refresh: std::time::Instant,
     history_bottom: u16,
     send_allowed: bool,
     delivery_mode: String,
@@ -724,6 +852,11 @@ pub(crate) struct LocalView {
     pub(crate) machine: bool,
     machine_sessions: bool,
     view_switch_rect: Rect,
+    machine_stats_rect: Rect,
+    machine_details_rect: Rect,
+    machine_session_hits: Vec<(Rect, usize)>,
+    machine_follow_selection: bool,
+    machine_details: bool,
     nodes: Vec<(String, String)>,
     nodes_loaded: bool,
     remote: Option<String>,
@@ -789,6 +922,18 @@ impl LocalView {
         });
         let (work, commands) = mpsc::channel::<Command>();
         let (sender, replies) = mpsc::channel::<Reply>();
+        let (refresh_work, refresh_commands) = mpsc::channel::<Command>();
+        let refresh_replies = sender.clone();
+        // Periodic reads must not hold up the worker handling a human send or receipt.
+        thread::spawn(move || {
+            let node = LocalNode::installed();
+            while let Ok(command) = refresh_commands.recv() {
+                if let Command::History(g, id, cursor) = command {
+                    let page = node.as_ref().map_err(Clone::clone).and_then(|n| n.history_page(&id, cursor.as_deref()));
+                    if refresh_replies.send(Reply::History(g, cursor, page)).is_err() { break; }
+                }
+            }
+        });
         thread::spawn(move || {
             let node = LocalNode::installed();
             while let Ok(command) = commands.recv() {
@@ -819,6 +964,7 @@ impl LocalView {
         let _ = work.send(Command::Inventory(0));
         Self {
             work,
+            refresh_work,
             replies,
             inventory: None,
             local_machine_id: None,
@@ -839,8 +985,13 @@ impl LocalView {
             opened_session: None,
             opened_title: String::new(),
             history_turns: Vec::new(),
+            transcript_state: crate::tui_conversation::TranscriptState::default(),
             history_cursor: None,
             history_loading: false,
+            history_refreshing: false,
+            history_refresh_failed: false,
+            history_has_older_pages: false,
+            history_next_refresh: std::time::Instant::now() + std::time::Duration::from_secs(5),
             history_bottom: 0,
             send_allowed: false,
             delivery_mode: "readOnly".into(),
@@ -856,6 +1007,11 @@ impl LocalView {
             machine: false,
             machine_sessions: false,
             view_switch_rect: Rect::default(),
+            machine_stats_rect: Rect::default(),
+            machine_details_rect: Rect::default(),
+            machine_session_hits: Vec::new(),
+            machine_follow_selection: false,
+            machine_details: false,
             nodes: Vec::new(),
             nodes_loaded: false,
             remote: None,
@@ -1003,7 +1159,7 @@ impl LocalView {
                         if let Some(index) = self
                             .inventory
                             .as_ref()
-                            .and_then(|v| grouped_rows(visible_rows(&v.rows, &self.query, !self.machine_sessions), &self.collapsed_projects).iter().position(|item| matches!(item, SessionItem::Row(row) if row.id == id)))
+                            .and_then(|v| session_groups(&v.rows, &self.query, &self.collapsed_projects, self.machine_sessions).iter().position(|item| matches!(item, SessionItem::Row(row) if row.id == id)))
                         {
                             self.selected = index;
                             self.open_selected();
@@ -1027,8 +1183,9 @@ impl LocalView {
             && self.remote.as_deref() == Some(node)
             && self.generation == g
         {
+            self.history_turns.clear();
             self.body = match result {
-                Ok(v) => history(&v).unwrap_or_else(|e| e),
+                Ok(v) => match v.as_array() { Some(rows) => { self.history_turns = rows.clone(); String::new() }, None => "Invalid Session history".into() },
                 Err(e) => format!("History unavailable: {}", safe(&e)),
             };
             self.scroll = 0;
@@ -1089,6 +1246,8 @@ impl LocalView {
         self.opened_session = None;
         self.opened_title.clear();
         self.history_turns.clear();
+        self.history_refreshing = false; self.history_refresh_failed = false; self.history_has_older_pages = false;
+        self.transcript_state = Default::default();
         self.history_cursor = None;
         self.send_allowed = false;
         self.delivery_mode = "readOnly".into();
@@ -1116,7 +1275,7 @@ impl LocalView {
             self.set_route(MachineRoute::Lan(id.clone()));
             self.lan_request(
                 id,
-                if self.machine {
+                if self.machine && !self.machine_sessions {
                     LanKind::Usage
                 } else {
                     LanKind::Inventory
@@ -1127,8 +1286,8 @@ impl LocalView {
         } else if let Some((id, _)) = self.nodes.get(index - server_start) {
             let id = id.clone();
             self.set_route(MachineRoute::Server(id.clone()));
-            self.remote_loading = !self.machine;
-            self.action = Some(if self.machine {
+            self.remote_loading = !self.machine || self.machine_sessions;
+            self.action = Some(if self.machine && !self.machine_sessions {
                 LocalAction::Usage(id, false, self.generation)
             } else {
                 LocalAction::Inventory(id, None, self.generation)
@@ -1160,6 +1319,9 @@ impl LocalView {
     pub(crate) fn open_machine_sessions(&mut self) {
         self.machine_sessions = true;
         self.load_sessions();
+        self.machine = true;
+        self.machine_focus = false;
+        self.machine_scroll = 0;
     }
     fn load_sessions(&mut self) {
         self.machine = false;
@@ -1188,7 +1350,7 @@ impl LocalView {
     }
     fn open_selected(&mut self) {
         if !self.draft.is_empty() || self.pending_send { self.pending_status = "Finish or inspect Session draft first".into(); return; }
-        let project = self.inventory.as_ref().and_then(|v| match grouped_rows(visible_rows(&v.rows, &self.query, !self.machine_sessions), &self.collapsed_projects).get(self.selected) { Some(SessionItem::Project(name)) => Some(name.clone()), _ => None });
+        let project = self.inventory.as_ref().and_then(|v| match session_groups(&v.rows, &self.query, &self.collapsed_projects, self.machine_sessions).get(self.selected) { Some(SessionItem::Project(name)) => Some(name.clone()), _ => None });
         if let Some(name) = project {
             if !self.collapsed_projects.remove(&name) { self.collapsed_projects.insert(name); }
             return;
@@ -1196,13 +1358,18 @@ impl LocalView {
         if let Some(row) = self
             .inventory
             .as_ref()
-            .and_then(|v| match grouped_rows(visible_rows(&v.rows, &self.query, !self.machine_sessions), &self.collapsed_projects).get(self.selected) { Some(SessionItem::Row(row)) => Some(*row), _ => None })
+            .and_then(|v| match session_groups(&v.rows, &self.query, &self.collapsed_projects, self.machine_sessions).get(self.selected) { Some(SessionItem::Row(row)) => Some(*row), _ => None })
         {
             self.generation += 1;
             self.remote_loading = false;
+            if self.machine_sessions { self.machine = false; }
             self.opened_session = Some(row.id.clone());
             self.opened_title = format!("{} · {}", single_line(&row.title), single_line(&row.provider));
             self.history_turns.clear();
+            self.history_refreshing = false; self.history_refresh_failed = false; self.history_has_older_pages = false;
+            self.history_next_refresh = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            self.transcript_state = Default::default();
+            self.scroll = 0;
             self.history_cursor = None;
             self.send_allowed = false;
             self.delivery_mode = "readOnly".into();
@@ -1230,6 +1397,28 @@ impl LocalView {
                 let _ = self.work.send(Command::DeliveryOptions(self.generation, row.id.clone()));
             }
         }
+    }
+    /// Re-read only the visible local transcript; this never attaches or resumes a writer.
+    pub(crate) fn refresh_history_if_due(&mut self, visible: bool) {
+        self.refresh_history_at(visible, std::time::Instant::now());
+    }
+    fn refresh_history_at(&mut self, visible: bool, now: std::time::Instant) {
+        if !visible || self.machine || self.picker || self.create.visible
+            || self.route != MachineRoute::Local || self.history_loading
+            || !self.body.is_empty() || self.scroll > 0 || now < self.history_next_refresh { return; }
+        if let Some(id) = self.opened_session.clone() {
+            if self.refresh_work.send(Command::History(self.generation, id, None)).is_ok() {
+                self.history_loading = true; self.history_refreshing = true;
+                self.history_next_refresh = now + std::time::Duration::from_secs(5);
+            }
+        }
+    }
+    fn history_error(&mut self, message: String, background: bool) {
+        if background {
+            self.history_refresh_failed = true;
+            // Node's bounded provider call can outlive an HTTP timeout; do not pile on retries.
+            self.history_next_refresh = std::time::Instant::now() + std::time::Duration::from_secs(125);
+        } else { self.history_turns.clear(); self.body = message; }
     }
     pub(crate) fn update(&mut self) {
         if let Some((id, remote)) = self.create.poll() {
@@ -1320,9 +1509,8 @@ impl LocalView {
                 LanReply::History(id, g, result)
                     if self.route == MachineRoute::Lan(id.clone()) && self.generation == g =>
                 {
-                    self.body = result
-                        .and_then(|v| history(&v))
-                        .unwrap_or_else(|e| format!("LAN history unavailable: {}", safe(&e)));
+                    self.history_turns.clear();
+                    self.body = match result { Ok(v) => match v.as_array() { Some(rows) => { self.history_turns = rows.clone(); String::new() }, None => "Invalid Session history".into() }, Err(e) => format!("LAN history unavailable: {}", safe(&e)) };
                     self.scroll = 0;
                 }
                 _ => {}
@@ -1352,7 +1540,7 @@ impl LocalView {
                         if let Some(index) = self
                             .inventory
                             .as_ref()
-                            .and_then(|v| grouped_rows(visible_rows(&v.rows, &self.query, !self.machine_sessions), &self.collapsed_projects).iter().position(|item| matches!(item, SessionItem::Row(row) if row.id == id)))
+                            .and_then(|v| session_groups(&v.rows, &self.query, &self.collapsed_projects, self.machine_sessions).iter().position(|item| matches!(item, SessionItem::Row(row) if row.id == id)))
                         {
                             self.selected = index;
                             self.open_selected();
@@ -1409,7 +1597,16 @@ impl LocalView {
                             let same_target = self.opened_session.as_deref() == v["pending"]["sessionId"].as_str();
                             if same_target && v["pending"]["text"].as_str() == Some(self.draft.as_str()) { self.draft.clear(); }
                             self.pending_status = if same_target { "Receipt complete" } else { "Other Session complete · draft preserved" }.into();
-                            if same_target { if let Some(id) = self.opened_session.clone() { self.history_loading = true; let _ = self.work.send(Command::History(self.generation, id, None)); } }
+                            // Keep one history request in flight across both workers. The
+                            // periodic read will follow a completed in-flight read; issuing
+                            // another here could let an older snapshot overwrite the newer one.
+                            if same_target && !self.history_loading {
+                                if let Some(id) = self.opened_session.clone() {
+                                    self.history_loading = true;
+                                    self.history_refreshing = true;
+                                    let _ = self.work.send(Command::History(self.generation, id, None));
+                                }
+                            }
                         },
                         Ok(v) => {
                             self.pending_send = true; self.forget_armed = false;
@@ -1435,28 +1632,48 @@ impl LocalView {
                     if g == self.generation && self.route == MachineRoute::Local =>
                 {
                     self.history_loading = false;
+                    let background = std::mem::take(&mut self.history_refreshing);
+                    self.history_next_refresh = std::time::Instant::now() + std::time::Duration::from_secs(5);
                     match result {
                         Ok(v) => {
                             let parsed: Result<pharos_api::SessionHistoryPage, _> = serde_json::from_value(v);
                             match parsed {
                                 Ok(page) if page.capabilities.read_history => {
                                     let mut older = serde_json::to_value(page.turns).ok().and_then(|v| v.as_array().cloned()).unwrap_or_default();
-                                    if cursor.is_some() { older = prepend_history(older, &mut self.history_turns); }
+                                    let mut keep_cursor = false;
+                                    if cursor.is_some() { older = prepend_history(older, &mut self.history_turns); self.history_has_older_pages = true; }
+                                    else if background && self.history_has_older_pages {
+                                        if let Some(index) = older.first().and_then(|first| self.history_turns.iter().position(|t| t["turnId"] == first["turnId"])) {
+                                            let mut prefix = self.history_turns[..index].to_vec(); prefix.extend(older); older = prefix; keep_cursor = index > 0;
+                                        } else { self.history_has_older_pages = false; }
+                                    }
+                                    if cursor.is_none() && self.scroll > 0 {
+                                        let width = self.history_rect.width.saturating_sub(2);
+                                        let count = |rows: &Vec<serde_json::Value>| crate::tui_conversation::Transcript::from_turn_rows(rows).map(|t| t.render(&self.transcript_state, width).line_count).unwrap_or(0);
+                                        self.scroll = self.scroll.saturating_add(count(&older).saturating_sub(count(&self.history_turns)).min(u16::MAX as usize) as u16);
+                                    }
                                     self.history_turns = older;
-                                    self.history_cursor = page.next_cursor;
-                                    self.body = history(&serde_json::Value::Array(self.history_turns.clone())).unwrap_or_else(|e| e);
-                                    if cursor.is_none() { self.scroll = 0; }
+                                    if !keep_cursor { self.history_cursor = page.next_cursor; }
+                                    self.history_refresh_failed = false;
+                                    self.body.clear();
+
                                 }
-                                Ok(_) => { self.body = "History unavailable".into(); }
-                                Err(_) => { self.body = "Invalid history page".into(); }
+                                Ok(_) => self.history_error("History unavailable".into(), background),
+                                Err(_) => self.history_error("Invalid history page".into(), background),
                             }
                         }
-                        Err(e) => { self.body = format!("History unavailable: {}", safe(&e)); }
+                        Err(e) => self.history_error(format!("History unavailable: {}", safe(&e)), background),
                     }
                 }
                 _ => {}
             }
         }
+    }
+    fn preserve_history_top(&mut self, old_top: u16) {
+        let count = crate::tui_conversation::Transcript::from_turn_rows(&self.history_turns)
+            .map(|t| t.render(&self.transcript_state, self.history_rect.width.saturating_sub(2)).line_count).unwrap_or(0);
+        let bottom = count.saturating_sub(usize::from(self.history_rect.height.saturating_sub(2))).min(u16::MAX as usize) as u16;
+        self.scroll = bottom.saturating_sub(old_top); self.history_bottom = bottom;
     }
     pub(crate) fn cancel_pending_forget(&mut self) { self.forget_armed = false; }
     pub(crate) fn handle(&mut self, event: &Event) {
@@ -1469,6 +1686,7 @@ impl LocalView {
             }
             return;
         }
+        if !self.machine && !self.picker && !self.searching && matches!(event, Event::Key(k) if k.kind == KeyEventKind::Press && k.code == KeyCode::F(3)) { let top = self.history_bottom.saturating_sub(self.scroll); self.transcript_state.toggle_all(); self.preserve_history_top(top); return; }
         if self.composer_focus && !self.machine && !self.picker && !self.searching {
             match event {
                 Event::Paste(text) if self.send_allowed && !self.pending_send => { let text = text.replace("\r\n", "\n"); if !text.chars().any(|c| c.is_control() && c != '\n' && c != '\t') && self.draft.len().saturating_add(text.len()) <= 16384 { self.draft.push_str(&text); } },
@@ -1515,7 +1733,20 @@ impl LocalView {
         }
         if let Event::Mouse(mouse) = event {
             let pos = Position::new(mouse.column, mouse.row);
+            if !self.machine && !self.picker && mouse.kind == MouseEventKind::Down(MouseButton::Left) && self.history_rect.inner(ratatui::layout::Margin::new(1,1)).contains(pos) && !self.history_turns.is_empty() {
+                if let Ok(t) = crate::tui_conversation::Transcript::from_turn_rows(&self.history_turns) { let r = t.render(&self.transcript_state, self.history_rect.width.saturating_sub(2)); let row = usize::from(pos.y - self.history_rect.y - 1) + usize::from(self.history_bottom.saturating_sub(self.scroll)); if r.toggle_at(row, &mut self.transcript_state) { let top = self.history_bottom.saturating_sub(self.scroll); self.preserve_history_top(top); return; } }
+            }
             if !self.machine && !self.picker && mouse.kind == MouseEventKind::Down(MouseButton::Left) && self.composer_rect.contains(pos) { self.composer_focus = true; return; }
+            if self.machine && !self.machine_sessions && !self.picker && mouse.kind == MouseEventKind::Down(MouseButton::Left) && self.machine_details_rect.contains(pos) { self.machine_details = !self.machine_details; self.machine_scroll = 0; return; }
+            if self.machine && !self.picker && mouse.kind == MouseEventKind::Down(MouseButton::Left) && self.machine_stats_rect.contains(pos) { self.select_machine(); return; }
+            if self.machine && self.machine_sessions && !self.picker && mouse.kind == MouseEventKind::Down(MouseButton::Left) && self.load_more_rect.contains(pos) && self.remote_cursor.is_some() && !self.remote_loading {
+                self.remote_loading = true;
+                if let Some(id) = self.remote.clone() { self.action = Some(LocalAction::Inventory(id, self.remote_cursor.clone(), self.generation)); }
+                return;
+            }
+            if self.machine && self.machine_sessions && !self.picker && mouse.kind == MouseEventKind::Down(MouseButton::Left) {
+                if let Some((_, index)) = self.machine_session_hits.iter().find(|(rect, _)| rect.contains(pos)).copied() { self.selected = index; self.open_selected(); return; }
+            }
             if !self.picker && mouse.kind == MouseEventKind::Down(MouseButton::Left) && self.view_switch_rect.contains(pos) {
                 if self.machine { self.open_machine_sessions(); }
                 else if self.machine_sessions { self.select_machine(); }
@@ -1565,7 +1796,7 @@ impl LocalView {
                     }
                     return;
                 }
-                MouseEventKind::Down(MouseButton::Left) if self.node_rect.contains(pos) => {
+                MouseEventKind::Down(MouseButton::Left) if !self.machine && self.node_rect.contains(pos) => {
                     self.open_picker();
                     return;
                 }
@@ -1599,7 +1830,7 @@ impl LocalView {
                     let n = self
                         .inventory
                         .as_ref()
-                        .map(|v| grouped_rows(visible_rows(&v.rows, &self.query, !self.machine_sessions), &self.collapsed_projects).len())
+                        .map(|v| session_groups(&v.rows, &self.query, &self.collapsed_projects, self.machine_sessions).len())
                         .unwrap_or(0);
                     if let Some(index) = list_hit(self.rects[2], self.list.offset(), pos, n) {
                         self.searching = false;
@@ -1621,7 +1852,7 @@ impl LocalView {
                     let n = self
                         .inventory
                         .as_ref()
-                        .map(|v| grouped_rows(visible_rows(&v.rows, &self.query, !self.machine_sessions), &self.collapsed_projects).len())
+                        .map(|v| session_groups(&v.rows, &self.query, &self.collapsed_projects, self.machine_sessions).len())
                         .unwrap_or(0);
                     self.selected = self.selected.saturating_add(3).min(n.saturating_sub(1));
                 }
@@ -1683,6 +1914,9 @@ impl LocalView {
                 KeyCode::Home if self.machine_focus => { self.machine_cursor = 0; return; },
                 KeyCode::End if self.machine_focus => { self.machine_cursor = count.saturating_sub(1); return; },
                 KeyCode::Enter if self.machine_focus => { self.pick(self.machine_cursor); return; },
+                KeyCode::Up if !self.machine_focus && self.machine_sessions => { self.selected = self.selected.saturating_sub(1); self.machine_follow_selection = true; return; },
+                KeyCode::Down if !self.machine_focus && self.machine_sessions => { let n = self.inventory.as_ref().map(|v| session_groups(&v.rows, &self.query, &self.collapsed_projects, true).len()).unwrap_or(0); self.selected = self.selected.saturating_add(1).min(n.saturating_sub(1)); self.machine_follow_selection = true; return; },
+                KeyCode::Enter if !self.machine_focus && self.machine_sessions => { self.open_selected(); return; },
                 KeyCode::Up if !self.machine_focus => { self.machine_scroll = self.machine_scroll.saturating_sub(1); return; },
                 KeyCode::Down if !self.machine_focus => { self.machine_scroll = self.machine_scroll.saturating_add(1); return; },
                 _ => {}
@@ -1693,8 +1927,10 @@ impl LocalView {
             return;
         }
         match k.code {
+            KeyCode::Char('d') if self.machine && !self.machine_sessions => { self.machine_details = !self.machine_details; self.machine_scroll = 0; },
             KeyCode::Char('s') if self.machine => self.open_machine_sessions(),
             KeyCode::Char('o') if self.machine_sessions => self.select_machine(),
+            KeyCode::Esc if self.machine_sessions && !self.machine => self.open_machine_sessions(),
             KeyCode::Char('a') if !self.machine && !self.machine_sessions => self.action = Some(LocalAction::OpenMachineSessions),
             KeyCode::Char('n') => {
                 self.open_picker();
@@ -1753,7 +1989,7 @@ impl LocalView {
                 let n = self
                     .inventory
                     .as_ref()
-                    .map(|v| grouped_rows(visible_rows(&v.rows, &self.query, !self.machine_sessions), &self.collapsed_projects).len())
+                    .map(|v| session_groups(&v.rows, &self.query, &self.collapsed_projects, self.machine_sessions).len())
                     .unwrap_or(0);
                 self.selected = self.selected.saturating_add(1).min(n.saturating_sub(1));
             }
@@ -1795,14 +2031,16 @@ impl LocalView {
             let area = columns[1];
             let parts = Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).split(area);
             let header = Layout::horizontal([
-                Constraint::Min(10),
+                Constraint::Min(0),
                 Constraint::Length(12),
-                Constraint::Length(14),
+                Constraint::Length(10),
                 Constraint::Length(8),
             ])
             .split(parts[0]);
             self.view_switch_rect = header[2];
-            frame.render_widget(Paragraph::new("Sessions (s)"), self.view_switch_rect);
+            self.machine_stats_rect = header[1];
+            frame.render_widget(Paragraph::new(" Statistics ").style(if !self.machine_sessions { crate::tui_style::accent().add_modifier(Modifier::REVERSED) } else { crate::tui_style::muted() }), self.machine_stats_rect);
+            frame.render_widget(Paragraph::new(" Sessions ").style(if self.machine_sessions { crate::tui_style::accent().add_modifier(Modifier::REVERSED) } else { crate::tui_style::muted() }), self.view_switch_rect);
             self.create_rect = header[3];
             frame.render_widget(Paragraph::new("[Create]"), self.create_rect);
             self.node_rect = header[0];
@@ -1818,27 +2056,72 @@ impl LocalView {
                     _ => "Local Machine".into(),
                 });
             frame.render_widget(
-                Paragraph::new(format!("{} · Choose (n)", name)),
+                Paragraph::new(truncate_line(&name, usize::from(self.node_rect.width))),
                 self.node_rect,
             );
-            frame.render_widget(Paragraph::new("Refresh (r)"), self.refresh_rect);
-            let title = if self.route != MachineRoute::Local { "Remote Machine" } else { "Local Machine" };
+            // The refresh shortcut remains available even when both tabs are visible.
+            let title = if self.machine_sessions { "Sessions" } else if self.machine_details { "Statistics · Details (d)" } else { "Statistics · Details (d)" };
             frame.render_widget(crate::tui_style::panel(title), parts[1]);
+            self.machine_details_rect = if !self.machine_sessions { Rect::new(parts[1].x.saturating_add(13).min(parts[1].right()), parts[1].y, parts[1].width.saturating_sub(14).min(11), 1) } else { Rect::default() };
             let inner = parts[1].inner(ratatui::layout::Margin::new(1, 1));
-            if let Some(rows) = &self.machine_usage {
-                let viewport = usize::from(inner.height);
-                self.machine_scroll = self.machine_scroll.min(rows.len().saturating_sub(viewport).min(u16::MAX as usize) as u16);
-                crate::tui_style::draw_scrollbar(frame, parts[1], rows.len(), usize::from(self.machine_scroll), viewport);
-                for (offset, row) in rows.iter().skip(usize::from(self.machine_scroll)).take(viewport).enumerate() {
-                    let area = Rect::new(inner.x, inner.y + offset as u16, inner.width.saturating_sub(1), 1);
-                    match row {
-                        crate::tui_machine::UsageRow::Text(text) => frame.render_widget(Paragraph::new(truncate_line(text, usize::from(area.width))), area),
-                        crate::tui_machine::UsageRow::Metric { label, ratio, value } => {
-                            let label = truncate_line(&format!("{label} {value}"), usize::from(area.width));
-                            frame.render_widget(ratatui::widgets::Gauge::default().gauge_style(crate::tui_style::accent()).ratio(*ratio).label(label), area);
+            if self.machine_sessions {
+                self.machine_session_hits.clear();
+                self.load_more_rect = Rect::new(inner.x, inner.y, inner.width, inner.height.min(1));
+                let count = self.inventory.as_ref().map(|v| v.rows.len()).unwrap_or(0);
+                let status = if self.remote_cursor.is_some() { format!("{count} loaded · More (m)") } else { format!("{count} loaded") };
+                frame.render_widget(Paragraph::new(status).style(crate::tui_style::muted()), self.load_more_rect);
+                let inner = Rect::new(inner.x, inner.y.saturating_add(inner.height.min(1)), inner.width, inner.height.saturating_sub(1));
+                let items = self.inventory.as_ref().map(|v| session_groups(&v.rows, &self.query, &self.collapsed_projects, true)).unwrap_or_default();
+                let columns = if inner.width >= 70 { 2usize } else { 1usize };
+                let width = inner.width / columns as u16;
+                let mut display: Vec<(usize, usize, usize, String, bool)> = Vec::new();
+                let mut last_provider = String::new();
+                let mut row = 0usize;
+                let mut column = 0usize;
+                for (index, item) in items.iter().enumerate() {
+                    match item {
+                        SessionItem::Project(name) => {
+                            if column != 0 { row += 1; column = 0; }
+                            display.push((row, 0, index, format!("{} {}", if self.collapsed_projects.contains(name) { "▸" } else { "▾" }, project_label(name)), true));
+                            last_provider.clear();
+                            row += 1;
+                        }
+                        SessionItem::Row(session) => {
+                            if last_provider != session.provider {
+                                if column != 0 { row += 1; column = 0; }
+                                display.push((row, 0, usize::MAX, format!("  {}", single_line(&session.provider)), true));
+                                row += 1;
+                                last_provider = session.provider.clone();
+                            }
+                            display.push((row, column, index, session_label(session, index == self.selected, usize::from(width)), false));
+                            column += 1;
+                            if column == columns { row += 1; column = 0; }
                         }
                     }
                 }
+                let count = row + usize::from(column != 0);
+                self.machine_scroll = self.machine_scroll.min(count.saturating_sub(inner.height as usize).min(u16::MAX as usize) as u16);
+                if std::mem::take(&mut self.machine_follow_selection) && inner.height > 0 {
+                    if let Some((selected_row, _, _, _, _)) = display.iter().find(|(_, _, index, _, _)| *index == self.selected) {
+                        if *selected_row < self.machine_scroll as usize { self.machine_scroll = (*selected_row).min(u16::MAX as usize) as u16; }
+                        else if *selected_row >= self.machine_scroll as usize + inner.height as usize { self.machine_scroll = selected_row.saturating_sub(inner.height as usize - 1).min(u16::MAX as usize) as u16; }
+                    }
+                }
+                for (row, column, index, label, heading) in display {
+                    if row < self.machine_scroll as usize || row >= self.machine_scroll as usize + inner.height as usize { continue; }
+                    let rect = Rect::new(inner.x + column as u16 * width, inner.y + (row - self.machine_scroll as usize) as u16, width, 1);
+                    frame.render_widget(Paragraph::new(label).style(if heading { crate::tui_style::accent() } else { ratatui::style::Style::default() }), rect);
+                    if index != usize::MAX { self.machine_session_hits.push((rect, index)); }
+                }
+                if items.is_empty() { frame.render_widget(Paragraph::new(self.body.as_str()), inner); }
+                crate::tui_style::draw_scrollbar(frame, parts[1], count, self.machine_scroll as usize, inner.height as usize);
+            } else             if let Some(rows) = &self.machine_usage {
+                let viewport = usize::from(inner.height);
+                let content = Rect::new(inner.x, inner.y, inner.width.saturating_sub(1), inner.height);
+                let total = crate::tui_machine::usage_height(rows, content.width, self.machine_details);
+                self.machine_scroll = self.machine_scroll.min(total.saturating_sub(viewport).min(u16::MAX as usize) as u16);
+                crate::tui_machine::draw_usage(frame, content, rows, self.machine_scroll, self.machine_details);
+                crate::tui_style::draw_scrollbar(frame, parts[1], total, usize::from(self.machine_scroll), viewport);
             } else {
                 let p = Paragraph::new(self.machine_body.as_str()).wrap(Wrap { trim: false });
                 let max = p.line_count(inner.width).saturating_sub(usize::from(inner.height)).min(u16::MAX as usize) as u16;
@@ -1871,12 +2154,14 @@ impl LocalView {
         let (draft_rows, cursor_column) = draft_lines(&self.draft, usize::from(panes[1].width.saturating_sub(2)));
         let max_composer = panes[1].height.saturating_sub(4).max(3);
         let composer_height = (draft_rows.len().saturating_add(2).clamp(3, 8) as u16).min(max_composer);
-        let history_parts = Layout::vertical([Constraint::Length(1), Constraint::Min(1), Constraint::Length(composer_height)]).split(panes[1]);
-        self.composer_rect = history_parts[2];
+        let history_parts = Layout::vertical([Constraint::Length(1), Constraint::Min(1), Constraint::Length(1), Constraint::Length(composer_height)]).split(panes[1]);
+        self.composer_rect = history_parts[3];
+        let usage = crate::tui_context::ContextUsage::from_turns(&serde_json::Value::Array(self.history_turns.clone()));
+        if let Some(ratio) = usage.ratio() { frame.render_widget(Gauge::default().ratio(ratio).label(usage.label()).gauge_style(crate::tui_style::accent()), history_parts[2]); } else { frame.render_widget(Paragraph::new(usage.label()).style(crate::tui_style::muted()), history_parts[2]); }
         let composer_title = if self.pending_send { "Pending · Ctrl-G" } else if self.send_allowed && self.route == MachineRoute::Local && self.delivery_mode == "nativeQueue" { "Native queue · Enter" } else if self.send_allowed && self.route == MachineRoute::Local { "Message · Enter" } else { "Read only" };
         let visible_height = usize::from(self.composer_rect.height.saturating_sub(2));
         let offset = draft_rows.len().saturating_sub(visible_height);
-        let composer = Paragraph::new(draft_rows.iter().skip(offset).cloned().collect::<Vec<_>>().join("\n")).block(crate::tui_style::panel(composer_title).border_style(if self.composer_focus { crate::tui_style::accent() } else { crate::tui_style::muted() }));
+        let composer = Paragraph::new(draft_rows.iter().skip(offset).cloned().collect::<Vec<_>>().join("\n")).block(crate::tui_style::input_panel(composer_title).border_style(if self.composer_focus { crate::tui_style::accent() } else { crate::tui_style::muted() }));
         frame.render_widget(composer, self.composer_rect);
         if self.composer_focus && visible_height > 0 && self.composer_rect.width > 2 {
             frame.set_cursor_position(Position::new(self.composer_rect.x + 1 + cursor_column.min(usize::from(self.composer_rect.width.saturating_sub(3))) as u16, self.composer_rect.y + 1 + draft_rows.len().saturating_sub(1 + offset) as u16));
@@ -1909,7 +2194,7 @@ impl LocalView {
         frame.render_widget(Paragraph::new("[Create]"), self.create_rect);
         frame.render_widget(
             Paragraph::new(self.query.as_str()).block(
-                crate::tui_style::panel(
+                crate::tui_style::input_panel(
                     match (self.searching, self.remote.is_some()) {
                         (true, true) => "Search loaded · Esc",
                         (false, true) => "Search loaded · /",
@@ -1923,7 +2208,7 @@ impl LocalView {
         let rows = self
             .inventory
             .as_ref()
-            .map(|v| grouped_rows(visible_rows(&v.rows, &self.query, !self.machine_sessions), &self.collapsed_projects))
+            .map(|v| session_groups(&v.rows, &self.query, &self.collapsed_projects, self.machine_sessions))
             .unwrap_or_default();
         let items: Vec<_> = rows
             .iter()
@@ -1941,7 +2226,10 @@ impl LocalView {
         );
         crate::tui_style::draw_scrollbar(frame, left[2], rows.len(), self.list.offset(), usize::from(left[2].height.saturating_sub(2)));
         let detail_title = if self.opened_title.is_empty() { "History".to_string() } else { self.opened_title.clone() };
-        let p = Paragraph::new(self.body.as_str())
+        let detail_title = if self.history_refresh_failed { format!("{detail_title} · Refresh failed") } else { detail_title };
+        let transcript = crate::tui_conversation::Transcript::from_turn_rows(&self.history_turns).ok().map(|t| t.render(&self.transcript_state, self.history_rect.width.saturating_sub(2)));
+        let text = if !self.body.is_empty() { ratatui::text::Text::from(self.body.clone()) } else { transcript.map(|r| r.text).unwrap_or_default() };
+        let p = Paragraph::new(text)
             .wrap(Wrap { trim: false })
             .block(crate::tui_style::panel(&detail_title));
         let count = p
@@ -1951,6 +2239,7 @@ impl LocalView {
             .saturating_sub(self.history_rect.height.saturating_sub(2) as usize)
             .min(u16::MAX as usize) as u16;
         self.history_bottom = bottom;
+        self.scroll = self.scroll.min(bottom);
         frame.render_widget(
             p.scroll((bottom.saturating_sub(self.scroll), 0)),
             self.history_rect,
@@ -2000,7 +2289,7 @@ impl LocalView {
                     .map(|(i, line)| ListItem::new(line).style(if i == self.picker_selected { crate::tui_style::accent().add_modifier(Modifier::REVERSED) } else { ratatui::style::Style::default() }))
                     .collect::<Vec<_>>(),
             )
-            .block(crate::tui_style::panel("Machine")),
+            .block(crate::tui_style::dialog("Machine")),
             self.picker_rect,
         );
     }
