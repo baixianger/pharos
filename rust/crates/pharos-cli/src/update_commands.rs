@@ -264,12 +264,8 @@ fn execute(args: &[String]) -> Result<Value, String> {
     let (mut lease, mut service) = match plan.take().map(Ok).unwrap_or_else(|| preflight(&state)) {
         Ok(plan) => plan, Err(reason) => return Ok(json!({"status":"deferred","reason":reason})),
     };
-    // A stopped daemon does not establish which Node data directory it owned.
-    // Until that service configuration can be verified, do not install a
-    // binary that may require a newer on-disk schema.
-    if service.is_none() {
-        return Ok(json!({"status":"deferred","reason":"Stopped Node data directory cannot be verified; no package or database was changed"}));
-    }
+    // An offline installation can update without opening an unverified data
+    // directory. Its service helper prepares the store on the next startup.
     // Resolve ownership, paths and script bytes before stopping any service.
     let mut command = state.manager.upgrade(&state.root);
     if state.manager == Manager::Shell {
@@ -338,9 +334,10 @@ fn execute(args: &[String]) -> Result<Value, String> {
         verify_package_binary(&updated.root)?;
         let probe=Command::new(&state.entrypoint).arg("--version").env("PHAROS_NO_UPDATE_CHECK","1").output().map_err(|_|"Updated executable could not run")?;
         if !probe.status.success() || String::from_utf8_lossy(&probe.stdout).trim() != format!("pharos {}",updated.version) { return Err("Updated executable did not confirm its installed version".into()); }
-        let home = &service.as_ref().ok_or("Node data directory cannot be verified")?.home;
-        migration_attempted = true;
-        crate::update_service::prepare_store(&state.entrypoint, home)?;
+        if let Some(service) = service.as_ref() {
+            migration_attempted = true;
+            crate::update_service::prepare_store(&state.entrypoint, &service.home)?;
+        }
         compatible = true;
         Ok(json!({"status":"updated","version":updated.version,"installManager":state.manager.name(),"nodeService":if service.is_some(){"restarted"}else{"unchanged"}}))
     })();

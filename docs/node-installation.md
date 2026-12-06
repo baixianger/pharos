@@ -46,6 +46,8 @@ Older 2.0.4 clients check upgrades with `pharos update --check`. Their updater c
 
 Version 2.0.8 provides managed-service handoff on macOS. Real shell launchd and Homebrew upgrades verified the running executable, unchanged identity and service configuration, and authenticated Server heartbeat. Shell installation failure after stopping restored the original service; a subsequent retry succeeded. Once both the installed CLI and Node support this protocol, the routine entry is:
 
+When a newer Node first starts with a version 4 lifecycle database, its service helper prepares version 5 before starting the daemon. It retains a separate version 4 backup in the Node runtime directory. An active old Node or a failed migration prevents startup; inspect `node.log` and preserve the database and backup before recovery. Older binaries cannot read the migrated store, so rollback requires restoring its matching backup while the Node is stopped.
+
 ```sh
 pharos update --check
 pharos update
