@@ -14,6 +14,14 @@ use std::{
 };
 use tower::ServiceExt;
 
+#[test]
+fn standard_service_device_path_uses_node_home_and_xdg() {
+    let data = std::path::Path::new("/fixture/runtime");
+    assert_eq!(device_path_for(data, None, Some("/fixture".into()), None), PathBuf::from("/fixture/config/pharos/node/device.json"));
+    assert_eq!(device_path_for(data, None, None, Some("/fixture/config".into())), PathBuf::from("/fixture/config/pharos/node/device.json"));
+    assert_eq!(device_path_for(data, Some("/fixture/custom".into()), Some("/fixture".into()), None), PathBuf::from("/fixture/custom"));
+}
+
 #[tokio::test]
 async fn owner_machine_resolution_requires_binding_origin_and_live_node() {
     let tmp = tempfile::tempdir().unwrap();
@@ -54,8 +62,6 @@ async fn owner_machine_resolution_requires_binding_origin_and_live_node() {
     let remote_task = tokio::spawn(async move { axum::serve(listener, remote).await.unwrap() });
     let device_path = tmp.path().join("device.json");
     let device = serde_json::json!({"bindingVersion":1,"base":format!("{server_origin}/"),"origin":server_origin,"tenant":"tenant","nodeId":node_id,"localNodeId":local_id,"credential":"synthetic-node"});
-    std::fs::write(&device_path, device.to_string()).unwrap();
-    std::fs::set_permissions(&device_path, std::fs::Permissions::from_mode(0o600)).unwrap();
     std::fs::create_dir(tmp.path().join("state")).unwrap();
     let node = pharos_http::build_node_state(pharos_http::NodeOptions {
         data_dir: tmp.path().join("state"),
@@ -114,6 +120,18 @@ async fn owner_machine_resolution_requires_binding_origin_and_live_node() {
             records.push(serde_json::json!({"operationId":"resolveNodeDirectoryNode","status":$expected.as_u16(),"cacheControl":"no-store","request":null,"response":value}));
         }}
     }
+    // A standard composition with no explicit device path still mounts the
+    // route, and owner authentication is enforced before looking up identity.
+    let standard = with_node_owner_directory_auth(
+        compose_hosted_directory(pharos_http::node_router(node.clone()), node.clone(), tmp.path(), &identity,
+            None, None, None, None, None).unwrap(),
+        crate::AuthToken::new("owner-secret").unwrap(),
+    );
+    assert_eq!(standard.oneshot(request(None, None, body.clone())).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+    // The same daemon/router starts unpaired and observes enrollment later.
+    check_error!(app.clone().oneshot(request(Some("Bearer owner-secret"), Some("https://app.example"), body.clone())).await.unwrap(), StatusCode::FORBIDDEN);
+    std::fs::write(&device_path, device.to_string()).unwrap();
+    std::fs::set_permissions(&device_path, std::fs::Permissions::from_mode(0o600)).unwrap();
     let response = unconfigured
         .oneshot(request(
             Some("Bearer owner-secret"),
@@ -202,6 +220,10 @@ async fn owner_machine_resolution_requires_binding_origin_and_live_node() {
     let successful: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(successful, serde_json::json!({"localNodeId":local_id}));
     records.push(serde_json::json!({"operationId":"resolveNodeDirectoryNode","status":200,"cacheControl":"no-store","request":serde_json::from_str::<serde_json::Value>(&body).unwrap(),"response":successful}));
+    std::fs::remove_file(&device_path).unwrap();
+    check_error!(app.clone().oneshot(request(Some("Bearer owner-secret"), Some("https://app.example"), body.clone())).await.unwrap(), StatusCode::FORBIDDEN);
+    std::fs::write(&device_path, device.to_string()).unwrap();
+    std::fs::set_permissions(&device_path, std::fs::Permissions::from_mode(0o600)).unwrap();
     let no_owner = Request::get(format!("/api/v1/machines/{local_id}/usage"))
         .body(Body::empty())
         .unwrap();

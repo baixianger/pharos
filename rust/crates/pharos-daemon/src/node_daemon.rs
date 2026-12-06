@@ -364,13 +364,16 @@ async fn run_with_lease(
 fn lan_device_path(data_dir: &Path) -> PathBuf {
     // The installer sets XDG_CONFIG_HOME (Unix) / PHAROS_NODE_HOME (Windows).
     // An explicit hosted binding takes precedence; no credential bytes enter argv.
-    if let Some(path) = std::env::var_os("PHAROS_NODE_DEVICE_FILE") {
+    device_path_for(data_dir, std::env::var_os("PHAROS_NODE_DEVICE_FILE"), std::env::var_os("PHAROS_NODE_HOME"), std::env::var_os("XDG_CONFIG_HOME"))
+}
+fn device_path_for(data_dir: &Path, device: Option<std::ffi::OsString>, home: Option<std::ffi::OsString>, xdg: Option<std::ffi::OsString>) -> PathBuf {
+    if let Some(path) = device {
         return PathBuf::from(path);
     }
-    if let Some(root) = std::env::var_os("PHAROS_NODE_HOME") {
+    if let Some(root) = home {
         return PathBuf::from(root).join("config/pharos/node/device.json");
     }
-    if let Some(root) = std::env::var_os("XDG_CONFIG_HOME") {
+    if let Some(root) = xdg {
         return PathBuf::from(root).join("pharos/node/device.json");
     }
     data_dir.parent().unwrap_or(data_dir).join("config/pharos/node/device.json")
@@ -588,17 +591,19 @@ fn compose_hosted_directory(
     if legacy_mapping_path.is_some() {
         return Err("single-file directory grants require explicit import into PHAROS_NODE_DIRECTORY_GRANT_DIR".into());
     }
-    if hitl_path.is_some() || mapping_path.is_some() || device_path.is_some() {
+    let current_device = device_path.as_ref().map(PathBuf::from).unwrap_or_else(|| lan_device_path(data_dir));
+    let machine_router = pharos_http::node_directory_mapping::owner_node_router_dynamic(
+        state.clone(), pharos_http::node_lan_authority::LanIdentity {
+            device_path: current_device,
+            data_dir: data_dir.to_owned(),
+            local_node_id: identity.device_id.clone(),
+        },
+    )?.layer(axum::middleware::from_fn_with_state(browser_origin, require_machine_origin));
+    router = router.merge(machine_router);
+    if hitl_path.is_some() || mapping_path.is_some() {
         let device_path =
             device_path.ok_or("hosted Node binding requires PHAROS_NODE_DEVICE_FILE")?;
         let binding = hosted_enrollment(data_dir, identity, device_path.into())?;
-        let machine_router =
-            pharos_http::node_directory_mapping::owner_node_router(state.clone(), binding.clone())?
-                .layer(axum::middleware::from_fn_with_state(
-                    browser_origin,
-                    require_machine_origin,
-                ));
-        router = router.merge(machine_router);
         if let Some(path) = hitl_path {
             router = router.merge(pharos_http::node_hitl_grants::owner_bridge_scoped(
                 state.clone(),
