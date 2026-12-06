@@ -47,8 +47,26 @@ pub(super) struct CheckedTenant { db: DatabaseConnection, tenant: String, org: S
 // This constructor is intentionally test-only until the independently reviewed
 // fixed-catalog initializer can mint the capability. It is never Host wiring.
 pub(super) fn business_v7_measured_gate()->Result<()> {if super::measured_pg::business() {Ok(())} else {Err(Error::MissingCapability)}} // v8 catalog has not been measured
-#[cfg(test)]
 impl CheckedTenant {
+    pub(super) async fn message_author_names(&self, a:&Actor, ids:&[String])->Result<std::collections::HashMap<String,String>> {
+        if ids.is_empty() { return Ok(Default::default()); }
+        if ids.len()>100 || ids.iter().any(|id|!valid(id)) { return Err(Error::Invalid); }
+        let encoded=serde_json::to_string(ids).map_err(|_|Error::Invalid)?;
+        with_tx!(self,tx,{
+            self.authorize(tx,a).await?;
+            let rows=tx.query_all_raw(stmt("SELECT m.message_id,m.channel_id,u.name FROM pharos_business.messages m JOIN pharos_business.channel_members cm ON cm.tenant_id=m.tenant_id AND cm.channel_id=m.channel_id AND cm.principal_id=m.author_principal AND cm.membership_id=m.author_membership AND cm.active JOIN pharos_identity.member im ON im.id=m.author_membership AND im.\"organizationId\"=$2 AND im.\"userId\"=m.author_principal JOIN pharos_identity.\"user\" u ON u.id=m.author_principal WHERE m.tenant_id=$1 AND m.message_id IN (SELECT json_array_elements_text($3::json)) AND im.role IN ('owner','admin','member') AND m.author_kind='human' AND m.author_actor_id=m.author_principal AND m.author_session_ref IS NULL AND (SELECT count(*) FROM pharos_identity.member x WHERE x.\"organizationId\"=$2 AND x.\"userId\"=m.author_principal)=1",vec![self.tenant.clone().into(),self.org.clone().into(),encoded.into()])).await.map_err(|_|Error::Unavailable)?;
+            let mut names=std::collections::HashMap::new();
+            let mut authorized_channel:Option<String>=None;
+            for row in rows {
+                let channel:String=row.try_get("","channel_id").map_err(|_|Error::Unavailable)?;
+                if let Some(expected)=&authorized_channel {if expected!=&channel{return Err(Error::Denied)}} else {self.channel(tx,a,&channel).await?;authorized_channel=Some(channel);}
+                let name:String=row.try_get("","name").map_err(|_|Error::Unavailable)?;
+                if !name.trim().is_empty() {names.insert(row.try_get("","message_id").map_err(|_|Error::Unavailable)?,name);}
+            }
+            Ok(names)
+        })
+    }
+    #[cfg(test)]
     pub(super) fn test_only(db: DatabaseConnection, tenant: &str, org: &str, nonce: &str) -> Self {
         Self { db, tenant: tenant.into(), org: org.into(), nonce: nonce.into(), session:None }
     }

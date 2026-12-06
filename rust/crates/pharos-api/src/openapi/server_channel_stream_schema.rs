@@ -4,6 +4,7 @@ use serde_json::{json, Value};
 pub(super) fn install(doc: &mut Value) {
     let schemas = doc["components"]["schemas"].as_object_mut().unwrap();
     schemas.insert("HostedMessageAuthor".into(), json!({"allOf":[{"$ref":"#/components/schemas/HostedActor"},{"type":"object","required":["origin","homeTenantId"],"properties":{"origin":{"enum":["local","guest"]},"homeTenantId":{"type":["string","null"]}},"oneOf":[{"properties":{"origin":{"const":"local"},"homeTenantId":{"type":"null"}}},{"properties":{"origin":{"const":"guest"},"homeTenantId":{"type":"string"},"sessionRef":{"type":"null"}}}]}]}));
+    schemas["HostedMessageAuthor"]["allOf"][1]["properties"]["displayName"] = json!({"type":"string","minLength":1});
     // Messages carry provenance; membership actors use the unchanged HostedActor.
     if let Some(message) = schemas.get_mut("HostedMessage") {
         message["properties"]["author"] =

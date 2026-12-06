@@ -397,7 +397,7 @@ impl WriteTenant for LedgerTenant {
             && page.window.is_none()
         {
             let rows = self.scope.messages(thread).await.map_err(business_error)?;
-            return Ok(json!({"messages":rows.into_iter().map(message_json).collect::<Vec<_>>()}));
+            return Ok(json!({"messages":named_messages(&self.scope,rows).await}));
         }
         let limit = page.limit.unwrap_or(50);
         if !(1..=100).contains(&limit)
@@ -423,7 +423,7 @@ impl WriteTenant for LedgerTenant {
         } else {
             None
         };
-        let messages = rows.into_iter().map(message_json).collect::<Vec<_>>();
+        let messages = named_messages(&self.scope,rows).await;
         Ok(if latest {
             json!({"messages":messages,"previousCursor":cursor})
         } else {
@@ -443,15 +443,17 @@ impl WriteTenant for LedgerTenant {
         Ok(json!({"id":x.id,"channelId":x.channel_id,"title":x.title,"rootMessageId":x.root_message_id}))
     }
     async fn message(&self, key: &str, thread: &str, body: &str, reply: Option<&str>) -> Result<Value, Response> {
-        self.scope
-            .send_thread_reply(key, thread, body, reply)
-            .await
-            .map_err(business_error)
-            .map(message_json)
+        let row=self.scope.send_thread_reply(key, thread, body, reply).await.map_err(business_error)?;
+        Ok(named_messages(&self.scope,vec![row]).await.remove(0))
     }
 }
 fn message_json(x: pharos_server::business::BusinessMessage) -> Value {
     json!({"id":x.id,"threadId":x.thread_id,"author":{"kind":x.author.kind,"actorId":x.author.actor_id,"ownerPrincipalId":x.author.owner_principal_id,"sessionRef":x.author.session_ref,"origin":x.author.origin,"homeTenantId":x.author.home_tenant_id},"body":x.body,"replyToMessageId":x.reply_to_message_id,"createdAtMs":x.created_at_ms})
+}
+async fn named_messages(scope:&BusinessScope, rows:Vec<pharos_server::business::BusinessMessage>)->Vec<Value> {
+    let ids=rows.iter().map(|m|m.id.clone()).collect::<Vec<_>>();
+    let names=scope.message_author_names(&ids).await.unwrap_or_default();
+    rows.into_iter().map(|m|{let name=names.get(&m.id);let mut v=message_json(m);if let Some(name)=name {v["author"]["displayName"]=json!(name)}v}).collect()
 }
 pub(super) struct PgWrites {
     pub(super) authority: pharos_server::identity::PgSessionAuthority,
