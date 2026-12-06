@@ -24,6 +24,7 @@ mod tui_cloud_auth;
 mod tui_local_node;
 mod tui_local_view;
 mod tui_machine;
+mod tui_status;
 mod tui_remote;
 mod tui_style;
 mod tui_layout;

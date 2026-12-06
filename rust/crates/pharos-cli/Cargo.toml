@@ -46,6 +46,7 @@ getrandom = "0.3"
 serde = { workspace = true }
 serde_json = { workspace = true }
 time = { workspace = true }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 ureq = { version = "2.12", features = ["json"] }
 url = "2"
 libc = "0.2"
