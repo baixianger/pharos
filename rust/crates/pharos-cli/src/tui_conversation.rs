@@ -10,6 +10,13 @@ use std::collections::HashSet;
 #[derive(Default)]
 pub(crate) struct Transcript {
     blocks: Vec<Block>,
+    kind: TranscriptKind,
+}
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum TranscriptKind {
+    #[default]
+    Chat,
+    Coding,
 }
 struct Block {
     id: String,
@@ -97,7 +104,7 @@ fn author_title(message: &Value) -> String {
     let role = field(message, "role");
     let kind = field(author, "kind");
     if matches!(role, "user" | "human") {
-        return "👤 You".into();
+        return "You".into();
     }
     let actor_id = field(author, "actorId");
     let name = [
@@ -120,16 +127,7 @@ fn author_title(message: &Value) -> String {
     } else {
         "Member"
     };
-    let avatars = ["🟦", "🟩", "🟪", "🟧", "🟨", "🟥", "🔷", "🔶"];
-    let icon = if actor_id.is_empty() {
-        if is_agent { "🤖" } else { "👤" }
-    } else {
-        let hash = actor_id.bytes().fold(0xcbf29ce484222325u64, |h, b| {
-            (h ^ u64::from(b)).wrapping_mul(0x100000001b3)
-        });
-        avatars[(hash % avatars.len() as u64) as usize]
-    };
-    format!("{} {}", icon, name.as_deref().unwrap_or(fallback))
+    name.unwrap_or_else(|| fallback.to_owned())
 }
 fn add(blocks: &mut Vec<Block>, id: String, title: &str, body: &str, fold: bool) {
     blocks.push(Block {
@@ -183,22 +181,33 @@ impl Transcript {
                                         .as_str()
                                         .map(str::to_owned)
                                         .unwrap_or_else(|| v.to_string());
-                                    details.push_str(&format!("{k}: {s}\n"));
+                                    let label = match k {
+                                        "input" => "Input",
+                                        "output" => "Output",
+                                        "diff" => "Changes",
+                                        "error" => "Error",
+                                        "exitCode" => "Exit code",
+                                        _ => k,
+                                    };
+                                    if !details.is_empty() {
+                                        details.push('\n');
+                                    }
+                                    details.push_str(&format!("{label}:\n{s}\n"));
                                 }
                             }
                             let name = field(p, "name");
-                            let status = field(p, "status");
-                            add(
-                                &mut blocks,
-                                key,
-                                &format!(
-                                    "Tool: {} {}",
-                                    if name.is_empty() { "unknown" } else { name },
-                                    status
-                                ),
-                                &details,
-                                true,
-                            );
+                            let name = if name.is_empty() { "Tool" } else { name };
+                            let status = match field(p, "status") {
+                                "preparing" => Some("Preparing"),
+                                "running" => Some("Running"),
+                                "completed" => Some("Done"),
+                                "failed" => Some("Failed"),
+                                "interrupted" => Some("Interrupted"),
+                                _ => None,
+                            };
+                            let title =
+                                status.map_or_else(|| name.to_owned(), |s| format!("{name} · {s}"));
+                            add(&mut blocks, key, &title, &details, true);
                         }
                         "error" => add(&mut blocks, key, "Error", field(p, "message"), false),
                         _ => {}
@@ -212,7 +221,10 @@ impl Transcript {
                 }
             }
         }
-        Ok(Self { blocks })
+        Ok(Self {
+            blocks,
+            kind: TranscriptKind::Coding,
+        })
     }
     pub(crate) fn from_messages(value: &Value) -> Result<Self, String> {
         Self::from_message_rows(value.as_array().ok_or("Invalid messages")?)
@@ -231,7 +243,10 @@ impl Transcript {
                 add(&mut blocks, id, &title, body, false);
             }
         }
-        Ok(Self { blocks })
+        Ok(Self {
+            blocks,
+            kind: TranscriptKind::Chat,
+        })
     }
     pub(crate) fn render(&self, state: &TranscriptState, width: u16) -> RenderedTranscript {
         let mut lines = Vec::new();
@@ -244,17 +259,24 @@ impl Transcript {
             }
             let title = if b.fold {
                 format!("{} {}", if state.open(&b.id) { "▾" } else { "▸" }, b.title)
+            } else if self.kind == TranscriptKind::Coding {
+                match b.title.as_str() {
+                    "You" => "› You".to_owned(),
+                    "Agent" => "● Agent".to_owned(),
+                    "Error" => "! Error".to_owned(),
+                    _ => b.title.clone(),
+                }
             } else {
                 b.title.clone()
             };
             let head = Line::styled(
                 title,
-                if b.fold {
-                    crate::tui_style::reasoning()
-                } else if matches!(b.title.as_str(), "You" | "user" | "human" | "👤 You") {
-                    crate::tui_style::user()
-                } else if b.title == "Error" {
+                if b.title == "Error" {
                     crate::tui_style::error()
+                } else if b.fold {
+                    crate::tui_style::reasoning()
+                } else if matches!(b.title.as_str(), "You" | "user" | "human") {
+                    crate::tui_style::user()
                 } else {
                     Style::default().add_modifier(Modifier::BOLD)
                 },
@@ -562,6 +584,48 @@ mod tests {
         assert_eq!(visible.matches(id).count(), 1);
         assert!(visible.contains("明明"));
         assert!(visible.contains("You"));
+    }
+    #[test]
+    fn coding_stream_preserves_order_and_real_tool_details() {
+        let t = Transcript::from_turns(&json!([{"turnId":"one","parts":[
+            {"type":"userText","text":"Fix this"},
+            {"type":"reasoning","text":"Inspect first"},
+            {"type":"toolCall","callId":"t","name":"read","status":"running","input":"src/main.rs","output":"partial"},
+            {"type":"text","text":"Working on it"},
+            {"type":"error","message":"Could not read"}
+        ]}])).unwrap();
+        let mut state = TranscriptState::default();
+        state.toggle_all();
+        let rendered = format!("{:?}", t.render(&state, 80).text);
+        let markers = [
+            "Fix this",
+            "Inspect first",
+            "read · Running",
+            "src/main.rs",
+            "partial",
+            "Working on it",
+            "Could not read",
+        ];
+        let mut previous = 0;
+        for marker in markers {
+            let index = rendered
+                .find(marker)
+                .unwrap_or_else(|| panic!("missing {marker}: {rendered}"));
+            assert!(index >= previous, "out of order: {rendered}");
+            previous = index;
+        }
+        assert_eq!(t.kind, TranscriptKind::Coding);
+    }
+    #[test]
+    fn partial_markdown_and_updated_output_remain_visible() {
+        let partial = Transcript::from_turns(
+            &json!([{"turnId":"one","parts":[{"type":"text","text":"```rust\nlet value ="}]}]),
+        )
+        .unwrap();
+        let completed = Transcript::from_turns(&json!([{"turnId":"one","parts":[{"type":"text","text":"```rust\nlet value = 42;\n```"}]}])).unwrap();
+        let state = TranscriptState::default();
+        assert!(format!("{:?}", partial.render(&state, 20).text).contains("let value ="));
+        assert!(format!("{:?}", completed.render(&state, 20).text).contains("let value = 42;"));
     }
     #[test]
     fn toggle_all_is_reversible() {
