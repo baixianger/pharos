@@ -34,7 +34,7 @@ Pharos 的三家 adapter 已存在，与“它们的外部历史已接入新 TUI
 
 ### Claude 本机历史投影（2026-12-06，开发中）
 
-按源路径、native UUID 和 workspace 校验后只读 JSONL；沿 `parentUuid` 选择最近主链终点，跳过尾部非消息，compact 不跟 `logicalParentUuid`。选支参考 [Anthropic 官方 SDK 实现](https://github.com/anthropics/claude-agent-sdk-python/blob/main/src/claude_agent_sdk/_internal/sessions.py)；本实现不包含 SDK 的并行工具结果重建，也不显示工具或思考内容，不声称完整历史。断链、异常或无法验证来源时拒绝读取。
+按源路径、native UUID 和首个记录的 workspace 校验后只读 JSONL；后续消息的工作目录允许变化，不会据此读取其他路径；沿 `parentUuid` 选择最近主链终点，跳过尾部非消息，compact 不跟 `logicalParentUuid`。选支参考 [Anthropic 官方 SDK 实现](https://github.com/anthropics/claude-agent-sdk-python/blob/main/src/claude_agent_sdk/_internal/sessions.py)；本实现不包含 SDK 的并行工具结果重建，也不显示工具或思考内容，不声称完整历史。断链、异常或无法验证来源时拒绝读取。
 
 单次读取上限 32 MiB、单行 1 MiB、100000 条记录；文件变化后重新扫描，不是增量读取。连续分页复用一份内存快照；文件变化后旧 cursor 失效，Unix 文件身份包含 device/inode/时间，其他平台身份检查为 best effort。历史读取不赋予发送或恢复能力。
 

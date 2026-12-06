@@ -179,7 +179,10 @@ fn scan(
             }
             verified_id = true;
         }
-        if let Some(dir) = v.get("cwd").and_then(Value::as_str) {
+        // The first recorded workspace binds this transcript to discovery.
+        // Later cwd values are per-message working directories and can change
+        // during the same Claude conversation.
+        if !verified_cwd && let Some(dir) = v.get("cwd").and_then(Value::as_str) {
             if Path::new(dir).canonicalize().ok().as_deref() != Some(cwd) {
                 return Err("Claude transcript workspace mismatch");
             }
@@ -444,6 +447,72 @@ mod tests {
         fs::create_dir(&other).unwrap();
         fs::write(&file, record("u", None, "user", &id, &other)).unwrap();
         assert!(page_in(&home, &file, &id, cwd.to_str().unwrap(), "s", None, 10).is_err());
+    }
+    #[test]
+    fn later_working_directory_changes_do_not_break_bound_history() {
+        let (d, home, file, id) = fixture();
+        let cwd = d.path().join("workspace");
+        let other = d.path().join("later");
+        fs::create_dir(&other).unwrap();
+        let first = record("u1", None, "user", &id, &cwd);
+        let later = record("a1", Some("u1"), "assistant", &id, &other);
+        fs::write(&file, format!("{first}\n{later}\n")).unwrap();
+        let (page, _) = page_in(&home, &file, &id, cwd.to_str().unwrap(), "s", None, 10).unwrap();
+        assert_eq!(
+            page.iter().map(|t| t.turn_id.as_str()).collect::<Vec<_>>(),
+            ["u1", "a1"]
+        );
+        assert!(page_in(&home, &file, &id, other.to_str().unwrap(), "s", None, 10).is_err());
+    }
+    #[test]
+    fn forged_source_outside_claude_root_is_rejected() {
+        let (d, home, file, id) = fixture();
+        let cwd = d.path().join("workspace");
+        let external = d.path().join(format!("{id}.jsonl"));
+        fs::write(&external, record("u", None, "user", &id, &cwd)).unwrap();
+        assert!(page_in(&home, &external, &id, cwd.to_str().unwrap(), "s", None, 10).is_err());
+        let wrong = home
+            .join("projects/test-project")
+            .join(format!("{}.jsonl", uuid::Uuid::new_v4()));
+        fs::write(&wrong, record("u", None, "user", &id, &cwd)).unwrap();
+        assert!(page_in(&home, &wrong, &id, cwd.to_str().unwrap(), "s", None, 10).is_err());
+        let _ = file;
+    }
+    #[test]
+    #[ignore = "requires explicitly selected private Claude samples"]
+    fn real_multi_cwd_samples_readonly() {
+        let path = std::env::var("PHAROS_CLAUDE_MULTI_CWD_SAMPLES").unwrap();
+        let samples: Vec<Value> = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        let mut ok = 0;
+        let mut failed = 0;
+        for v in &samples {
+            match page(
+                Path::new(v["transcript"].as_str().unwrap()),
+                v["nativeSessionId"].as_str().unwrap(),
+                v["cwd"].as_str().unwrap(),
+                "sample",
+                None,
+                2,
+            ) {
+                Ok((turns, _)) if !turns.is_empty() => ok += 1,
+                Ok(_) => {
+                    eprintln!("sample outcome: empty");
+                    failed += 1;
+                }
+                Err(reason) => {
+                    eprintln!("sample outcome: {reason}");
+                    failed += 1;
+                }
+            }
+        }
+        eprintln!(
+            "multi-cwd samples: total={} readable={} unavailable={}",
+            samples.len(),
+            ok,
+            failed
+        );
+        assert!(!samples.is_empty());
+        assert!(ok > 0);
     }
     #[test]
     fn team_message_ancestor_fails_closed() {
