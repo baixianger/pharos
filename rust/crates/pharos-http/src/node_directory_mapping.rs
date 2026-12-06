@@ -169,7 +169,8 @@ pub fn owner_router(
             client,
         })))
 }
-/// The caller must wrap this route with owner bearer and exact Origin checks.
+/// The caller must enforce owner bearer and the configured browser-Origin policy:
+/// native owner calls omit Origin only when no browser bridge is configured.
 /// This route does not use or require a Session grant directory.
 pub fn owner_node_router(node: NodeState, enrollment: VerifiedEnrollment) -> Result<Router, String> {
     if enrollment.signing_snapshot.is_none() { return Err("missing verified signing identity".into()); }
@@ -183,7 +184,7 @@ pub fn owner_node_router(node: NodeState, enrollment: VerifiedEnrollment) -> Res
         .with_state(Arc::new(Context { node, map_dir: PathBuf::new(), enrollment, client })))
 }
 /// Resolve the current enrollment on every request, including after pairing or revocation.
-/// The caller must apply the same owner bearer and exact Origin checks as owner_node_router.
+/// The caller must apply the same owner bearer and browser-Origin policy as owner_node_router.
 pub fn owner_node_router_dynamic(node: NodeState, identity: crate::node_lan_authority::LanIdentity) -> Result<Router, String> {
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())

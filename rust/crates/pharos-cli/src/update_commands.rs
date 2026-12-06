@@ -162,6 +162,13 @@ pub(crate) fn internal_refresh() -> ExitCode {
 pub(crate) fn run(args: &[String]) -> ExitCode {
     match execute(args) { Ok(value) => { println!("{value}"); ExitCode::SUCCESS }, Err(error) => { eprintln!("pharos update: {error}"); ExitCode::from(1) } }
 }
+fn progress(message: &str) {
+    let mut stderr = io::stderr();
+    if stderr.is_terminal() {
+        let _ = writeln!(stderr, "{message}");
+        let _ = stderr.flush();
+    }
+}
 fn offline_guard() -> Result<Box<dyn Send + Sync>, String> {
     #[cfg(feature = "daemon")]
     { pharos_daemon::acquire_client_update_lease().map(|lease|Box::new(lease) as Box<dyn Send+Sync>).map_err(|_|"Node is running or its offline state cannot be proved. Continue current work; stop Node explicitly after tasks finish, then retry.".into()) }
@@ -261,6 +268,7 @@ fn execute(args: &[String]) -> Result<Value, String> {
         let mut answer = String::new(); io::stdin().read_line(&mut answer).map_err(|_| "Cannot read confirmation")?;
         if !matches!(answer.trim(), "y" | "Y" | "yes") { return Ok(json!({"status":"cancelled"})); }
     }
+    progress("Checking Node upgrade readiness…");
     let (mut lease, mut service) = match plan.take().map(Ok).unwrap_or_else(|| preflight(&state)) {
         Ok(plan) => plan, Err(reason) => return Ok(json!({"status":"deferred","reason":reason})),
     };
@@ -288,6 +296,7 @@ fn execute(args: &[String]) -> Result<Value, String> {
             .map_err(|_| "Cannot make update staging directory private; Node was not stopped")?;
     }
     if state.manager == Manager::Shell {
+        progress("Downloading and verifying the update package…");
         let mut prepare = state.manager.upgrade(&state.root);
         let (base, bin) = shell_locations(&state)?;
         prepare.env("PHAROS_INSTALL_PREPARE_DIR", prepared.path()).env("PHAROS_INSTALL_VERSION", &target)
@@ -298,12 +307,14 @@ fn execute(args: &[String]) -> Result<Value, String> {
         if !prepared.path().join("package").is_dir() { return Err("Installer did not prepare a verified package; Node was not stopped".into()); }
         command.env("PHAROS_INSTALL_PREPARED_PACKAGE", prepared.path().join("package"));
     } else if state.manager == Manager::Homebrew {
+        progress("Refreshing the Homebrew index (this may take a few minutes)…");
         let mut refresh = Command::new("brew"); refresh.arg("update");
         if !crate::update_service::bounded(refresh, Duration::from_secs(600))?.status.success() { return Err("Homebrew index refresh failed; Node was not stopped".into()); }
         let mut info = Command::new("brew"); info.args(["info", "--json=v2", "baixianger/pharos/pharos"]).env("HOMEBREW_NO_AUTO_UPDATE", "1");
         let info = crate::update_service::bounded(info, Duration::from_secs(30))?;
         let value: Value = serde_json::from_slice(&info.stdout).map_err(|_| "Homebrew package identity unavailable")?;
         if !info.status.success() || value["formulae"][0]["versions"]["stable"] != target { return Err("Homebrew has not indexed the requested release; Node was not stopped".into()); }
+        progress("Downloading the Homebrew package and dependencies…");
         let mut fetch = Command::new("brew"); fetch.args(["fetch", "--deps", "--retry", "baixianger/pharos/pharos"]).env("HOMEBREW_NO_AUTO_UPDATE", "1");
         if !crate::update_service::bounded(fetch, Duration::from_secs(600))?.status.success() { return Err("Homebrew package download failed; Node was not stopped".into()); }
         command.env("HOMEBREW_NO_AUTO_UPDATE", "1");
@@ -322,11 +333,16 @@ fn execute(args: &[String]) -> Result<Value, String> {
     let mut migration_attempted = false;
     let mut compatible = false;
     let result: Result<Value, String> = (|| {
-        if let Some(service) = service.as_mut() { service.stop()?; lease = Some(await_offline()?); }
+        if let Some(service) = service.as_mut() {
+            progress("Stopping the idle Node service…");
+            service.stop()?; lease = Some(await_offline()?);
+        }
         command.env("PHAROS_INSTALL_VERSION", &target).env("HOMEBREW_NO_INSTALL_CLEANUP", "1");
+        progress("Installing the update…");
         installation_attempted = true;
         let status = crate::update_service::bounded(command, Duration::from_secs(600))?;
         if !status.status.success() { return Err("Installation manager failed; inspect its result before retrying".into()); }
+        progress("Verifying the installed package…");
         let updated=installed(&state.entrypoint).ok_or("Manager completed, but updated installation identity could not be verified")?;
         if updated.manager != state.manager || updated.entrypoint != state.entrypoint || version(&updated.version) < version(&target) {
             return Err("Manager did not preserve the installation channel/location or install the requested release".into());
@@ -335,6 +351,7 @@ fn execute(args: &[String]) -> Result<Value, String> {
         let probe=Command::new(&state.entrypoint).arg("--version").env("PHAROS_NO_UPDATE_CHECK","1").output().map_err(|_|"Updated executable could not run")?;
         if !probe.status.success() || String::from_utf8_lossy(&probe.stdout).trim() != format!("pharos {}",updated.version) { return Err("Updated executable did not confirm its installed version".into()); }
         if let Some(service) = service.as_ref() {
+            progress("Preparing the Node data store…");
             migration_attempted = true;
             crate::update_service::prepare_store(&state.entrypoint, &service.home)?;
         }
@@ -356,7 +373,13 @@ fn execute(args: &[String]) -> Result<Value, String> {
     // The host lease must be released before starting the replacement daemon;
     // retain the admission lease until identity and heartbeat are confirmed.
     drop(lease.take());
-    let restored = match service.as_mut() { Some(service) => service.restore(), None => Ok(()) };
+    let restored = match service.as_mut() {
+        Some(service) => {
+            progress("Restoring the Node service and checking its connection…");
+            service.restore()
+        }
+        None => Ok(()),
+    };
     drop(activity);
     match (result, restored) {
         (Ok(value), Ok(())) => Ok(value),
