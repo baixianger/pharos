@@ -603,6 +603,7 @@ impl Client {
         let mut run = None;
         let mut run_status = None;
         let mut status_detail = Vec::new();
+        let mut raw_context_detail = None;
         let mut context = crate::tui_context::ContextUsage::default();
         if let Target::Agent(c) = target
             && before.is_none()
@@ -624,6 +625,8 @@ impl Client {
             if let Ok(status) = self.get(&["channels", c, "superagent", "status"], None) {
                 context = crate::tui_context::ContextUsage::from_superagent(&status);
                 status_detail.extend(context_details(&status));
+                raw_context_detail =
+                    observed_timestamp(&status).map(|value| format!("Observed: {value}"));
             }
         }
         let previous = match &value["previousCursor"] {
@@ -637,6 +640,7 @@ impl Client {
             run,
             run_status,
             status_detail,
+            raw_context_detail,
             context,
         })
     }
@@ -644,8 +648,8 @@ impl Client {
 fn should_poll_run(status: Option<&str>) -> bool {
     matches!(status, Some("accepted" | "running" | "waiting" | "blocked"))
 }
-fn context_details(status: &Value) -> Vec<String> {
-    let observed = status["lastUsage"]["observedAtMs"]
+fn observed_timestamp(status: &Value) -> Option<String> {
+    status["lastUsage"]["observedAtMs"]
         .as_i64()
         .and_then(|ms| {
             time::OffsetDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000).ok()
@@ -654,7 +658,9 @@ fn context_details(status: &Value) -> Vec<String> {
             dt.format(&time::format_description::well_known::Rfc3339)
                 .ok()
         })
-        .unwrap_or_else(|| "—".into());
+}
+fn context_details(status: &Value) -> Vec<String> {
+    let observed = observed_timestamp(status);
     let compaction = status["compactionState"]
         .as_str()
         .filter(|s| !s.is_empty())
@@ -663,7 +669,7 @@ fn context_details(status: &Value) -> Vec<String> {
     vec![
         format!(
             "Observed: {}",
-            crate::tui_status::relative_time(Some(&observed))
+            crate::tui_status::relative_time(observed.as_deref())
         ),
         format!("Compaction: {compaction}"),
     ]
@@ -885,6 +891,7 @@ struct MessagePage {
     run: Option<String>,
     run_status: Option<String>,
     status_detail: Vec<String>,
+    raw_context_detail: Option<String>,
     context: crate::tui_context::ContextUsage,
 }
 enum Reply {
@@ -1142,6 +1149,7 @@ fn run_ui(
     let mut attempted_stream: Option<crate::tui_stream::StreamTarget> = None;
     let mut partial: Option<(u64, String)> = None;
     let mut error_detail: Option<String> = None;
+    let mut raw_context_detail: Option<String> = None;
     let mut details_open = false;
     let begin_auth = || -> Result<crate::tui_cloud_auth::AuthHandle, String> {
         if create_config && let Some(parent) = file.parent() {
@@ -1381,6 +1389,7 @@ fn run_ui(
                     context_usage = Default::default();
                     run_status = None;
                     status_detail.clear();
+                    raw_context_detail = None;
                     last_run = None;
                     scroll_back = 0;
                     history_extended = false;
@@ -1449,6 +1458,7 @@ fn run_ui(
                     last_run = page.run;
                     run_status = page.run_status;
                     status_detail = page.status_detail;
+                    raw_context_detail = page.raw_context_detail;
                     context_usage = page.context;
                     cloud_messages = Some(page.messages);
                     lines.clear();
@@ -1478,6 +1488,7 @@ fn run_ui(
                     context_usage = Default::default();
                     run_status = None;
                     status_detail.clear();
+                    raw_context_detail = None;
                     record_cloud_error(&mut lines, &mut error_detail, e, false);
                 }
                 _ => {}
@@ -1568,7 +1579,9 @@ fn run_ui(
             .draw(|f| {
                 let image_state = (tab, f.area());
                 if image_view != Some(image_state) {
-                    if let Some(images) = &mut images { images.invalidate(); }
+                    if let Some(images) = &mut images {
+                        images.invalidate();
+                    }
                     image_view = Some(image_state);
                 }
                 f.render_widget(Paragraph::new("").style(crate::tui_style::base()), f.area());
@@ -1577,8 +1590,20 @@ fn run_ui(
                     (tabs, help_rect, mouse_rect, settings_rect) =
                         crate::tui_layout::navigation(f, outer[0], tab, screen.mouse_enabled());
                     if tab >= 2 {
-                        if images.is_some() && !help_open && !settings.open && login_target.is_none() {
-                            local.set_image_providers(&["codex", "claude", "claude code", "dsh", "deepseek", "agy", "antigravity"]);
+                        if images.is_some()
+                            && !help_open
+                            && !settings.open
+                            && login_target.is_none()
+                        {
+                            local.set_image_providers(&[
+                                "codex",
+                                "claude",
+                                "claude code",
+                                "dsh",
+                                "deepseek",
+                                "agy",
+                                "antigravity",
+                            ]);
                         } else {
                             local.set_image_providers(&[]);
                         }
@@ -1904,9 +1929,15 @@ fn run_ui(
                     );
                     f.render_widget(ratatui::widgets::Clear, area);
                     f.render_widget(
-                        Paragraph::new(error_detail.as_deref().unwrap_or("No details"))
-                            .wrap(Wrap { trim: false })
-                            .block(Block::bordered().title("Details · Esc")),
+                        Paragraph::new(
+                            [error_detail.as_deref(), raw_context_detail.as_deref()]
+                                .into_iter()
+                                .flatten()
+                                .collect::<Vec<_>>()
+                                .join("\n"),
+                        )
+                        .wrap(Wrap { trim: false })
+                        .block(Block::bordered().title("Details · Esc")),
                         area,
                     );
                 }
@@ -1989,7 +2020,7 @@ fn run_ui(
             }
             if matches!(&event, Event::Key(k) if k.kind == KeyEventKind::Press && k.code == KeyCode::F(9))
                 && tab < 2
-                && error_detail.is_some()
+                && (error_detail.is_some() || raw_context_detail.is_some())
             {
                 details_open = true;
                 continue;
@@ -2164,6 +2195,7 @@ fn run_ui(
                         context_usage = Default::default();
                         run_status = None;
                         status_detail.clear();
+                        raw_context_detail = None;
                         last_run = None;
                         scroll_back = 0;
                         history_extended = false;
@@ -2435,6 +2467,7 @@ fn run_ui(
                                 context_usage = Default::default();
                                 run_status = None;
                                 status_detail.clear();
+                                raw_context_detail = None;
                                 lines = vec!["Loading…".into()];
                                 loading = true;
                                 show_directory = false;
@@ -3031,11 +3064,15 @@ mod tests {
     }
     #[test]
     fn context_details_preserve_observation_and_compaction() {
+        let status = json!({"lastUsage":{"observedAtMs":123},"compactionState":"complete"});
+        let raw = observed_timestamp(&status).unwrap();
+        assert_eq!(raw, "1970-01-01T00:00:00.123Z");
         assert_eq!(
-            context_details(
-                &json!({"lastUsage":{"observedAtMs":123},"compactionState":"complete"})
-            ),
-            ["Observed: 1970-01-01T00:00:00.123Z", "Compaction: complete"]
+            context_details(&status),
+            [
+                format!("Observed: {}", crate::tui_status::relative_time(Some(&raw))),
+                "Compaction: complete".to_owned(),
+            ]
         );
         assert_eq!(
             context_details(&json!({})),

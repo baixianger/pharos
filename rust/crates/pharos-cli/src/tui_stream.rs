@@ -345,15 +345,12 @@ mod tests {
                             break;
                         }
                     }
-                    socket
-                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n")
-                        .unwrap();
-                    socket.flush().unwrap();
+                    // Both workers are waiting for response headers before cancellation.
+                    // This creates an actual blocked read rather than racing the client's
+                    // first cancellation check after headers have already arrived.
                     ready.send(()).unwrap();
                     gate.wait();
-                    let _ = socket.write_all(
-                        b"event: partial\ndata: {\"runId\":\"r\",\"turn\":1,\"text\":\"old\"}\n\n",
-                    );
+                    let _ = socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\nevent: partial\ndata: {\"runId\":\"r\",\"turn\":1,\"text\":\"old\"}\n\n");
                 });
             }
         });
