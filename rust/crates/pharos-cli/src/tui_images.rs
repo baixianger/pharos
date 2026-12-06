@@ -41,6 +41,16 @@ pub(crate) struct TerminalImages {
     providers: HashMap<(Provider, String), StatefulProtocol>,
 }
 impl TerminalImages {
+    /// Portable in-buffer image drawing. Unlike terminal image protocols, these
+    /// cells are ordinary Ratatui content and scroll/clear with the frame.
+    /// A terminal with no color support should retain its textual fallback.
+    pub(crate) fn buffered() -> Self {
+        Self {
+            picker: Picker::halfblocks(),
+            providers: HashMap::new(),
+        }
+    }
+
     pub(crate) fn detect() -> Option<Self> {
         if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
             return None;
@@ -110,6 +120,7 @@ impl TerminalImages {
 
     /// Drop image states on tab/viewport changes. The caller must force a complete
     /// terminal redraw; protocol-specific image removal is not guaranteed by this.
+    /// With `buffered`, normal Ratatui frame clearing removes the cells.
     pub(crate) fn invalidate(&mut self) {
         self.providers.clear();
     }
@@ -151,5 +162,28 @@ mod tests {
         assert!(images.load(&[]).is_none());
         assert!(images.load(b"not an image").is_none());
         assert!(images.load(&vec![0; MAX_BYTES + 1]).is_none());
+    }
+
+    #[test]
+    fn buffered_image_is_rendered_and_removed_on_next_frame() {
+        use ratatui::{Terminal, backend::TestBackend};
+        let mut terminal = Terminal::new(TestBackend::new(8, 3)).unwrap();
+        let mut images = TerminalImages::buffered();
+        terminal
+            .draw(|frame| {
+                assert!(images.provider(frame, Rect::new(0, 0, 2, 1), Provider::Claude, "row-1"));
+            })
+            .unwrap();
+        let rendered = terminal.backend().buffer().clone();
+        assert!(rendered.content.iter().any(|cell| cell.symbol() != " "));
+        terminal.draw(|_| {}).unwrap();
+        assert!(
+            terminal
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .all(|cell| cell.symbol() == " ")
+        );
     }
 }
