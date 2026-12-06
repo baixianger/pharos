@@ -16,16 +16,23 @@ struct Colors {
     background: Color,
     accent: Color,
     muted: Color,
+    code: Color,
+    reasoning: Color,
+    error: Color,
+    user: Color,
 }
 impl Colors {
-    fn mocha() -> Self {
-        let palette = catppuccin::PALETTE.mocha.colors;
+    fn catppuccin(palette: catppuccin::FlavorColors) -> Self {
         let rgb = |c: catppuccin::Color| Color::Rgb(c.rgb.r, c.rgb.g, c.rgb.b);
         Self {
             text: rgb(palette.text),
             background: rgb(palette.base),
             accent: rgb(palette.blue),
             muted: rgb(palette.overlay1),
+            code: rgb(palette.green),
+            reasoning: rgb(palette.mauve),
+            error: rgb(palette.red),
+            user: rgb(palette.lavender),
         }
     }
     fn nord() -> Self {
@@ -36,6 +43,10 @@ impl Colors {
             background: Color::Rgb(46, 52, 64),
             accent: Color::Rgb(136, 192, 208),
             muted: Color::Rgb(129, 161, 193),
+            code: Color::Rgb(163, 190, 140),
+            reasoning: Color::Rgb(180, 142, 173),
+            error: Color::Rgb(191, 97, 106),
+            user: Color::Rgb(143, 188, 187),
         }
     }
     const fn terminal() -> Self {
@@ -44,19 +55,26 @@ impl Colors {
             background: Color::Reset,
             accent: Color::Cyan,
             muted: Color::DarkGray,
+            code: Color::Green,
+            reasoning: Color::Magenta,
+            error: Color::Red,
+            user: Color::Cyan,
         }
     }
 }
 thread_local! {
-    static COLORS: Cell<Colors> = Cell::new(Colors::mocha());
+    static COLORS: Cell<Colors> = Cell::new(Colors::catppuccin(catppuccin::PALETTE.mocha.colors));
 }
 
 pub(crate) fn configure(name: Option<&str>) -> Result<(), String> {
     let colors = match name.unwrap_or("mocha") {
-        "mocha" | "catppuccin-mocha" => Colors::mocha(),
+        "mocha" | "catppuccin-mocha" => Colors::catppuccin(catppuccin::PALETTE.mocha.colors),
+        "latte" | "catppuccin-latte" => Colors::catppuccin(catppuccin::PALETTE.latte.colors),
+        "frappe" | "catppuccin-frappe" => Colors::catppuccin(catppuccin::PALETTE.frappe.colors),
+        "macchiato" | "catppuccin-macchiato" => Colors::catppuccin(catppuccin::PALETTE.macchiato.colors),
         "nord" => Colors::nord(),
         "terminal" => Colors::terminal(),
-        _ => return Err("Unknown TUI theme; choose mocha, nord or terminal".into()),
+        _ => return Err("Unknown TUI theme; choose mocha, latte, frappe, macchiato, nord or terminal".into()),
     };
     COLORS.set(colors);
     Ok(())
@@ -83,6 +101,24 @@ pub(crate) fn muted() -> Style {
     Style::default().fg(COLORS.with(|c| c.get().muted))
 }
 
+pub(crate) fn code() -> Style {
+    Style::default().fg(COLORS.with(|c| c.get().code))
+}
+
+pub(crate) fn reasoning() -> Style {
+    Style::default().fg(COLORS.with(|c| c.get().reasoning))
+}
+
+pub(crate) fn error() -> Style {
+    Style::default().fg(COLORS.with(|c| c.get().error))
+}
+
+pub(crate) fn user() -> Style {
+    Style::default()
+        .fg(COLORS.with(|c| c.get().user))
+        .add_modifier(Modifier::BOLD)
+}
+
 pub(crate) fn panel(title: &str) -> Block<'_> {
     Block::default()
         .style(base())
@@ -100,11 +136,12 @@ pub(crate) fn navigation(
     area: Rect,
     selected: usize,
     mouse: bool,
-) -> ([Rect; 4], Rect, Rect) {
+) -> ([Rect; 4], Rect, Rect, Rect) {
     const LABELS: [&str; 4] = ["Super Agent", "Channel", "Session", "Machine"];
     let columns = Layout::horizontal([
         Constraint::Length(43),
         Constraint::Length(9),
+        Constraint::Length(13),
         Constraint::Min(0),
     ])
     .split(area);
@@ -130,7 +167,8 @@ pub(crate) fn navigation(
         Paragraph::new(if mouse { "F2 Mouse on" } else { "F2 Mouse off" }),
         columns[2],
     );
-    (rects, columns[1], columns[2])
+    frame.render_widget(Paragraph::new("F4 Settings"), columns[3]);
+    (rects, columns[1], columns[2], columns[3])
 }
 
 /// `total` and `position` are measured in rendered rows, not unseen remote history.

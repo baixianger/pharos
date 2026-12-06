@@ -1,0 +1,605 @@
+use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+use ratatui::{
+    style::{Modifier, Style},
+    text::{Line, Span, Text},
+    widgets::{Paragraph, Wrap},
+};
+use serde_json::Value;
+use std::collections::HashSet;
+
+#[derive(Default)]
+pub(crate) struct Transcript {
+    blocks: Vec<Block>,
+}
+struct Block {
+    id: String,
+    title: String,
+    body: String,
+    fold: bool,
+}
+#[derive(Default)]
+pub(crate) struct TranscriptState {
+    expanded: HashSet<String>,
+    all: bool,
+}
+pub(crate) struct RenderedTranscript {
+    pub text: Text<'static>,
+    pub line_count: usize,
+    hits: Vec<(usize, usize, String)>,
+}
+
+impl TranscriptState {
+    pub(crate) fn toggle_all(&mut self) {
+        self.all = !self.all;
+        self.expanded.clear();
+    }
+    fn open(&self, id: &str) -> bool {
+        self.all ^ self.expanded.contains(id)
+    }
+}
+impl RenderedTranscript {
+    pub(crate) fn toggle_at(&self, visual_row: usize, state: &mut TranscriptState) -> bool {
+        if let Some((_, _, id)) = self
+            .hits
+            .iter()
+            .find(|(a, b, _)| visual_row >= *a && visual_row < *b)
+        {
+            if !state.expanded.remove(id) {
+                state.expanded.insert(id.clone());
+            }
+            true
+        } else {
+            false
+        }
+    }
+}
+fn clean(s: &str) -> String {
+    let mut out = String::new();
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            match chars.next() {
+                Some('[') => {
+                    for x in chars.by_ref() {
+                        if ('@'..='~').contains(&x) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    while let Some(x) = chars.next() {
+                        if x == '\u{7}' {
+                            break;
+                        }
+                        if x == '\u{1b}' && chars.peek() == Some(&'\\') {
+                            chars.next();
+                            break;
+                        }
+                    }
+                }
+                _ => {}
+            }
+            continue;
+        }
+        if matches!(c, '\n' | '\t')
+            || (!c.is_control() && !matches!(c, '\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
+        {
+            out.push(c);
+        }
+    }
+    out
+}
+fn field<'a>(v: &'a Value, k: &str) -> &'a str {
+    v.get(k).and_then(Value::as_str).unwrap_or("")
+}
+fn author_title(message: &Value) -> String {
+    let author = message.get("author").unwrap_or(&Value::Null);
+    let role = field(message, "role");
+    let kind = field(author, "kind");
+    if matches!(role, "user" | "human") {
+        return "👤 You".into();
+    }
+    let actor_id = field(author, "actorId");
+    let name = [
+        field(author, "displayName"),
+        field(author, "name"),
+        field(message, "displayName"),
+        field(message, "name"),
+    ]
+    .into_iter()
+    .map(str::trim)
+    .find(|name| !name.is_empty() && *name != actor_id)
+    .map(|name| clean(name).split_whitespace().collect::<Vec<_>>().join(" "))
+    .filter(|name| !name.is_empty());
+    let is_agent = matches!(role, "assistant" | "agent")
+        || matches!(kind, "agent" | "assistant" | "superAgent" | "super_agent");
+    let fallback = if matches!(kind, "superAgent" | "super_agent") {
+        "Super Agent"
+    } else if is_agent {
+        "Agent"
+    } else {
+        "Member"
+    };
+    let avatars = ["🟦", "🟩", "🟪", "🟧", "🟨", "🟥", "🔷", "🔶"];
+    let icon = if actor_id.is_empty() {
+        if is_agent { "🤖" } else { "👤" }
+    } else {
+        let hash = actor_id.bytes().fold(0xcbf29ce484222325u64, |h, b| {
+            (h ^ u64::from(b)).wrapping_mul(0x100000001b3)
+        });
+        avatars[(hash % avatars.len() as u64) as usize]
+    };
+    format!("{} {}", icon, name.as_deref().unwrap_or(fallback))
+}
+fn add(blocks: &mut Vec<Block>, id: String, title: &str, body: &str, fold: bool) {
+    blocks.push(Block {
+        id,
+        title: clean(title),
+        body: clean(body),
+        fold,
+    });
+}
+impl Transcript {
+    pub(crate) fn from_turns(value: &Value) -> Result<Self, String> {
+        Self::from_turn_rows(value.as_array().ok_or("Invalid Session history")?)
+    }
+    pub(crate) fn from_turn_rows(turns: &[Value]) -> Result<Self, String> {
+        let mut blocks = Vec::new();
+        for (i, t) in turns.iter().enumerate() {
+            let id = t
+                .get("turnId")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("turn-{i}"));
+            if let Some(parts) = t
+                .get("parts")
+                .and_then(Value::as_array)
+                .filter(|p| !p.is_empty())
+            {
+                for (j, p) in parts.iter().enumerate() {
+                    let key = format!("{id}:{j}:{}", field(p, "callId"));
+                    match field(p, "type") {
+                        "userText" => add(&mut blocks, key, "You", field(p, "text"), false),
+                        "text" => add(&mut blocks, key, "Agent", field(p, "text"), false),
+                        "reasoning" => {
+                            let summary = field(p, "summary");
+                            add(
+                                &mut blocks,
+                                key,
+                                if summary.is_empty() {
+                                    "Thinking"
+                                } else {
+                                    summary
+                                },
+                                field(p, "text"),
+                                true,
+                            );
+                        }
+                        "toolCall" => {
+                            let mut details = String::new();
+                            for k in ["input", "output", "diff", "error", "exitCode"] {
+                                if let Some(v) = p.get(k).filter(|v| !v.is_null()) {
+                                    let s = v
+                                        .as_str()
+                                        .map(str::to_owned)
+                                        .unwrap_or_else(|| v.to_string());
+                                    details.push_str(&format!("{k}: {s}\n"));
+                                }
+                            }
+                            let name = field(p, "name");
+                            let status = field(p, "status");
+                            add(
+                                &mut blocks,
+                                key,
+                                &format!(
+                                    "Tool: {} {}",
+                                    if name.is_empty() { "unknown" } else { name },
+                                    status
+                                ),
+                                &details,
+                                true,
+                            );
+                        }
+                        "error" => add(&mut blocks, key, "Error", field(p, "message"), false),
+                        _ => {}
+                    }
+                }
+            } else if let Some(a) = t.get("assistantText").and_then(Value::as_array) {
+                for (j, s) in a.iter().enumerate() {
+                    if let Some(s) = s.as_str() {
+                        add(&mut blocks, format!("{id}:{j}"), "Agent", s, false);
+                    }
+                }
+            }
+        }
+        Ok(Self { blocks })
+    }
+    pub(crate) fn from_messages(value: &Value) -> Result<Self, String> {
+        Self::from_message_rows(value.as_array().ok_or("Invalid messages")?)
+    }
+    pub(crate) fn from_message_rows(messages: &[Value]) -> Result<Self, String> {
+        let mut blocks = Vec::new();
+        for (i, m) in messages.iter().enumerate() {
+            if let Some(body) = m.get("body").and_then(Value::as_str) {
+                let id = m
+                    .get("id")
+                    .or_else(|| m.get("messageId"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("message-{i}"));
+                let title = author_title(m);
+                add(&mut blocks, id, &title, body, false);
+            }
+        }
+        Ok(Self { blocks })
+    }
+    pub(crate) fn render(&self, state: &TranscriptState, width: u16) -> RenderedTranscript {
+        let mut lines = Vec::new();
+        let mut hits = Vec::new();
+        let mut visual = 0;
+        for b in &self.blocks {
+            if !lines.is_empty() {
+                lines.push(Line::default());
+                visual += 1;
+            }
+            let title = if b.fold {
+                format!("{} {}", if state.open(&b.id) { "▾" } else { "▸" }, b.title)
+            } else {
+                b.title.clone()
+            };
+            let head = Line::styled(
+                title,
+                if b.fold {
+                    crate::tui_style::reasoning()
+                } else if matches!(b.title.as_str(), "You" | "user" | "human" | "👤 You") {
+                    crate::tui_style::user()
+                } else if b.title == "Error" {
+                    crate::tui_style::error()
+                } else {
+                    Style::default().add_modifier(Modifier::BOLD)
+                },
+            );
+            let n = Paragraph::new(head.clone())
+                .wrap(Wrap { trim: false })
+                .line_count(width.max(1))
+                .max(1);
+            if b.fold {
+                hits.push((visual, visual + n, b.id.clone()));
+            }
+            visual += n;
+            lines.push(head);
+            if !b.fold || state.open(&b.id) {
+                let body = if b.fold {
+                    b.body
+                        .lines()
+                        .map(|line| Line::raw(line.to_owned()))
+                        .collect::<Vec<_>>()
+                } else {
+                    markdown(&b.body)
+                };
+                let n = Paragraph::new(Text::from(body.clone()))
+                    .wrap(Wrap { trim: false })
+                    .line_count(width.max(1));
+                visual += n;
+                lines.extend(body);
+            }
+        }
+        RenderedTranscript {
+            text: Text::from(lines),
+            line_count: visual,
+            hits,
+        }
+    }
+}
+/// Parse once into styled terminal lines; links remain visible, never executable.
+fn markdown(s: &str) -> Vec<Line<'static>> {
+    let mut lines = Vec::new();
+    let mut spans = Vec::new();
+    let mut bold = 0usize;
+    let mut italic = 0usize;
+    let mut strike = 0usize;
+    let mut code = false;
+    let mut heading = false;
+    let mut lists: Vec<Option<u64>> = Vec::new();
+    let mut links = Vec::new();
+    fn flush(lines: &mut Vec<Line<'static>>, spans: &mut Vec<Span<'static>>) {
+        if !spans.is_empty() {
+            lines.push(Line::from(std::mem::take(spans)));
+        }
+    }
+    fn gap(lines: &mut Vec<Line<'static>>) {
+        if lines.last().is_some_and(|l| !l.spans.is_empty()) {
+            lines.push(Line::default());
+        }
+    }
+    let options = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
+    for event in Parser::new_ext(s, options) {
+        match event {
+            Event::Start(Tag::Strong) => bold += 1,
+            Event::End(TagEnd::Strong) => bold = bold.saturating_sub(1),
+            Event::Start(Tag::Emphasis) => italic += 1,
+            Event::End(TagEnd::Emphasis) => italic = italic.saturating_sub(1),
+            Event::Start(Tag::Strikethrough) => strike += 1,
+            Event::End(TagEnd::Strikethrough) => strike = strike.saturating_sub(1),
+            Event::Start(Tag::Heading { .. }) => {
+                flush(&mut lines, &mut spans);
+                heading = true;
+            }
+            Event::End(TagEnd::Heading(_)) => {
+                heading = false;
+                flush(&mut lines, &mut spans);
+                gap(&mut lines);
+            }
+            Event::Start(Tag::Paragraph) => {}
+            Event::End(TagEnd::Paragraph) => {
+                flush(&mut lines, &mut spans);
+                if lists.is_empty() {
+                    gap(&mut lines);
+                }
+            }
+            Event::Start(Tag::CodeBlock(kind)) => {
+                flush(&mut lines, &mut spans);
+                code = true;
+                let language = match kind {
+                    CodeBlockKind::Fenced(lang) => clean(&lang),
+                    CodeBlockKind::Indented => String::new(),
+                };
+                lines.push(Line::styled(
+                    if language.is_empty() {
+                        "Code".into()
+                    } else {
+                        language
+                    },
+                    crate::tui_style::muted(),
+                ));
+            }
+            Event::End(TagEnd::CodeBlock) => {
+                code = false;
+                flush(&mut lines, &mut spans);
+                gap(&mut lines);
+            }
+            Event::Start(Tag::List(start)) => {
+                flush(&mut lines, &mut spans);
+                lists.push(start);
+            }
+            Event::End(TagEnd::List(_)) => {
+                flush(&mut lines, &mut spans);
+                lists.pop();
+                if lists.is_empty() {
+                    gap(&mut lines);
+                }
+            }
+            Event::Start(Tag::Item) => {
+                flush(&mut lines, &mut spans);
+                let indent = "  ".repeat(lists.len().saturating_sub(1));
+                let prefix = match lists.last_mut() {
+                    Some(Some(n)) => {
+                        let prefix = format!("{n}. ");
+                        *n = n.saturating_add(1);
+                        prefix
+                    }
+                    _ => "• ".into(),
+                };
+                spans.push(Span::raw(format!("{indent}{prefix}")));
+            }
+            Event::End(TagEnd::Item) => flush(&mut lines, &mut spans),
+            Event::TaskListMarker(checked) => {
+                spans.push(Span::raw(if checked { "[x] " } else { "[ ] " }))
+            }
+            Event::Start(Tag::BlockQuote(_)) => {
+                flush(&mut lines, &mut spans);
+                spans.push(Span::styled("│ ", crate::tui_style::muted()));
+            }
+            Event::End(TagEnd::BlockQuote(_)) => {
+                flush(&mut lines, &mut spans);
+                gap(&mut lines);
+            }
+            Event::Start(Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. }) => {
+                links.push(clean(&dest_url))
+            }
+            Event::End(TagEnd::Link | TagEnd::Image) => {
+                if let Some(url) = links.pop().filter(|url| !url.is_empty()) {
+                    // Autolinks already display the destination.
+                    let label = spans.iter().map(|s| s.content.as_ref()).collect::<String>();
+                    if !label.ends_with(&url) {
+                        spans.push(Span::styled(format!(" ({url})"), crate::tui_style::muted()));
+                    }
+                }
+            }
+            Event::SoftBreak => spans.push(Span::raw(" ")),
+            Event::HardBreak => {
+                flush(&mut lines, &mut spans);
+            }
+            Event::Rule => {
+                flush(&mut lines, &mut spans);
+                lines.push(Line::styled("───", crate::tui_style::muted()));
+            }
+            Event::Code(t) => spans.push(Span::styled(clean(&t), crate::tui_style::code())),
+            Event::Text(t) | Event::Html(t) | Event::InlineHtml(t) => {
+                let mut style = if code {
+                    crate::tui_style::code()
+                } else {
+                    Style::default()
+                };
+                if bold > 0 || heading {
+                    style = style.add_modifier(Modifier::BOLD);
+                }
+                if italic > 0 {
+                    style = style.add_modifier(Modifier::ITALIC);
+                }
+                if strike > 0 {
+                    style = style.add_modifier(Modifier::CROSSED_OUT);
+                }
+                let value = clean(&t);
+                let mut parts = value.split('\n').peekable();
+                while let Some(part) = parts.next() {
+                    spans.push(Span::styled(part.to_owned(), style));
+                    if parts.peek().is_some() {
+                        lines.push(Line::from(std::mem::take(&mut spans)));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    flush(&mut lines, &mut spans);
+    while lines.last().is_some_and(|l| l.spans.is_empty()) {
+        lines.pop();
+    }
+    lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn markdown_keeps_links_lists_html_and_code_literal() {
+        let body = "3. first\n4. second\n\n[docs](https://example.com/a)\n\n<details>raw</details>\n\n```diff\n--- old\n+++ new\n+added\n```";
+        let text = markdown(body);
+        let plain = text
+            .iter()
+            .map(|l| {
+                l.spans
+                    .iter()
+                    .map(|s| s.content.as_ref())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(plain.contains("3. first\n4. second"), "{plain}");
+        assert!(plain.contains("docs (https://example.com/a)"), "{plain}");
+        assert!(plain.contains("<details>raw</details>"), "{plain}");
+        assert!(plain.contains("--- old\n+++ new\n+added"), "{plain}");
+        assert!(
+            text.iter()
+                .flat_map(|l| &l.spans)
+                .any(|s| s.content == "+added" && s.style == crate::tui_style::code())
+        );
+    }
+    #[test]
+    fn fold_hit_tracks_wrap_and_resize() {
+        let t=Transcript::from_turns(&json!([{"turnId":"one","parts":[{"type":"text","text":"中文很长的消息 中文很长的消息"},{"type":"reasoning","text":"secret"},{"type":"toolCall","callId":"a","name":"read","status":"completed","output":"value"}]}])).unwrap();
+        let mut s = TranscriptState::default();
+        let r = t.render(&s, 8);
+        let row = r.hits[0].0;
+        assert!(row > 2);
+        assert!(r.toggle_at(row, &mut s));
+        assert!(format!("{:?}", t.render(&s, 8).text).contains("secret"));
+        let r2 = t.render(&s, 30);
+        assert!(r2.toggle_at(r2.hits[0].0, &mut s));
+        assert!(!format!("{:?}", t.render(&s, 30).text).contains("secret"));
+    }
+    #[test]
+    fn markdown_and_controls() {
+        let t=Transcript::from_messages(&json!([{"id":"1","role":"user","body":"# Title\n**bold** and *italic* `code`\n```rs\nlet x = 1;\n```\n\u{001b}[31mred\u{202e}evil"}])).unwrap();
+        let x = t.render(&TranscriptState::default(), 80).text;
+        let debug = format!("{x:?}");
+        assert!(
+            x.lines
+                .iter()
+                .flat_map(|l| &l.spans)
+                .any(|s| s.style.add_modifier.contains(Modifier::BOLD))
+        );
+        assert!(
+            x.lines
+                .iter()
+                .flat_map(|l| &l.spans)
+                .any(|s| s.style.add_modifier.contains(Modifier::ITALIC))
+        );
+        assert!(debug.contains("rs"));
+        assert!(!debug.contains("\\u{1b}"));
+        assert!(!debug.contains("\\u{202e}"));
+    }
+    #[test]
+    fn unknowns_do_not_invent_tools() {
+        let t = Transcript::from_messages(
+            &json!([{"body":"Tool: hi","author":{"actorId":"alice"}},{"id":"missing"}]),
+        )
+        .unwrap();
+        let r = t.render(&TranscriptState::default(), 80);
+        assert!(r.hits.is_empty());
+        assert!(Transcript::from_turns(&json!({})).is_err());
+        assert!(Transcript::from_messages(&json!({})).is_err());
+    }
+    #[test]
+    fn message_headers_hide_ids_but_preserve_body_and_real_names() {
+        use ratatui::{Terminal, backend::TestBackend};
+        let id = "12345678-1234-1234-1234-123456789012";
+        let messages = json!([
+            {"author":{"actorId":id},"body":format!("quoted {id}")},
+            {"author":{"actorId":id},"body":"again"},
+            {"author":{"actorId":"another","displayName":"明明"},"body":"hello"},
+            {"role":"user","body":"mine"}
+        ]);
+        let transcript = Transcript::from_messages(&messages).unwrap();
+        assert_eq!(transcript.blocks[0].title, transcript.blocks[1].title);
+        assert!(!transcript.blocks[0].title.contains(id));
+        let rendered = transcript.render(&TranscriptState::default(), 80);
+        let mut terminal = Terminal::new(TestBackend::new(80, 16)).unwrap();
+        terminal
+            .draw(|f| {
+                f.render_widget(
+                    Paragraph::new(rendered.text).wrap(Wrap { trim: false }),
+                    f.area(),
+                )
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let visible = (0..16)
+            .map(|y| {
+                let mut row = String::new();
+                let mut x = 0;
+                while x < 80 {
+                    let symbol = buffer[(x, y)].symbol();
+                    row.push_str(symbol);
+                    x += Line::raw(symbol).width().max(1) as u16;
+                }
+                row
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(visible.matches(id).count(), 1);
+        assert!(visible.contains("明明"));
+        assert!(visible.contains("You"));
+    }
+    #[test]
+    fn toggle_all_is_reversible() {
+        let t = Transcript::from_turns(
+            &json!([{"turnId":"a","parts":[{"type":"reasoning","text":"thought"}]}]),
+        )
+        .unwrap();
+        let mut s = TranscriptState::default();
+        s.toggle_all();
+        assert!(format!("{:?}", t.render(&s, 20).text).contains("thought"));
+        s.toggle_all();
+        assert!(!format!("{:?}", t.render(&s, 20).text).contains("thought"));
+    }
+    #[test]
+    fn rendered_buffer_preserves_tool_output_and_strips_escape_sequences() {
+        use ratatui::{Terminal, backend::TestBackend};
+        let t=Transcript::from_turns(&json!([{"turnId":"one","parts":[{"type":"toolCall","callId":"t","name":"diff","status":"completed","output":"--- old\n+++ new\n+added\n\u{1b}[31mred\u{1b}[0m"}]}])).unwrap();
+        let mut state = TranscriptState::default();
+        state.toggle_all();
+        let rendered = t.render(&state, 40);
+        let mut terminal = Terminal::new(TestBackend::new(40, 12)).unwrap();
+        terminal
+            .draw(|f| {
+                f.render_widget(
+                    Paragraph::new(rendered.text).wrap(Wrap { trim: false }),
+                    f.area(),
+                )
+            })
+            .unwrap();
+        let b = terminal.backend().buffer();
+        let visible = (0..12)
+            .map(|y| (0..40).map(|x| b[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(visible.contains("--- old"));
+        assert!(visible.contains("+++ new"));
+        assert!(visible.contains("+added"));
+        assert!(visible.contains("red"));
+        assert!(!visible.contains("[31m"));
+    }
+}

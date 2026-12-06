@@ -19,7 +19,7 @@ summary: macOS 2.0.9 is published with verified Shell and Homebrew migration and
 
 ## macOS 2.0.9 release（2026-12-06）
 
-[2.0.9](https://github.com/baixianger/pharos/releases/tag/v2.0.9) 已发布。真实 2.0.8 → 2.0.9 [Shell](../internal/evidence/client-release-20261206/shell-managed-upgrade.json) 与 [Homebrew](../internal/evidence/client-release-20261206/homebrew-managed-upgrade.json) 升级验证 v4 数据及备份、v5 迁移、身份、服务和认证心跳；[原本停止保持停止](../internal/evidence/client-release-20261206/stopped-update-report.json)。正式 [Shell](../internal/evidence/client-release-20261206/official-shell-209-report.json) 与 [Homebrew](../internal/evidence/client-release-20261206/homebrew-209-report.json) 安装和更新检查通过。三平台 client 预检通过；macOS 主 CI 的旧 Bonjour 测试仍失败，见[日志](../internal/evidence/client-release-20261206/mac-native-ci.log)，不代表全部 CI 通过。Windows/Linux 公开包、双机 LAN 和原生队列消费仍未完成验收。
+[2.0.9](https://github.com/baixianger/pharos/releases/tag/v2.0.9) 已发布。真实 2.0.8 → 2.0.9 [Shell](../internal/evidence/client-release-20261206/shell-managed-upgrade.json) 与 [Homebrew](../internal/evidence/client-release-20261206/homebrew-managed-upgrade.json) 升级验证 v4 数据及备份、v5 迁移、身份、服务和认证心跳；[原本停止保持停止](../internal/evidence/client-release-20261206/stopped-update-report.json)。正式 [Shell](../internal/evidence/client-release-20261206/official-shell-209-report.json) 与 [Homebrew](../internal/evidence/client-release-20261206/homebrew-209-report.json) 安装和更新检查通过。三平台 client 预检通过；macOS 主 CI 的旧 Bonjour 测试仍失败，见[日志](../internal/evidence/client-release-20261206/mac-native-ci.log)，不代表全部 CI 通过。Windows/Linux 公开包和双机 LAN 仍未完成验收；原生Queue本机延迟送达已获用户确认，其他平台消费未验收。
 
 ## Managed client upgrade（macOS2.0.8，2026-12-05）
 
@@ -37,6 +37,15 @@ The optimized Apple Silicon CLI at production source `be82a00a` is Developer ID 
 The earlier `69871547` candidate passed fresh-Node owner API and mouse/keyboard TUI creation of an empty native Codex Session in a real Git worktree in the headless macOS VM. Owned Sessions were archived, Nodes stopped and temporary tokens removed; no model requests were sent ([owner API](../internal/evidence/client-release-20261205/runtime/guest-acceptance-report.json), [TUI](../internal/evidence/client-release-20261205/runtime/guest-tui-report.json)). Subsequent production changes only add address diagnostics and exclude loopback discovery interfaces; these earlier receipts retain their source boundary.
 
 Known failure: the complete legacy Bonjour pairing test did not discover its peer in GitHub macOS CI or the VM. The VM also failed the independent standard-port multicast control; the physical Mac passed that lower-level control but failed full pairing earlier at activation. The cause remains unproven. CI retains its failed result and assertions; this release does not claim automatic LAN discovery acceptance. Ordinary Server-connected setup does not activate that separate paired-machine transport. Physical two-machine LAN, native Windows/Linux public installers and new remote Session APIs against the existing cloud remain unverified.
+
+## Unreleased TUI presentation (2026-12-06)
+
+| 组件 | 实现方 | 参考与决策 | 回归检查 | 状态与证据 |
+| --- | --- | --- | --- | --- |
+| 共用会话显示与作者标识 | CLI `tui_conversation` / `tui_context` | **adopt now** pulldown-cmark0.13.6；借鉴 Codex/DSH 行为，保留真实事件边界；[规范](tui.md#unreleased-terminal-presentation-revision) | Markdown/原样工具输出、头像/Unicode、折叠/滚动/未知context；真实本机及云端 PTY | **passed** 最终CLI217项、2项忽略；真实云端Super Agent正文/context/run及Channel/Thread正文匹配API（`ab46cc…`，[回执](../internal/evidence/tui-conversation-20261206/live-pty/cloud-attempt-02/cloud-read-report.json)）；本机正文及选中外部会话只读自动刷新通过（`c647d7…`，[回执](../internal/evidence/tui-conversation-20261206/live-pty/attempt-04/local-read-report.json)）。最终`ab9a75…`仅修Machine背景；真实Markdown/代码样本仍 **unverified**；未发布 |
+| 顶栏统一主题设置 | CLI `tui_settings` / `tui_style` | **adopt now** 六种已有色板；预览/保存/撤回；**reject** 把单次执行权限变成全局设置 | 保存/取消/覆盖、坏配置、窄屏、鼠标/输入隔离与重启加载 | **passed** 六色预览、遮罩、鼠标取消/保存及重启保持通过真实PTY；见[本机回执](../internal/evidence/tui-conversation-20261206/live-pty/attempt-04/local-read-report.json)。未发布 |
+| Machine 仪表盘与会话布局 | CLI `tui_machine` / `tui_local_view` | **adopt now** 左侧唯一设备导航；右侧Statistics/Sessions、固定卡片和单/双列；**keep** 原数据来源和游标 | 三尺寸TestBackend、选择/滚动/返回、原始明细和未知值；真实Node PTY | **passed** 最终CLI217项、2项忽略；真实80/120/158列标签无重叠、会话打开/返回通过；最终`ab9a75…`三尺寸点阵和Latte背景通过；158列9个百分比/8个reset匹配真实API（[回执](../internal/evidence/tui-conversation-20261206/live-pty/attempt-05/statistics-report.json)），来源标记stale，不能称最新采样。截图用Apple Braille回退，Terminal.app原生字体验收 **unverified**。未发布 |
+| 图片与输入参考 | Ratatui examples、mdfried、tui-input、Chabeau | **experimental** 小Logo的图片/字体能力；**adopt next** 输入编辑评估；未导入mdfried/tui-input代码或依赖 | 真实终端/字体/窄尺寸可辨认；未执行安装 | **unverified** 不能由上游截图推断当前Terminal.app支持图片 |
 
 ## Rust TUI（2026-12-04）
 
@@ -188,7 +197,7 @@ CI 配置包含 Node 库和 authority marker 丢失回归、默认 tenant / 纯 
 
 These are existing integrations, not new technology selections. Exact transitive Rust versions live in [Cargo.lock](../rust/Cargo.lock). Local source manifests supplied the license/version facts below; this register does not claim a fresh upstream compatibility survey.
 
-- Catppuccin Rust **2.9.1**, MIT：官方 Mocha palette；Nord 官方四个颜色值，MIT。仅采用颜色，未移植 Gemini CLI 组件。T3 Code `7d1122630c5b51c93545e9148fba67d10a8d4769`、Orca `ec066459a04d0826e1d6b78cd2f1c9e918fe862a`、Ratatui templates `5903368da4cfce85144f8efc7070f9c175a8f203` 仅源码研究，未复制产品源码。[功能参考](research/vendor-integration/t3code.md)、[许可](../THIRD_PARTY_NOTICES.md#terminal-color-palettes)。
+- Catppuccin Rust **2.9.1**, MIT：官方 Mocha palette；Nord 官方颜色值，MIT。仅采用颜色，未移植 Gemini CLI 组件。T3 Code `7d1122630c5b51c93545e9148fba67d10a8d4769`、Orca `ec066459a04d0826e1d6b78cd2f1c9e918fe862a`、Ratatui templates `5903368da4cfce85144f8efc7070f9c175a8f203` 仅源码研究，未复制产品源码。[功能参考](research/vendor-integration/t3code.md)、[许可](../THIRD_PARTY_NOTICES.md#terminal-color-palettes)。
 - Iroh **1.4.1**, MIT OR Apache-2.0: encrypted identity-addressed mesh connectivity, not the Pharos ownership/receipt protocol. [Notices](../THIRD_PARTY_NOTICES.md#rust-backend-connectivity).
 - Rustls **0.23.46**, Apache-2.0 OR ISC OR MIT; Tokio-rustls **0.26.6**, MIT OR Apache-2.0: TLS for the independent TCP route. [Notices](../THIRD_PARTY_NOTICES.md#rust-backend-connectivity).
 - Magpie commit **88b65d7584a542222dd6314298a467375c6823af**, MIT: native Session readers and selected native quota readers through a Pharos-owned overlay. [Provenance](../Tools/MagpieReader/provenance.json), [license](../Tools/MagpieReader/LICENSE.magpie).
