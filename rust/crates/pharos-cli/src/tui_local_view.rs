@@ -47,6 +47,8 @@ enum Command {
     History(u64, String, Option<String>),
     Send(u64, String, String, String, String),
     DeliveryOptions(u64, String),
+    Config(u64, String),
+    PatchConfig(u64, String, serde_json::Value),
     Receipt(u64, String),
     Pending(u64),
     Queued(u64, String, String),
@@ -59,6 +61,7 @@ enum Reply {
     History(u64, Option<String>, Result<serde_json::Value, String>),
     Send(u64, Result<serde_json::Value, (bool, String)>),
     DeliveryOptions(u64, String, Result<serde_json::Value, String>),
+    Config(u64, String, Result<serde_json::Value, String>),
     Receipt(u64, Result<serde_json::Value, String>),
     Pending(u64, Result<Option<serde_json::Value>, String>),
     Queued(u64, Result<(Vec<serde_json::Value>,usize), String>),
@@ -152,6 +155,10 @@ fn session_label(row: &SessionRow, selected: bool, width: usize) -> String {
     }
     out.push('…');
     out
+}
+fn session_logo_label(row: &SessionRow, selected: bool, width: usize, logo: bool) -> String {
+    if !logo { return session_label(row, selected, width); }
+    truncate_line(&format!("{}   {}", if selected { "›" } else { " " }, single_line(&row.title)), width)
 }
 fn visible_rows<'a>(rows: &'a [SessionRow], query: &str, recent: bool) -> Vec<&'a SessionRow> {
     let mut rows: Vec<_> = rows.iter().collect();
@@ -343,6 +350,42 @@ mod tests {
         assert!(matches!(&rows[view.selected], SessionItem::Row(row) if row.id == "id0"));
     }
 
+    #[test]
+    fn dormant_send_requires_explicit_consent_and_preserves_draft() {
+        let (mut view, commands, _, _) = test_view();
+        view.machine=false; view.route=MachineRoute::Local; view.local_machine_id=Some("m".into());
+        view.opened_session=Some("s".into()); view.send_allowed=true; view.delivery_mode="dormant".into(); view.composer_focus=true; view.draft="hello".into();
+        let enter=Event::Key(crossterm::event::KeyEvent::new(KeyCode::Enter,KeyModifiers::NONE));
+        view.handle(&enter); assert!(view.dormant_consent); assert!(commands.try_recv().is_err());
+        view.handle(&Event::Key(crossterm::event::KeyEvent::new(KeyCode::Esc,KeyModifiers::NONE)));
+        assert_eq!(view.draft,"hello"); assert!(commands.try_recv().is_err());
+        view.handle(&enter); view.handle(&enter);
+        assert!(matches!(commands.try_recv(),Ok(Command::Send(_,_,_,_,ref mode)) if mode == "dormant"));
+    }
+    #[test]
+    fn unknown_slash_never_falls_back_to_message() {
+        let (mut view, commands, _, _) = test_view();
+        view.machine=false; view.route=MachineRoute::Local; view.local_machine_id=Some("m".into());
+        view.opened_session=Some("s".into()); view.send_allowed=true; view.delivery_mode="live".into(); view.composer_focus=true; view.draft="/unknown".into();
+        view.handle(&Event::Key(crossterm::event::KeyEvent::new(KeyCode::Enter,KeyModifiers::NONE)));
+        assert!(!view.pending_send); assert_eq!(view.draft,"/unknown"); assert!(commands.try_recv().is_err());
+    }
+    #[test]
+    fn image_slots_only_cover_visible_supported_rows_and_hide_for_modal() {
+        let (mut view, _, _, _) = test_view();
+        view.machine=false;
+        view.inventory=Some(LocalInventory {machine_id:"m".into(),machine_name:"Local".into(),stale:false,rows:vec![
+            SessionRow{id:"a".into(),title:"First".into(),project:"/p".into(),provider:"codex".into(),updated_at:String::new()},
+            SessionRow{id:"b".into(),title:"Other".into(),project:"/p".into(),provider:"claude".into(),updated_at:String::new()}]});
+        let mut term=ratatui::Terminal::new(ratatui::backend::TestBackend::new(80,24)).unwrap();
+        term.draw(|f|view.draw(f,f.area())).unwrap(); assert!(view.visible_provider_slots().is_empty());
+        view.set_image_providers(&["codex"]);term.draw(|f|view.draw(f,f.area())).unwrap();
+        let slots=view.visible_provider_slots();assert_eq!(slots.len(),1);assert_eq!(slots[0].0,"codex");
+        assert!(view.rects[2].contains(Position::new(slots[0].1.x,slots[0].1.y)));
+        let visible:String=term.backend().buffer().content().iter().map(|c|c.symbol()).collect();
+        assert!(visible.contains("Claude"));
+        view.options.open=true;assert!(view.visible_provider_slots().is_empty());
+    }
     fn test_view() -> (LocalView, mpsc::Receiver<Command>, mpsc::Sender<Reply>, mpsc::Sender<LanReply>) {
         let (work, commands) = mpsc::channel();
         let (reply_tx, replies) = mpsc::channel();
@@ -385,6 +428,7 @@ mod tests {
             history_bottom: 0,
             send_allowed: false,
             delivery_mode: "readOnly".into(),
+            options: Default::default(), dormant_consent: false, diagnostic: String::new(), diagnostic_open: false, image_providers: Vec::new(), image_slots: Vec::new(),
             composer_focus: false,
             composer_rect: Rect::default(),
             draft: String::new(),
@@ -608,7 +652,7 @@ mod tests {
         view.scroll=view.history_bottom.saturating_sub(3);let top=view.history_bottom-view.scroll;
         view.handle(&Event::Key(crossterm::event::KeyEvent::new(KeyCode::F(8),KeyModifiers::NONE)));term.draw(|f|view.draw(f,f.area())).unwrap();
         assert_eq!(view.history_bottom-view.scroll, top.min(view.history_bottom));
-        replies.send(Reply::History(4,None,Err("offline".into()))).unwrap();view.update();assert!(view.history_turns.is_empty());assert!(view.body.contains("offline"));
+        replies.send(Reply::History(4,None,Err("offline".into()))).unwrap();view.update();assert!(view.history_turns.is_empty());assert!(!view.body.contains("offline"));assert_eq!(view.diagnostic,"offline");
         view.history_turns=vec![test_turn("stale","old")];view.pick(0);assert!(view.history_turns.is_empty());
     }
     #[test]
@@ -1028,6 +1072,10 @@ pub(crate) struct LocalView {
     history_bottom: u16,
     send_allowed: bool,
     delivery_mode: String,
+    options: crate::tui_session_options::Options,
+    dormant_consent: bool,
+    diagnostic: String, diagnostic_open: bool,
+    image_providers: Vec<String>, image_slots: Vec<(String, Rect, String)>,
     composer_focus: bool,
     composer_rect: Rect,
     draft: String,
@@ -1163,6 +1211,8 @@ impl LocalView {
                         let _ = sender.send(Reply::History(g, cursor, page));
                     }
                     Command::Send(g, machine, id, text, transport) => { let response = result.map_err(|e| (false, e)).and_then(|n| n.send_once(&machine, &id, &text, &transport)); let _ = sender.send(Reply::Send(g, response)); }
+                    Command::Config(g, id) => { let response = result.and_then(|n| n.session_config(&id)); let _ = sender.send(Reply::Config(g,id,response)); }
+                    Command::PatchConfig(g, id, patch) => { let response = result.and_then(|n| n.patch_session_config(&id,patch)); let _ = sender.send(Reply::Config(g,id,response)); }
                     Command::DeliveryOptions(g, id) => { let response = result.and_then(|n| n.delivery_options(&id)); let _ = sender.send(Reply::DeliveryOptions(g, id, response)); }
                     Command::Receipt(g, machine) => { let response = result.and_then(|n| n.pending_receipt(&machine)); let _ = sender.send(Reply::Receipt(g, response)); }
                     Command::Pending(g) => { let response = result.and_then(|n| n.pending()); let _ = sender.send(Reply::Pending(g, response)); }
@@ -1215,6 +1265,7 @@ impl LocalView {
             history_bottom: 0,
             send_allowed: false,
             delivery_mode: "readOnly".into(),
+            options: Default::default(), dormant_consent: false, diagnostic: String::new(), diagnostic_open: false, image_providers: Vec::new(), image_slots: Vec::new(),
             composer_focus: false,
             composer_rect: Rect::default(),
             draft: String::new(),
@@ -1419,9 +1470,9 @@ impl LocalView {
                         }
                     }
                 }
-                Err(e) => self.body = safe(&e),
+                Err(e) => self.body = self.error_info(&e),
             },
-            Err(e) => self.body = format!("Remote inventory unavailable: {}", safe(&e)),
+            Err(e) => self.body = format!("Remote inventory unavailable: {}", self.error_info(&e)),
         }
     }
     pub(crate) fn remote_history(
@@ -1437,7 +1488,7 @@ impl LocalView {
             self.history_turns.clear();
             self.body = match result {
                 Ok(v) => match v.as_array() { Some(rows) => { self.history_turns = rows.clone(); String::new() }, None => "Invalid Session history".into() },
-                Err(e) => format!("History unavailable: {}", safe(&e)),
+                Err(e) => format!("History unavailable: {}", self.error_info(&e)),
             };
             self.scroll = 0;
         }
@@ -1458,7 +1509,7 @@ impl LocalView {
     fn set_usage(&mut self, result: Result<Vec<crate::tui_machine::UsageRow>, String>, failure: &str) {
         match result {
             Ok(rows) => { self.machine_usage = Some(rows); self.machine_body.clear(); }
-            Err(error) => { self.machine_usage = None; self.machine_body = format!("{failure}: {}", safe(&error)); }
+            Err(error) => { self.machine_usage = None; self.machine_body = format!("{failure}: {}", self.error_info(&error)); }
         }
     }
     fn open_create(&mut self) {
@@ -1496,6 +1547,7 @@ impl LocalView {
         self.picker = false;
         self.create.invalidate();
         self.opened_session = None;
+        self.options.reset(); self.dormant_consent = false;
         self.pinned_session = None;
         self.opened_title.clear();
         self.history_turns.clear();
@@ -1651,7 +1703,7 @@ impl LocalView {
             self.scroll = 0;
             self.history_cursor = None;
             self.send_allowed = false;
-            self.delivery_mode = "readOnly".into();
+            self.delivery_mode = "readOnly".into(); self.options.reset(); self.dormant_consent = false;
             self.history_loading = true;
             self.body = "Loading history…".into();
             if let MachineRoute::Lan(id) = &self.route {
@@ -1675,6 +1727,7 @@ impl LocalView {
                 let _ = self.work.send(Command::Pending(self.generation));
                 if let Some(machine)=self.local_machine_id.clone() { let _=self.refresh_work.send(Command::Queued(self.generation,machine,row.id.clone())); }
                 let _ = self.work.send(Command::DeliveryOptions(self.generation, row.id.clone()));
+                let _ = self.work.send(Command::Config(self.generation, row.id.clone()));
             }
         }
     }
@@ -1789,7 +1842,7 @@ impl LocalView {
                         }
                         Err(e) => {
                             self.inventory = None;
-                            self.body = format!("LAN inventory unavailable: {}", safe(&e));
+                            self.body = format!("LAN inventory unavailable: {}", self.error_info(&e));
                         }
                     }
                 }
@@ -1805,7 +1858,7 @@ impl LocalView {
                     if self.route == MachineRoute::Lan(id.clone()) && self.generation == g =>
                 {
                     self.history_turns.clear();
-                    self.body = match result { Ok(v) => match v.as_array() { Some(rows) => { self.history_turns = rows.clone(); String::new() }, None => "Invalid Session history".into() }, Err(e) => format!("LAN history unavailable: {}", safe(&e)) };
+                    self.body = match result { Ok(v) => match v.as_array() { Some(rows) => { self.history_turns = rows.clone(); String::new() }, None => "Invalid Session history".into() }, Err(e) => format!("LAN history unavailable: {}", self.error_info(&e)) };
                     self.scroll = 0;
                 }
                 _ => {}
@@ -1859,7 +1912,7 @@ impl LocalView {
                     self.identity_epoch = self.identity_epoch.wrapping_add(1);
                     self.identity_needs_check = true;
                     self.identity_match = None;
-                    self.body = format!("Local Node unavailable: {}", safe(&e))
+                    self.body = format!("Local Node unavailable: {}", self.error_info(&e))
                 }
                 Reply::Usage(g, Ok((host, usage)))
                     if self.route == MachineRoute::Local && self.generation == g =>
@@ -1871,30 +1924,34 @@ impl LocalView {
                     if self.route == MachineRoute::Local && self.generation == g =>
                 {
                     self.machine_usage = None;
-                    self.machine_body = format!("Usage unavailable: {}", safe(&e))
+                    self.machine_body = format!("Usage unavailable: {}", self.error_info(&e))
                 }
-                Reply::QueueCheck(g,result) if g == self.generation => { self.pending_status=match result { Ok(v) if v["state"]=="queued" => "Receipt: queued · execution unknown".into(), Ok(_) => "Receipt: outcome unknown".into(), Err(e)=>safe(&e) }; }
-                Reply::Queued(g, result) if g == self.generation => { match result { Ok((rows,total))=>{self.queued_records=rows;self.queued_total=total}, Err(e)=>self.pending_status=safe(&e) } }
+                Reply::QueueCheck(g,result) if g == self.generation => { self.pending_status=match result { Ok(v) if v["state"]=="queued" => "Receipt: queued · execution unknown".into(), Ok(_) => "Receipt: outcome unknown".into(), Err(e)=>self.error_info(&e) }; }
+                Reply::Queued(g, result) if g == self.generation => { match result { Ok((rows,total))=>{self.queued_records=rows;self.queued_total=total}, Err(e)=>self.pending_status=self.error_info(&e) } }
                 Reply::Pending(g, result) if g == self.generation => {
                     match result {
-                        Ok(Some(v)) => { self.pending_send = true; if self.draft.is_empty() && self.opened_session.as_deref() == v["sessionId"].as_str() { self.draft = v["text"].as_str().unwrap_or("").to_string(); } self.pending_status = format!("Pending Session {} · Ctrl-G", single_line(v["sessionId"].as_str().unwrap_or("—"))); }
+                        Ok(Some(v)) => { self.pending_send = true; if self.draft.is_empty() && self.opened_session.as_deref() == v["sessionId"].as_str() { self.draft = v["text"].as_str().unwrap_or("").to_string(); } self.pending_status = "Pending send · Ctrl-G".into(); }
                         Ok(None) => { self.pending_send = false; }
-                        Err(e) => { self.pending_send = true; self.pending_status = safe(&e); }
+                        Err(e) => { self.pending_send = true; self.pending_status = self.error_info(&e); }
                     }
                 }
                 Reply::Send(g, result) if g == self.generation => {
                     match result {
-                        Ok(_) => { self.pending_send = true; self.pending_status = "Checking receipt…".into(); if let Some(machine) = self.local_machine_id.clone() { let _ = self.work.send(Command::Receipt(self.generation, machine)); } }
-                        Err((true, e)) => { self.pending_send = true; self.pending_status = format!("Outcome unknown · checking receipt: {}", safe(&e)); if let Some(machine) = self.local_machine_id.clone() { let _ = self.work.send(Command::Receipt(self.generation, machine)); } }
-                        Err((false, e)) => { self.pending_send = false; self.pending_status = safe(&e); let _ = self.work.send(Command::Pending(self.generation)); }
+                        Ok(_) => { self.pending_send = true; self.pending_status = "Checking receipt…".into(); if let Some(id) = self.opened_session.clone() { let _ = self.work.send(Command::Config(self.generation, id)); } if let Some(machine) = self.local_machine_id.clone() { let _ = self.work.send(Command::Receipt(self.generation, machine)); } }
+                        Err((true, _e)) => { self.pending_send = true; self.pending_status = "Outcome unknown · checking receipt".into(); if let Some(id) = self.opened_session.clone() { let _ = self.work.send(Command::Config(self.generation, id)); } if let Some(machine) = self.local_machine_id.clone() { let _ = self.work.send(Command::Receipt(self.generation, machine)); } }
+                        Err((false, e)) => { self.pending_send = false; self.pending_status = self.error_info(&e); let _ = self.work.send(Command::Pending(self.generation)); }
                     }
                 }
                 Reply::Forget(g, result) if g == self.generation => {
                     self.forget_scope = None; self.forget_armed = false;
-                    match result { Ok(()) => { self.pending_send = false; self.pending_status = "Forgot pending · draft kept".into(); }, Err(e) => { self.pending_send = true; self.pending_status = safe(&e); } }
+                    match result { Ok(()) => { self.pending_send = false; self.pending_status = "Forgot pending · draft kept".into(); }, Err(e) => { self.pending_send = true; self.pending_status = self.error_info(&e); } }
                 }
                 Reply::Receipt(g, result) if g == self.generation => {
                     match result {
+                        Ok(v) if v["receipt"]["state"] == "not_dispatched" && matches!(v["pending"]["transport"].as_str(), Some("live" | "dormant")) => {
+                            self.pending_send = false; self.forget_scope = None; self.forget_armed = false;
+                            self.pending_status = "Not sent · draft kept".into();
+                        },
                         Ok(v) if v["pending"]["transport"] == "nativeQueue" && v["receipt"]["state"] == "queued" => {
                             self.pending_send = false; self.forget_scope = None; self.forget_armed = false;
                             let same_target = self.opened_session.as_deref() == v["pending"]["sessionId"].as_str();
@@ -1923,8 +1980,11 @@ impl LocalView {
                             self.forget_scope = match (v["pending"]["machineId"].as_str(), v["pending"]["sessionId"].as_str(), v["pending"]["requestId"].as_str()) { (Some(m), Some(s), Some(r)) => Some([m.into(), s.into(), r.into(), v["pending"].get("transport").and_then(serde_json::Value::as_str).unwrap_or("live").into()]), _ => None };
                             self.pending_status = format!("{} · Ctrl-X twice to forget", single_line(v["receipt"]["state"].as_str().unwrap_or("unknown")));
                         },
-                        Err(e) => { self.pending_send = true; self.forget_scope = None; self.forget_armed = false; self.pending_status = safe(&e); },
+                        Err(e) => { self.pending_send = true; self.forget_scope = None; self.forget_armed = false; self.pending_status = self.error_info(&e); },
                     }
+                }
+                Reply::Config(g, id, result) if g == self.generation && self.route == MachineRoute::Local && self.opened_session.as_deref() == Some(id.as_str()) => {
+                    match result { Ok(value) => { self.options.config = value; if self.pending_status == "Updating options…" { self.pending_status.clear(); } }, Err(_) => self.pending_status = "Session options unavailable".into() }
                 }
                 Reply::DeliveryOptions(g, id, result) if g == self.generation && self.route == MachineRoute::Local && self.opened_session.as_deref() == Some(id.as_str()) => {
                     self.send_allowed = false; self.delivery_mode = "readOnly".into();
@@ -1932,6 +1992,7 @@ impl LocalView {
                         if v["sessionId"] == id {
                             match v["mode"].as_str() {
                                 Some("live") => { self.delivery_mode = "live".into(); self.send_allowed = true; },
+                                Some("dormant") if v["reason"] == "requiresReadOnlyPolicyConsent" => { self.delivery_mode = "dormant".into(); self.send_allowed = true; },
                                 Some("nativeQueue") if v["provider"] == "codex" => { self.delivery_mode = "nativeQueue".into(); self.send_allowed = true; },
                                 _ => {}
                             }
@@ -1972,7 +2033,7 @@ impl LocalView {
                                 Err(_) => self.history_error("Invalid history page".into(), background),
                             }
                         }
-                        Err(e) => self.history_error(format!("History unavailable: {}", safe(&e)), background),
+                        Err(e) => { let reason = self.error_info(&e); self.history_error(format!("History unavailable: {reason}"), background); },
                     }
                 }
                 _ => {}
@@ -1993,8 +2054,56 @@ impl LocalView {
         }
     }
     pub(crate) fn cancel_pending_forget(&mut self) { self.forget_armed = false; }
+    pub(crate) fn set_image_providers(&mut self, names: &[&str]) { self.image_providers = names.iter().map(|s| s.to_ascii_lowercase()).collect(); }
+    pub(crate) fn visible_provider_slots(&self) -> Vec<(String, Rect, String)> { if self.picker || self.create.visible || self.options.open || self.dormant_consent || self.diagnostic_open { Vec::new() } else { self.image_slots.clone() } }
+    fn supports_image(&self, provider: &str) -> bool { self.image_providers.iter().any(|name| name.eq_ignore_ascii_case(provider)) }
+    fn draw_diagnostic(&self, frame: &mut ratatui::Frame<'_>, area: Rect) {
+        if self.diagnostic_open {
+            let width=area.width.min(70); let height=area.height.min(10);
+            let modal=Rect::new(area.x+(area.width-width)/2,area.y+(area.height-height)/2,width,height);
+            frame.render_widget(ratatui::widgets::Clear,modal);
+            frame.render_widget(Paragraph::new(self.diagnostic.as_str()).wrap(Wrap { trim:false }).block(crate::tui_style::dialog("Details · Esc")),modal);
+        }
+    }
+    fn error_info(&mut self, raw: &str) -> String {
+        self.diagnostic = safe(raw);
+        let kind = if let Some(code) = raw.strip_prefix("HTTP ").and_then(|v| v.get(..3)).and_then(|v| v.parse::<u16>().ok()) {
+            crate::tui_status::http_error(code, false)
+        } else { crate::tui_status::ErrorKind::Other };
+        format!("{} · F9 Details", crate::tui_status::error_title(kind))
+    }
+    fn submit_draft(&mut self, transport: &str) {
+        if let (Some(machine), Some(id)) = (self.local_machine_id.clone(), self.opened_session.clone()) {
+            if let Err(e) = crate::tui_local_node::validate_pending_size(&machine, &id, &self.draft, transport) { self.pending_status = e; }
+            else { self.pending_send = true; self.pending_status = "Sending…".into(); let _ = self.work.send(Command::Send(self.generation, machine, id, self.draft.clone(), transport.into())); }
+        }
+    }
     pub(crate) fn handle(&mut self, event: &Event) {
         if !matches!(event, Event::Key(k) if k.kind == KeyEventKind::Press && k.code == KeyCode::Char('x') && k.modifiers == KeyModifiers::CONTROL) { self.forget_armed = false; }
+        if self.diagnostic_open {
+            if matches!(event, Event::Key(k) if k.kind == KeyEventKind::Press && matches!(k.code, KeyCode::Esc | KeyCode::F(9))) { self.diagnostic_open = false; }
+            return;
+        }
+        if !self.diagnostic.is_empty() && !self.picker && matches!(event, Event::Key(k) if k.kind == KeyEventKind::Press && k.code == KeyCode::F(9)) { self.diagnostic_open = true; return; }
+        if self.dormant_consent {
+            match event {
+                Event::Key(k) if k.kind == KeyEventKind::Press && k.code == KeyCode::Esc => self.dormant_consent = false,
+                Event::Key(k) if k.kind == KeyEventKind::Press && k.code == KeyCode::Enter => { self.dormant_consent = false; self.submit_draft("dormant"); },
+                Event::Mouse(m) if m.kind == MouseEventKind::Down(MouseButton::Left) => {
+                    let area = self.options.modal;
+                    if m.row == area.y.saturating_add(3) && m.column >= area.x.saturating_add(1) && m.column < area.x.saturating_add(14) { self.dormant_consent=false; self.submit_draft("dormant"); }
+                    else if m.row == area.y.saturating_add(3) && m.column >= area.x.saturating_add(15) && m.column < area.right() { self.dormant_consent=false; }
+                }, _ => {}
+            }
+            return;
+        }
+        let options_was_open = self.options.open;
+        if !self.machine && !self.picker && !self.pending_send && self.route == MachineRoute::Local {
+            if let Some(patch) = self.options.handle(event) {
+                if let Some(id) = self.opened_session.clone() { let _ = self.work.send(Command::PatchConfig(self.generation, id, patch)); self.pending_status = "Updating options…".into(); }
+            }
+            if options_was_open || self.options.open { return; }
+        }
         if self.create.visible {
             self.create.handle(event);
             if self.create.take_choose_machine() {
@@ -2015,19 +2124,18 @@ impl LocalView {
                     (KeyCode::Char('x'), KeyModifiers::CONTROL) if self.pending_send => {
                         if let Some(scope) = self.forget_scope.clone() {
                             if self.forget_armed { self.forget_armed = false; self.forget_scope = None; self.pending_status = "Forgetting pending…".into(); let _ = self.work.send(Command::Forget(self.generation, scope)); }
-                            else { self.forget_armed = true; self.pending_status = format!("Original may still run · Ctrl-X to forget {}", single_line(&scope[1])); }
+                            else { self.forget_armed = true; self.pending_status = "Original may still run · Ctrl-X to forget".into(); }
                         } else { self.pending_status = "Check receipt first · Ctrl-G".into(); }
                     },
                     (KeyCode::Enter, KeyModifiers::ALT) if self.send_allowed && !self.pending_send => { if self.draft.len() < 16384 { self.draft.push('\n'); } },
                     (KeyCode::Enter, KeyModifiers::NONE) if self.send_allowed && !self.pending_send && !self.draft.trim().is_empty() && self.route == MachineRoute::Local => {
-                        if let (Some(machine), Some(id)) = (self.local_machine_id.clone(), self.opened_session.clone()) {
-                            if let Err(e) = crate::tui_local_node::validate_pending_size(&machine, &id, &self.draft, &self.delivery_mode) { self.pending_status = e; }
-                            else {
-                                self.pending_send = true; self.pending_status = "Sending…".into();
-                                let _ = self.work.send(Command::Send(self.generation, machine, id, self.draft.clone(), self.delivery_mode.clone()));
-                            }
-                        }
+                        if self.draft.trim_start().starts_with('/') {
+                            if self.delivery_mode == "live" && self.draft.starts_with('/') && self.options.known_command(&self.draft) { self.submit_draft("nativeCommand"); }
+                            else { self.pending_status = "Command unavailable for this Session".into(); }
+                        } else if self.delivery_mode == "dormant" { self.dormant_consent = true; }
+                        else { let transport = self.delivery_mode.clone(); self.submit_draft(&transport); }
                     },
+                    (KeyCode::Tab, KeyModifiers::NONE) if self.send_allowed && !self.pending_send && self.draft.starts_with('/') => { if let Some(command)=self.options.complete_command(&self.draft) { self.draft=command; } },
                     (KeyCode::Backspace, KeyModifiers::NONE) if self.send_allowed && !self.pending_send => { self.draft.pop(); },
                     (KeyCode::Char(c), mods) if self.send_allowed && !self.pending_send && !c.is_control() && !mods.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) && self.draft.len() + c.len_utf8() <= 16384 => self.draft.push(c),
                     _ => {}
@@ -2320,6 +2428,7 @@ impl LocalView {
         }
     }
     pub(crate) fn draw(&mut self, frame: &mut ratatui::Frame<'_>, area: Rect) {
+        self.image_slots.clear();
         if self.machine {
             let columns = Layout::horizontal([Constraint::Length(crate::tui_layout::sidebar_width(area.width)), Constraint::Min(10)]).split(area);
             frame.render_widget(crate::tui_style::sidebar(), columns[0]);
@@ -2411,7 +2520,7 @@ impl LocalView {
                             row += 1;
                         }
                         SessionItem::Row(session) => {
-                            display.push((row, column, index, session_label(session, index == self.selected, usize::from(width)), false));
+                            display.push((row, column, index, session_logo_label(session, index == self.selected, usize::from(width), self.supports_image(&session.provider)), false));
                             column += 1;
                             if column == columns { row += 1; column = 0; }
                         }
@@ -2429,7 +2538,14 @@ impl LocalView {
                     if row < self.machine_scroll as usize || row >= self.machine_scroll as usize + inner.height as usize { continue; }
                     let rect = Rect::new(inner.x + column as u16 * width, inner.y + (row - self.machine_scroll as usize) as u16, width, 1);
                     frame.render_widget(Paragraph::new(label).style(if heading { crate::tui_style::accent() } else { ratatui::style::Style::default() }), rect);
-                    if index != usize::MAX { self.machine_session_hits.push((rect, index)); }
+                    if index != usize::MAX {
+                        self.machine_session_hits.push((rect, index));
+                        if let Some(SessionItem::Row(session)) = items.get(index) {
+                            if self.supports_image(&session.provider) && rect.width >= 4 {
+                                self.image_slots.push((session.provider.clone(), Rect::new(rect.x+2, rect.y, 2, 1), format!("machine-session:{}", session.id)));
+                            }
+                        }
+                    }
                 }
                 if items.is_empty() { frame.render_widget(Paragraph::new(self.body.as_str()), inner); }
                 crate::tui_style::draw_scrollbar(frame, parts[2], count, self.machine_scroll as usize, inner.height as usize);
@@ -2438,6 +2554,9 @@ impl LocalView {
                 let content = Rect::new(inner.x, inner.y, inner.width.saturating_sub(1), inner.height);
                 let total = crate::tui_machine::usage_height(rows, content.width, self.machine_details);
                 self.machine_scroll = self.machine_scroll.min(total.saturating_sub(viewport).min(u16::MAX as usize) as u16);
+                for (provider, rect) in crate::tui_machine::visible_provider_logo_slots(rows, content, self.machine_scroll) {
+                    if self.supports_image(&provider) { self.image_slots.push((provider.clone(), rect, format!("usage:{provider}"))); }
+                }
                 crate::tui_machine::draw_usage(frame, content, rows, self.machine_scroll, self.machine_details);
                 crate::tui_style::draw_scrollbar(frame, parts[2], total, usize::from(self.machine_scroll), viewport);
             } else {
@@ -2451,6 +2570,7 @@ impl LocalView {
                 self.draw_picker(frame, area);
             }
             self.create.draw(frame, area);
+            self.draw_diagnostic(frame, area);
             return;
         }
         let panes =
@@ -2469,19 +2589,21 @@ impl LocalView {
         self.view_switch_rect = sidebar_actions[1];
         let (draft_rows, cursor_column) = draft_lines(&self.draft, usize::from(panes[1].width.saturating_sub(2)));
         let max_composer = panes[1].height.saturating_sub(4).max(3);
-        let composer_height = (draft_rows.len().saturating_add(2).clamp(3, 8) as u16).min(max_composer);
+        let composer_height = (draft_rows.len().saturating_add(3).clamp(4, 9) as u16).min(max_composer);
         let history_parts = Layout::vertical([Constraint::Min(1), Constraint::Length(1), Constraint::Length(composer_height)]).split(panes[1]);
         self.composer_rect = history_parts[2];
+        let options_bar = Rect::new(self.composer_rect.x.saturating_add(1), self.composer_rect.y, self.composer_rect.width.saturating_sub(2), self.composer_rect.height.min(1));
         let usage = crate::tui_context::ContextUsage::from_turns(&serde_json::Value::Array(self.history_turns.clone()));
         if let Some(ratio) = usage.ratio() { frame.render_widget(Gauge::default().ratio(ratio).label(usage.label()).gauge_style(crate::tui_style::accent()), history_parts[1]); } else { frame.render_widget(Paragraph::new(usage.label()).style(crate::tui_style::muted()), history_parts[1]); }
-        let composer_title = if self.pending_send { "Pending · Ctrl-G" } else if self.send_allowed && self.route == MachineRoute::Local && self.delivery_mode == "nativeQueue" { "Native queue · Enter" } else if self.send_allowed && self.route == MachineRoute::Local { "Message · Enter" } else { "Read only" };
+        let _composer_title = if self.pending_send { "Pending · Ctrl-G" } else if self.send_allowed && self.route == MachineRoute::Local && self.delivery_mode == "nativeQueue" { "Native queue · Enter" } else if self.send_allowed && self.route == MachineRoute::Local { "Message · Enter" } else { "Read only" };
         let visible_height = usize::from(self.composer_rect.height.saturating_sub(2));
         let offset = draft_rows.len().saturating_sub(visible_height);
-        let composer = Paragraph::new(draft_rows.iter().skip(offset).cloned().collect::<Vec<_>>().join("\n")).block(crate::tui_style::input_panel(composer_title).border_style(if self.composer_focus { crate::tui_style::accent() } else { crate::tui_style::muted() }));
+        let composer = Paragraph::new(draft_rows.iter().skip(offset).cloned().collect::<Vec<_>>().join("\n")).block(crate::tui_style::sidebar().padding(ratatui::widgets::Padding::new(1, 1, 1, 1)));
         frame.render_widget(composer, self.composer_rect);
         if self.composer_focus && visible_height > 0 && self.composer_rect.width > 2 {
             frame.set_cursor_position(Position::new(self.composer_rect.x + 1 + cursor_column.min(usize::from(self.composer_rect.width.saturating_sub(3))) as u16, self.composer_rect.y + 1 + draft_rows.len().saturating_sub(1 + offset) as u16));
         }
+        self.options.draw(frame, options_bar, area, &self.draft);
         self.history_rect = history_parts[0];
         self.load_more_rect = Rect::new(self.history_rect.right().saturating_sub(16), self.history_rect.y, self.history_rect.width.min(15), 1);
         frame.render_widget(Paragraph::new("[Create]"), self.create_rect);
@@ -2504,7 +2626,7 @@ impl LocalView {
             .iter()
             .enumerate()
             .map(|(i, r)| {
-                let item = match r { SessionItem::Row(row) => ListItem::new(session_label(row, i == self.selected, usize::from(left[2].width.saturating_sub(2)))), SessionItem::Project(name) => ListItem::new(truncate_line(&format!("{} {}", if self.collapsed_projects.contains(name) { "▸" } else { "▾" }, project_label(name)), usize::from(left[2].width.saturating_sub(2)))).style(crate::tui_style::accent()) };
+                let item = match r { SessionItem::Row(row) => ListItem::new(session_logo_label(row, i == self.selected, usize::from(left[2].width.saturating_sub(2)), self.supports_image(&row.provider))), SessionItem::Project(name) => ListItem::new(truncate_line(&format!("{} {}", if self.collapsed_projects.contains(name) { "▸" } else { "▾" }, project_label(name)), usize::from(left[2].width.saturating_sub(2)))).style(crate::tui_style::accent()) };
                 if i == self.selected { item.style(crate::tui_style::accent().add_modifier(Modifier::REVERSED)) } else { item }
             })
             .collect();
@@ -2514,6 +2636,14 @@ impl LocalView {
             left[2],
             &mut self.list,
         );
+        let inner = crate::tui_style::panel("").inner(left[2]);
+        for (index, item) in rows.iter().enumerate().skip(self.list.offset()).take(inner.height as usize) {
+            if let SessionItem::Row(row) = item {
+                if self.supports_image(&row.provider) && inner.width >= 4 {
+                    self.image_slots.push((row.provider.clone(), Rect::new(inner.x+2, inner.y + (index-self.list.offset()) as u16, 2, 1), format!("sidebar-session:{}", row.id)));
+                }
+            }
+        }
         crate::tui_style::draw_scrollbar(frame, left[2], rows.len(), self.list.offset(), usize::from(left[2].height.saturating_sub(2)));
         let detail_title = if self.opened_title.is_empty() { "History".to_string() } else { self.opened_title.clone() };
         let detail_title = if self.history_refresh_failed { format!("{detail_title} · Refresh failed") } else if !self.pending_status.is_empty() { format!("{detail_title} · {}", single_line(&self.pending_status)) } else { detail_title };
@@ -2554,6 +2684,16 @@ impl LocalView {
             self.draw_picker(frame, area);
         }
         self.create.draw(frame, area);
+        if self.options.open { self.options.draw(frame, options_bar, area, &self.draft); }
+        self.draw_diagnostic(frame, area);
+        if self.dormant_consent {
+            let width=area.width.min(54); let height=area.height.min(6);
+            let modal=Rect::new(area.x+(area.width-width)/2,area.y+(area.height-height)/2,width,height);
+            self.options.modal=modal;
+            frame.render_widget(ratatui::widgets::Clear,modal);
+            frame.render_widget(Paragraph::new("Resume with on-request approval and read-only sandbox?\n\n[Confirm]     [Cancel]").block(crate::tui_style::dialog("Resume Session")),modal);
+        }
+
     }
     fn draw_picker(&mut self, frame: &mut ratatui::Frame<'_>, area: Rect) {
         self.picker_rect = Rect::new(

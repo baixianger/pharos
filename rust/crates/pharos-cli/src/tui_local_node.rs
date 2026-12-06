@@ -100,10 +100,18 @@ impl LocalNode {
         for field in ["machineId", "sessionId", "requestId", "text"] { if value[field].as_str().filter(|s| !s.is_empty()).is_none() { return Err("Invalid pending Session send".into()); } }
         Ok(Some(value))
     }
+    pub(crate) fn session_config(&self, session: &str) -> Result<Value, String> {
+        self.get(&["sessions", session, "config"])
+    }
+    pub(crate) fn patch_session_config(&self, session: &str, body: Value) -> Result<Value, String> {
+        let path = ["sessions", session, "config"].map(str::to_string);
+        crate::owner_api::request("PATCH", &path, body, &self.options).map_err(|(_, e)| e)?;
+        self.session_config(session)
+    }
     pub(crate) fn send_once(&self, machine: &str, session: &str, text: &str, transport: &str) -> Result<Value, (bool, String)> {
         let mut persisted = false;
         let result: Result<Value, String> = (|| {
-        if !matches!(transport, "live" | "nativeQueue") { return Err("Unsupported Session delivery mode".into()); }
+        if !matches!(transport, "live" | "nativeQueue" | "dormant" | "nativeCommand") { return Err("Unsupported Session delivery mode".into()); }
         let request_id = uuid::Uuid::new_v4().to_string();
         let pending = json!({"machineId":machine,"sessionId":session,"requestId":request_id,"text":text,"transport":transport,"createdAtMs":time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000});
         let bytes = serde_json::to_vec(&pending).map_err(|_| "Cannot save pending Session send")?;
@@ -115,8 +123,10 @@ impl LocalNode {
         persisted = true;
         file.write_all(&bytes).and_then(|_| file.sync_all()).map_err(|_| "Cannot save pending Session send")?;
         #[cfg(unix)] std::fs::File::open(path.parent().ok_or("Invalid pending path")?).and_then(|d| d.sync_all()).map_err(|_| "Cannot sync pending Session send")?;
-        let parts = match transport { "live" => ["sessions", session, "messages", "live"], "nativeQueue" => ["sessions", session, "queue", "native"], _ => unreachable!() }.map(str::to_string);
-        crate::owner_api::request("POST", &parts, json!({"text":text,"requestId":request_id}), &self.options).map_err(|(_, e)| e)
+        let parts = match transport { "live" => ["sessions", session, "messages", "live"], "nativeQueue" => ["sessions", session, "queue", "native"], "dormant" => ["sessions", session, "messages", "live"], "nativeCommand" => ["sessions", session, "commands", "native"], _ => unreachable!() }.map(str::to_string);
+        let mut body = json!({"text":text,"requestId":request_id});
+        if transport == "dormant" { body["resumeSourceBound"] = json!(true); }
+        crate::owner_api::request("POST", &parts, body, &self.options).map_err(|(_, e)| e)
         })();
         result.map_err(|e| (persisted, e))
     }
@@ -129,7 +139,7 @@ impl LocalNode {
         let id = pending["requestId"].as_str().ok_or("Invalid pending Session send")?;
         let transport = pending.get("transport").and_then(Value::as_str).unwrap_or("live");
         let receipt = match transport {
-            "live" => self.get(&["sessions", session, "requests", id])?,
+            "live" | "dormant" | "nativeCommand" => self.get(&["sessions", session, "requests", id])?,
             "nativeQueue" => match self.get(&["sessions", session, "queue", "native", "requests", id]) {
                 Ok(receipt) => receipt,
                 Err(error) if error.starts_with("HTTP 404:") => json!({"sessionId": session, "requestId": id, "state": "unknown"}),
@@ -138,8 +148,9 @@ impl LocalNode {
             _ => return Err("Invalid pending delivery mode".into()),
         };
         if receipt["sessionId"] != session || receipt["requestId"] != id { return Err("Receipt identity mismatch".into()); }
-        let confirmed = match transport { "live" => receipt["state"] == "terminal" && matches!(receipt["turn"]["status"].as_str(), Some("completed" | "failed" | "cancelled")), "nativeQueue" => receipt["state"] == "queued", _ => false };
-        if confirmed {
+        let confirmed = match transport { "live" | "dormant" | "nativeCommand" => receipt["state"] == "terminal" && matches!(receipt["turn"]["status"].as_str(), Some("completed" | "failed" | "cancelled")), "nativeQueue" => receipt["state"] == "queued", _ => false };
+        let not_dispatched = matches!(transport, "live" | "dormant") && receipt["state"] == "not_dispatched";
+        if confirmed || not_dispatched {
             if transport == "nativeQueue" { self.save_queued(&pending, &receipt)?; }
             let path = self.pending_path()?;
             std::fs::remove_file(&path).map_err(|_| "Cannot clear pending Session send")?;
