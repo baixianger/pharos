@@ -10,6 +10,12 @@ summary: ClientKit 保留 Session rich 模型；Channel 与真实子级 Thread �
 
 - Authority & Design Reference: [RFC-006](RFC-006-UNIFIED-CLIENT-AND-BACKEND-INTEGRATION.md) (historical); prefer `contracts/openapi/` for live shapes.
 
+## Hosted message display names (PostgreSQL development revision)
+
+Scoped Channel and Thread message responses may include `author.displayName`. It is presentation data from the account profile, not an identifier or authorization proof; existing `actorId`, `ownerPrincipalId`, `origin` and membership checks remain authoritative. Clients prefer a supplied name and otherwise use a neutral label. They must not infer a name from an ID or email.
+
+The Server resolves a page in one batch after authorizing the current reader. A human author receives a name only while the same organization and active Channel membership instance recorded on that message remains valid. Unknown, guest, removed or replaced memberships omit the field. The profile name is read at response time, so renaming a profile changes its display on older messages without rewriting the message identity. Local SQLite responses remain unchanged; the legacy unpaged Thread path omits enrichment when it exceeds 100 messages. Current paged reads support up to 100. The optional schema is in `HostedMessageAuthor` in the exported Server OpenAPI. This change is not cloud deployment evidence.
+
 ## 1. Architectural Boundary & Isolation
 
 - Human clients are **pure presentation**. They do not perform process execution, socket dialing, mesh routing, or disk persistence directly.

@@ -27,7 +27,9 @@ async fn fixture()->Result<(),()> {
         let owner=crate::identity::control_connect(&migration,false).await.map_err(|_|())?;
         let session=format!("fixture-{}",uuid::Uuid::new_v4());let token=format!("fixture-{}",uuid::Uuid::new_v4());
         owner.execute_raw(Statement::from_sql_and_values(DbBackend::Postgres,"INSERT INTO pharos_identity.session(id,token,\"userId\",\"expiresAt\",\"createdAt\",\"updatedAt\") VALUES($1,$2,$3,now()+interval '1 hour',now(),now())",vec![session.clone().into(),token.clone().into(),principal.into()])).await.map_err(|_|())?;
-        let mut token_needles=needles.clone();token_needles.push(token.clone());let token_guard=crate::identity::PgSecretGuard::new(token_needles);
+        let session_b=format!("fixture-{}",uuid::Uuid::new_v4());let token_b=format!("fixture-{}",uuid::Uuid::new_v4());
+        owner.execute_raw(Statement::from_sql_and_values(DbBackend::Postgres,"INSERT INTO pharos_identity.session(id,token,\"userId\",\"expiresAt\",\"createdAt\",\"updatedAt\") VALUES($1,$2,'fixture-user-b',now()+interval '1 hour',now(),now())",vec![session_b.into(),token_b.clone().into()])).await.map_err(|_|())?;
+        let mut token_needles=needles.clone();token_needles.extend([token.clone(),token_b.clone()]);let token_guard=crate::identity::PgSecretGuard::new(token_needles);
         let outcome:Result<(),()>=async {
             let authority=crate::identity::PgSessionAuthority::new(better_auth::AuthConfig::new("synthetic-fixture-secret-0123456789").base_url("http://localhost:12345".to_owned()).base_path("/auth"),&identity).await.map_err(|_|())?;
             let mut headers=axum::http::HeaderMap::new();headers.insert(axum::http::header::AUTHORIZATION,format!("Bearer {token}").parse().map_err(|_|())?);
@@ -56,6 +58,35 @@ async fn fixture()->Result<(),()> {
             let foreign=scoped.create_channel("fixture-foreign-channel","Foreign channel").await.map_err(|_|())?.id;
             if !matches!(scoped.pg_channel_reply(&foreign,"bad","cross-channel-reply",Some(&first.id)).await,Err(BusinessError::Denied)){return Err(())}
             let thread_message=scoped.send_thread("fixture-thread-message",&thread,"thread only").await.map_err(|_|())?;
+            let names=scoped.message_author_names(&[first.id.clone(),thread_message.id.clone()]).await.map_err(|_|())?;
+            let expected:String=owner.query_one_raw(Statement::from_sql_and_values(DbBackend::Postgres,"SELECT name FROM pharos_identity.\"user\" WHERE id=$1",vec![first.author.owner_principal_id.clone().into()])).await.map_err(|_|())?.ok_or(())?.try_get("","name").map_err(|_|())?;
+            if expected.trim().is_empty() || names.get(&first.id)!=Some(&expected) || names.get(&thread_message.id)!=Some(&expected) {return Err(())}
+            // A message from an earlier membership instance must not inherit the new member's name.
+            owner.execute_raw(Statement::from_sql_and_values(DbBackend::Postgres,"UPDATE pharos_business.messages SET author_membership='expired-fixture-membership' WHERE tenant_id=$1 AND channel_id=$2 AND message_id=$3",vec![tenant.clone().into(),ch.clone().into(),first.id.clone().into()])).await.map_err(|_|())?;
+            if scoped.message_author_names(&[first.id.clone(),thread_message.id.clone()]).await.map_err(|_|())?.contains_key(&first.id){return Err(())}
+            owner.execute_raw(Statement::from_sql_and_values(DbBackend::Postgres,"UPDATE pharos_business.messages SET author_membership=(SELECT id FROM pharos_identity.member WHERE \"organizationId\"=(SELECT organization_id FROM pharos_control.tenant_mappings WHERE tenant_id=$1) AND \"userId\"=author_principal) WHERE tenant_id=$1 AND channel_id=$2 AND message_id=$3",vec![tenant.clone().into(),ch.clone().into(),first.id.clone().into()])).await.map_err(|_|())?;
+            // A real message in the other tenant must not expose its author's name here.
+            let mut headers_b=axum::http::HeaderMap::new();headers_b.insert(axum::http::header::AUTHORIZATION,format!("Bearer {token_b}").parse().map_err(|_|())?);
+            let proof_b=authority.authenticate(&headers_b).await.map_err(|_|())?.ok_or(())?;
+            let scoped_b=ledger.bind_postgres(&other_tid,proof_b).await.map_err(|_|())?;
+            let channel_b=scoped_b.create_channel("fixture-b-channel","Fixture B").await.map_err(|_|())?.id;
+            let message_b=scoped_b.pg_channel_send(&channel_b,"other tenant","fixture-b-message").await.map_err(|_|())?;
+            if !scoped.message_author_names(&[message_b.id]).await.map_err(|_|())?.is_empty(){return Err(())}
+            // Two different current human authors in the same Channel keep distinct names.
+            owner.execute_unprepared("INSERT INTO pharos_identity.member (id,\"organizationId\",\"userId\",role,\"createdAt\") VALUES ('fixture-member-b-a','fixture-org-a','fixture-user-b','member',now())").await.map_err(|_|())?;
+            owner.execute_raw(Statement::from_sql_and_values(DbBackend::Postgres,"INSERT INTO pharos_business.channel_members(tenant_id,channel_id,principal_id,membership_id,role) VALUES($1,$2,'fixture-user-b','fixture-member-b-a','member')",vec![tenant.clone().into(),ch.clone().into()])).await.map_err(|_|())?;
+            owner.execute_raw(Statement::from_sql_and_values(DbBackend::Postgres,"UPDATE pharos_business.messages SET author_principal='fixture-user-b',author_actor_id='fixture-user-b',author_membership='fixture-member-b-a' WHERE tenant_id=$1 AND channel_id=$2 AND message_id=$3",vec![tenant.clone().into(),ch.clone().into(),second.id.clone().into()])).await.map_err(|_|())?;
+            let two=scoped.message_author_names(&[first.id.clone(),second.id.clone()]).await.map_err(|_|())?;
+            if two.get(&first.id)!=Some(&expected) || two.get(&second.id).map(String::as_str)!=Some("Fixture B") {return Err(())}
+            owner.execute_raw(Statement::from_sql_and_values(DbBackend::Postgres,"UPDATE pharos_business.channel_members SET active=false WHERE tenant_id=$1 AND channel_id=$2 AND principal_id=$3",vec![tenant.clone().into(),ch.clone().into(),first.author.owner_principal_id.clone().into()])).await.map_err(|_|())?;
+            if !matches!(scoped.message_author_names(&[second.id.clone()]).await,Err(BusinessError::Denied)){return Err(())}
+            owner.execute_raw(Statement::from_sql_and_values(DbBackend::Postgres,"UPDATE pharos_business.channel_members SET active=true WHERE tenant_id=$1 AND channel_id=$2 AND principal_id=$3",vec![tenant.clone().into(),ch.clone().into(),first.author.owner_principal_id.clone().into()])).await.map_err(|_|())?;
+            owner.execute_raw(Statement::from_sql_and_values(DbBackend::Postgres,"UPDATE pharos_business.messages SET author_principal=$4,author_actor_id=$4,author_membership=(SELECT id FROM pharos_identity.member WHERE \"organizationId\"='fixture-org-a' AND \"userId\"=$4) WHERE tenant_id=$1 AND channel_id=$2 AND message_id=$3",vec![tenant.clone().into(),ch.clone().into(),second.id.clone().into(),first.author.owner_principal_id.clone().into()])).await.map_err(|_|())?;
+            // No current access to the Channel means even known message IDs do not reveal names.
+            let restricted=scoped.create_channel("fixture-restricted","Restricted").await.map_err(|_|())?.id;
+            let restricted_message=scoped.pg_channel_send(&restricted,"private","fixture-restricted-message").await.map_err(|_|())?;
+            owner.execute_raw(Statement::from_sql_and_values(DbBackend::Postgres,"UPDATE pharos_business.channel_members SET active=false WHERE tenant_id=$1 AND channel_id=$2 AND principal_id=$3",vec![tenant.clone().into(),restricted.into(),first.author.owner_principal_id.clone().into()])).await.map_err(|_|())?;
+            if !matches!(scoped.message_author_names(&[restricted_message.id]).await,Ok(names) if names.is_empty()) {return Err(())}
             if !matches!(scoped.pg_channel_reply(&ch,"bad","cross-thread-reply",Some(&thread_message.id)).await,Err(BusinessError::Denied)){return Err(())}
 
 

@@ -27,6 +27,7 @@ mod tui_machine;
 mod tui_remote;
 mod tui_style;
 mod tui_settings;
+mod tui_input;
 mod update_commands;
 mod update_service;
 

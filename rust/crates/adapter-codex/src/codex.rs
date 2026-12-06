@@ -1325,32 +1325,19 @@ impl SessionAdapter for CodexSessionAdapter {
         {
             params["model"] = Value::from(model.clone());
         }
-        let mut resume_res = self.transport.request(
+        // A transport failure can occur after Codex acquired the writer. Never
+        // replay a resume whose outcome is unknown on another connection.
+        let result = self.transport.request(
             Value::from("thread-resume"),
             "thread/resume",
-            params.clone(),
-        );
-        if let Err(ref err) = resume_res {
-            let lower = err.message.to_ascii_lowercase();
-            if (lower.contains("broken pipe")
-                || lower.contains("eof")
-                || lower.contains("closed")
-                || lower.contains("not running"))
-                && let CodexTransport::Stdio(ref transport) = self.transport
-                && let Ok(fresh) = transport.reconnect()
-            {
-                self.transport = CodexTransport::Stdio(fresh);
-                resume_res =
-                    self.transport
-                        .request(Value::from("thread-resume"), "thread/resume", params);
-            }
-        }
-        let result = resume_res?;
+            params,
+        )?;
         let thread = result.get("thread").cloned().unwrap_or(result);
         let vendor_thread_id = thread
             .get("id")
             .and_then(Value::as_str)
-            .unwrap_or(vendor_session_id)
+            .filter(|id| *id == vendor_session_id)
+            .ok_or_else(|| AdapterError::new("Codex resume returned an unverified thread identity"))?
             .to_owned();
         let session_id = vendor_thread_id.clone();
         self.sessions
@@ -1912,6 +1899,49 @@ mod tests {
         let server =
             RecordedAppServer::new().respond("thread/start", json!({"thread": {"id": "thr-1"}}));
         CodexSessionAdapter::from_transport(CodexTransport::recorded(server))
+    }
+
+    #[test]
+    fn resume_requires_matching_returned_identity() {
+        for reply in [json!({"thread": {}}), json!({"thread": {"id":"other"}})] {
+            let server = RecordedAppServer::new().respond("thread/resume", reply);
+            let mut adapter = CodexSessionAdapter::from_transport(CodexTransport::recorded(server));
+            let result = adapter.resume_session(StartSessionRequest {
+                workspace_path: "/tmp".into(), model: None, mode: None,
+            }, "expected");
+            assert!(result.is_err());
+            assert!(adapter.sessions.is_empty());
+            assert_eq!(adapter.transport().as_recorded().unwrap().methods(), ["thread/resume"]);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resume_eof_does_not_start_a_second_process_or_repeat_request() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("pharos-resume-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let executable = dir.join("fake-codex");
+        let attempts = dir.join("attempts");
+        let script = format!(r##"#!/bin/sh
+while IFS= read -r line; do
+  case "$line" in
+    *pharos-initialize*) printf '%s\n' '{{"jsonrpc":"2.0","id":"pharos-initialize","result":{{}}}}' ;;
+    *thread-resume*) printf 'resume\n' >> '{}'; exit 0 ;;
+  esac
+done
+"##, attempts.display());
+        std::fs::write(&executable, script).unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let server = crate::transport::StdioAppServer::connect_with_env(&executable, None).unwrap();
+        let mut adapter = CodexSessionAdapter::from_transport(CodexTransport::Stdio(server));
+        let result = adapter.resume_session(StartSessionRequest {
+            workspace_path: "/tmp".into(), model: None, mode: None,
+        }, "expected");
+        assert!(result.is_err());
+        assert!(adapter.sessions.is_empty());
+        assert_eq!(std::fs::read_to_string(attempts).unwrap(), "resume\n");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

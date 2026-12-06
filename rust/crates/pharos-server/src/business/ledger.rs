@@ -90,6 +90,11 @@ fn local_error_class(error:&crate::Error)->&'static str {
     match error {crate::Error::Sql(e)=>local_sqlite_class(e),crate::Error::InvalidPath=>"invalid",crate::Error::InsecurePermissions=>"permissions",crate::Error::NotFound=>"not_found",_=>"other"}
 }
 impl BusinessScope {
+    /// Resolve only authors of messages visible to this checked scope.
+    pub async fn message_author_names(&self,ids:&[String])->Result<std::collections::HashMap<String,String>,BusinessError>{
+        self.authorize_capability(Some("channel.read"))?;
+        match &self.inner {Scoped::Postgres{business,..}=>Ok(business.message_author_names(ids).await?),_=>Ok(Default::default())}
+    }
     fn authorize_capability(&self,required:Option<&str>)->Result<(),BusinessError> {
         if let Scoped::Local{proof:LocalProof::Agent(p),..}=&self.inner {
             if required!=Some(p.capability()) {return Err(BusinessError::Denied);}

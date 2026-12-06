@@ -298,6 +298,18 @@ mod tests {
 const PROVIDER_WIDTH: u16 = 28;
 const PROVIDER_GAP: u16 = 2;
 const PROVIDER_PADDING: u16 = 2;
+
+fn provider_columns(width: u16) -> usize {
+    if width >= PROVIDER_WIDTH * 2 + PROVIDER_GAP { 2 } else { 1 }
+}
+fn provider_title(name: &str) -> String {
+    let lower = name.to_ascii_lowercase();
+    if lower.starts_with("codex") { "◇ Codex".into() }
+    else if lower.starts_with("claude") { "✳ Claude Code".into() }
+    else if lower == "dsh" || lower.starts_with("deepseek") { "◆ DSH".into() }
+    else if lower == "agy" || lower.starts_with("antigravity") { "✦ Antigravity".into() }
+    else { format!("· {name}") }
+}
 const HARDWARE_BAR_HEIGHT: u16 = 4;
 
 struct MachineGroups<'a> {
@@ -432,8 +444,8 @@ fn provider_rows(windows: &[&UsageRow], width: u16) -> u16 {
         windows
             .iter()
             .map(|r| {
-                let (_, _, ratio, reset) = quota_parts(r);
-                2u16.saturating_add(u16::from(ratio.is_some()))
+                let (_, _, _, reset) = quota_parts(r);
+                2u16
                     .saturating_add(
                         reset
                             .as_deref()
@@ -455,11 +467,23 @@ fn detail_text(rows: &[UsageRow]) -> String {
         .join("\n")
 }
 
+// A single machine-level signal, derived only from observed status fields.
+fn summary_status(groups: &MachineGroups<'_>) -> Option<&'static str> {
+    if groups.metadata.iter().any(|line| line.starts_with("Machine: ") && line.ends_with(" · unreachable")) { return Some("Unavailable"); }
+    let states = groups.metadata.iter().filter_map(|line| {
+        ["Observation: ", "Source observation: ", "Hardware: ", "Hardware source: ", "Transport: "]
+            .iter().find_map(|prefix| line.strip_prefix(prefix)).and_then(|v| v.split(" · ").next())
+    }).chain(groups.providers.iter().flat_map(|(heading,_)| heading.split(" · ").skip(1).take(2)));
+    let statuses: Vec<&str> = states.collect();
+    if statuses.iter().any(|s| s.eq_ignore_ascii_case("stale")) { Some("Stale") }
+    else if statuses.iter().any(|s| s.eq_ignore_ascii_case("unavailable") || s.eq_ignore_ascii_case("unknown")) { Some("Unavailable") }
+    else { None }
+}
+
 /// Total rendered rows for the current width, used to clamp the owning view's scroll.
 pub(crate) fn usage_height(rows: &[UsageRow], width: u16, details: bool) -> usize {
     let g = groups(rows);
-    let columns =
-        (width.saturating_add(PROVIDER_GAP) / (PROVIDER_WIDTH + PROVIDER_GAP)).max(1) as usize;
+    let columns = provider_columns(width);
     let cards: usize = g
         .providers
         .chunks(columns)
@@ -480,7 +504,7 @@ pub(crate) fn usage_height(rows: &[UsageRow], width: u16, details: bool) -> usiz
     } else {
         0
     };
-    g.metadata.len() + usize::from(HARDWARE_BAR_HEIGHT) + 5 + cards + detail_rows
+    usize::from(summary_status(&g).is_some()) + usize::from(HARDWARE_BAR_HEIGHT) + 5 + cards + detail_rows
 }
 
 /// Draw hardware and provider quotas from already-sanitized snapshot rows.
@@ -507,7 +531,7 @@ pub(crate) fn draw_usage(
     buf.set_style(buf.area, crate::tui_style::base());
     let g = groups(rows);
     let mut y = 0u16;
-    for line in g.metadata {
+    if let Some(line) = summary_status(&g) {
         Paragraph::new(line)
             .style(crate::tui_style::muted())
             .render(Rect::new(0, y, area.width, 1), &mut buf);
@@ -556,8 +580,7 @@ pub(crate) fn draw_usage(
         }
     }
     y = y.saturating_add(HARDWARE_BAR_HEIGHT + 4);
-    let columns =
-        (area.width.saturating_add(PROVIDER_GAP) / (PROVIDER_WIDTH + PROVIDER_GAP)).max(1) as usize;
+    let columns = provider_columns(area.width);
     for chunk in g.providers.chunks(columns) {
         let chunk_height = chunk
             .iter()
@@ -582,7 +605,7 @@ pub(crate) fn draw_usage(
             let mut heading_parts = heading.trim_start_matches("Provider: ").split(" · ");
             let heading = format!(
                 "{} · {}",
-                heading_parts.next().unwrap_or("—"),
+                provider_title(heading_parts.next().unwrap_or("—")),
                 heading_parts.next().unwrap_or("—")
             );
             Paragraph::new(heading)
@@ -594,20 +617,20 @@ pub(crate) fn draw_usage(
                 Paragraph::new(label)
                     .render(Rect::new(x + PROVIDER_PADDING, cy, inner, 1), &mut buf);
                 cy += 1;
+                let value_width = ratatui::text::Span::raw(status.clone()).width().min(u16::MAX as usize) as u16;
                 if let Some(ratio) = ratio {
-                    let (filled, empty) = quota_bar(ratio, inner.min(22));
-                    let line = ratatui::text::Line::from(vec![
+                    let bar_width = inner.saturating_sub(value_width.saturating_add(1)).min(12);
+                    let (filled, empty) = quota_bar(ratio, bar_width);
+                    let mut spans = vec![
                         ratatui::text::Span::styled(filled, crate::tui_style::accent()),
                         ratatui::text::Span::styled(empty, crate::tui_style::muted()),
-                    ]);
-                    Paragraph::new(line).render(
-                        Rect::new(x + PROVIDER_PADDING, cy, inner.min(22), 1),
-                        &mut buf,
-                    );
-                    cy += 1;
+                    ];
+                    if bar_width > 0 { spans.push(ratatui::text::Span::raw(" ")); }
+                    spans.push(ratatui::text::Span::raw(status));
+                    Paragraph::new(ratatui::text::Line::from(spans)).render(Rect::new(x + PROVIDER_PADDING, cy, inner, 1), &mut buf);
+                } else {
+                    Paragraph::new(status).render(Rect::new(x + PROVIDER_PADDING, cy, inner, 1), &mut buf);
                 }
-                Paragraph::new(status)
-                    .render(Rect::new(x + PROVIDER_PADDING, cy, inner, 1), &mut buf);
                 cy += 1;
                 if let Some(reset) = reset {
                     let lines = wrapped_rows(&reset, inner);
@@ -811,10 +834,10 @@ mod layout_tests {
         assert_eq!(buf[(0, y)].bg, crate::tui_style::surface().bg.unwrap());
         assert_ne!(buf[(28, y)].bg, buf[(0, y)].bg);
         assert_eq!(buf[(30, y)].bg, buf[(0, y)].bg);
-        let bar = (2..24)
+        let bar = (2..14)
             .map(|x| buf[(x, y + 3)].symbol())
             .collect::<String>();
-        assert_eq!(bar, "⣿".repeat(22));
+        assert_eq!(bar, "⣿".repeat(12));
         assert_ne!(buf[(0, y)].symbol(), "╭");
     }
     #[test]
@@ -860,4 +883,52 @@ mod layout_tests {
                 .unwrap();
         }
     }
+    #[test]
+    fn providers_use_at_most_two_columns_and_keep_bars_with_values() {
+        let mut rows=Vec::new();
+        for name in ["Codex", "Claude Code", "DSH", "agy"] {
+            rows.push(UsageRow::Text(format!("Provider: {name} · connected · fresh")));
+            rows.push(UsageRow::Metric { label:"Weekly:".into(),ratio:0.5,value:"50.0%".into() });
+        }
+        for width in [80,120,158] {
+            assert_eq!(provider_columns(width),2);
+            let mut terminal=Terminal::new(TestBackend::new(width,40)).unwrap();
+            terminal.draw(|f|{draw_usage(f,f.area(),&rows,0,false);}).unwrap();
+            let buffer=terminal.backend().buffer();
+            let lines=(0..40).map(|y| (0..width).map(|x|buffer[(x,y)].symbol()).collect::<String>()).collect::<Vec<_>>();
+            let a=lines.iter().position(|l|l.contains("Codex")).unwrap();
+            assert!(lines[a].contains("Claude Code"));assert!(!lines[a].contains("DSH"));
+            let b=lines.iter().position(|l|l.contains("Antigravity")).unwrap();assert!(b>a && lines[b].contains("DSH"));
+            let quota=lines.iter().filter(|l|l.contains("50.0% used")).collect::<Vec<_>>();
+            assert_eq!(quota.len(),2);for line in quota {assert_eq!(line.matches("50.0% used").count(),2);assert!(line.matches('⣿').count()>=2);}
+        }
+        assert_eq!(provider_columns(50),1);
+        let mut terminal=Terminal::new(TestBackend::new(25,60)).unwrap();terminal.draw(|f|{draw_usage(f,f.area(),&rows,0,false);}).unwrap();
+        let lines=(0..60).map(|y| (0..25).map(|x|terminal.backend().buffer()[(x,y)].symbol()).collect::<String>()).collect::<Vec<_>>();
+        assert_eq!(lines.iter().filter(|l|l.contains("50.0% used")).count(),4);
+        assert!(lines.iter().all(|l| !l.contains("Codex") || !l.contains("Claude")));
+    }
+
+    #[test]
+    fn dashboard_condenses_status_but_details_retain_observations() {
+        let rows=vec![
+            UsageRow::Text("Machine: private-id · reachable".into()),
+            UsageRow::Text("Observation: stale · server_mirror · 2026-01-01".into()),
+            UsageRow::Text("Transport: stale".into()),
+            UsageRow::Text("Hardware: fresh · node · sampled now".into()),
+            UsageRow::Text("CPU —".into()),
+            UsageRow::Text("Provider: Codex · connected · fresh · local · now".into()),
+        ];
+        for details in [false,true] {
+            let height=usage_height(&rows,80,details);let mut terminal=Terminal::new(TestBackend::new(80,height as u16)).unwrap();
+            let mut returned=0;terminal.draw(|f| returned=draw_usage(f,f.area(),&rows,0,details)).unwrap();assert_eq!(returned,height);
+            let lines=(0..height as u16).map(|y| (0..80).map(|x|terminal.backend().buffer()[(x,y)].symbol()).collect::<String>()).collect::<Vec<_>>();
+            assert_eq!(lines[0].trim(),"Stale");assert!(lines.iter().any(|l|l.contains("CPU")));assert!(lines.iter().any(|l|l.contains("Codex")));
+            let screen=lines.join("\n");
+            for fact in ["private-id","server_mirror","Transport:","Hardware:"] {assert_eq!(screen.contains(fact),details,"{fact}");}
+        }
+        let fresh=vec![UsageRow::Text("Machine: id · reachable".into()),UsageRow::Text("Observation: fresh · node · now".into())];assert_eq!(summary_status(&groups(&fresh)),None);
+        let absent=vec![UsageRow::Text("Machine: id · unreachable".into())];assert_eq!(summary_status(&groups(&absent)),Some("Unavailable"));
+    }
+
 }

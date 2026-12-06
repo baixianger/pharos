@@ -12,6 +12,7 @@ mod attachments;
 mod bindings;
 pub mod chat;
 mod claude_adapter;
+mod claude_history;
 mod event_bus;
 pub mod fake;
 pub mod github;

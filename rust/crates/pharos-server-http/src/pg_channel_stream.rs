@@ -20,7 +20,7 @@ async fn scope(s:&App,h:&HeaderMap,tenant:&str)->Result<BusinessScope,Response>{
     let id=TenantId::parse(tenant).map_err(|_|error(StatusCode::FORBIDDEN,"forbidden"))?;
     s.ledger.bind_postgres(&id,proof).await.map_err(failure)
 }
-fn message(x:BusinessChannelMessage)->Value {json!({"id":x.id,"channelId":x.channel_id,"author":{"kind":x.author.kind,"actorId":x.author.actor_id,"ownerPrincipalId":x.author.owner_principal_id,"sessionRef":x.author.session_ref,"origin":x.author.origin,"homeTenantId":x.author.home_tenant_id},"body":x.body,"replyToMessageId":x.reply_to_message_id,"createdAtMs":x.created_at_ms})}
+fn message(x:BusinessChannelMessage,name:Option<&String>)->Value {let mut v=json!({"id":x.id,"channelId":x.channel_id,"author":{"kind":x.author.kind,"actorId":x.author.actor_id,"ownerPrincipalId":x.author.owner_principal_id,"sessionRef":x.author.session_ref,"origin":x.author.origin,"homeTenantId":x.author.home_tenant_id},"body":x.body,"replyToMessageId":x.reply_to_message_id,"createdAtMs":x.created_at_ms});if let Some(name)=name {v["author"]["displayName"]=json!(name)}v}
 #[derive(Deserialize)] #[serde(deny_unknown_fields)] struct Page {window:Option<String>,before:Option<String>,after:Option<String>,limit:Option<u32>}
 fn valid_cursor(s:&str)->bool {!s.is_empty()&&s.len()<=256&&!s.chars().any(char::is_control)}
 pub async fn postgres_channel_stream_router(authority:PgSessionAuthority,origins:HashSet<String>)->Result<Router,&'static str>{
@@ -32,7 +32,7 @@ async fn list(State(s):State<Arc<App>>,Path((tenant,ch)):Path<(String,String)>,h
     let scope=match scope(&s,&h,&tenant).await {Ok(x)=>x,Err(e)=>return e};let limit=page.limit.unwrap_or(50);
     if !(1..=100).contains(&limit)||page.before.as_ref().is_some_and(|v|!valid_cursor(v))||page.after.as_ref().is_some_and(|v|!valid_cursor(v)){return error(StatusCode::BAD_REQUEST,"invalidRequest")}
     let latest=match page.window.as_deref(){None if page.before.is_none()=>page.after.is_none(),Some("latest") if page.after.is_none()=>true,_=>return error(StatusCode::BAD_REQUEST,"invalidRequest")};
-    match scope.pg_channel_page(&ch,page.before.as_deref(),page.after.as_deref(),limit).await {Err(e)=>failure(e),Ok(rows)=>{let cursor=if rows.len()==limit as usize {if latest{rows.first()}else{rows.last()}.map(|m|m.id.clone())}else{None};let messages:Vec<_>=rows.into_iter().map(message).collect();if latest{response(StatusCode::OK,json!({"messages":messages,"previousCursor":cursor}))}else{response(StatusCode::OK,json!({"messages":messages,"nextCursor":cursor}))}}}
+    match scope.pg_channel_page(&ch,page.before.as_deref(),page.after.as_deref(),limit).await {Err(e)=>failure(e),Ok(rows)=>{let cursor=if rows.len()==limit as usize {if latest{rows.first()}else{rows.last()}.map(|m|m.id.clone())}else{None};let ids=rows.iter().map(|m|m.id.clone()).collect::<Vec<_>>();let names=scope.message_author_names(&ids).await.unwrap_or_default();let messages:Vec<_>=rows.into_iter().map(|m|{let name=names.get(&m.id);message(m,name)}).collect();if latest{response(StatusCode::OK,json!({"messages":messages,"previousCursor":cursor}))}else{response(StatusCode::OK,json!({"messages":messages,"nextCursor":cursor}))}}}
 }
 async fn send(State(s):State<Arc<App>>,Path((tenant,ch)):Path<(String,String)>,h:HeaderMap,body:Body)->Response{
     if !origin(&h,&s.origins){return error(StatusCode::FORBIDDEN,"forbidden")}
@@ -41,15 +41,20 @@ async fn send(State(s):State<Arc<App>>,Path((tenant,ch)):Path<(String,String)>,h
     let bytes=match to_bytes(body,17000).await{Ok(x)=>x,Err(_)=>return error(StatusCode::BAD_REQUEST,"invalidRequest")};
     let data:pharos_api::channel_stream::SendChannelMessage=match serde_json::from_slice(&bytes){Ok(x)=>x,Err(_)=>return error(StatusCode::BAD_REQUEST,"invalidRequest")};
     if data.body.trim().is_empty()||data.body.len()>16384{return error(StatusCode::BAD_REQUEST,"invalidRequest")}
-    match scope.pg_channel_reply(&ch,&data.body,&k,data.reply_to_message_id.as_deref()).await{Ok(x)=>response(StatusCode::OK,message(x)),Err(e)=>failure(e)}
+    match scope.pg_channel_reply(&ch,&data.body,&k,data.reply_to_message_id.as_deref()).await{Ok(x)=>{let names=scope.message_author_names(&[x.id.clone()]).await.unwrap_or_default();let name=names.get(&x.id);response(StatusCode::OK,message(x,name))},Err(e)=>failure(e)}
 }
 async fn request(State(s):State<Arc<App>>,Path((tenant,ch,k)):Path<(String,String,String)>,h:HeaderMap)->Response{
     let scope=match scope(&s,&h,&tenant).await{Ok(x)=>x,Err(e)=>return e};if !valid_key(&k){return error(StatusCode::BAD_REQUEST,"invalidRequest")}
-    match scope.pg_channel_request(&ch,&k).await{Ok(x)=>response(StatusCode::OK,message(x)),Err(e)=>failure(e)}
+    match scope.pg_channel_request(&ch,&k).await{Ok(x)=>{let names=scope.message_author_names(&[x.id.clone()]).await.unwrap_or_default();let name=names.get(&x.id);response(StatusCode::OK,message(x,name))},Err(e)=>failure(e)}
 }
 #[cfg(test)]
 mod tests {
  use super::*;
+ #[test] fn display_name_is_optional_and_preserves_author_identity() {
+  let row=BusinessChannelMessage{id:"message".into(),channel_id:"channel".into(),author:pharos_server::business::BusinessAuthor{kind:"user".into(),actor_id:"actor".into(),owner_principal_id:"actor".into(),session_ref:None,origin:"local".into(),home_tenant_id:None},body:"hello".into(),reply_to_message_id:None,created_at_ms:1};
+  let unnamed=message(row.clone(),None);assert!(unnamed["author"].get("displayName").is_none());
+  let named=message(row,Some(&"Alice".to_owned()));assert_eq!(named["author"]["displayName"],"Alice");assert_eq!(named["author"]["actorId"],"actor");assert_eq!(named["author"]["ownerPrincipalId"],"actor");
+ }
  #[test] fn key_and_cursor_boundaries_are_closed() {
   assert!(valid_key("valid-1~x"));assert!(!valid_key("."));assert!(!valid_key("bad key"));assert!(!valid_key(&"x".repeat(129)));
   assert!(valid_cursor("id"));assert!(!valid_cursor(""));assert!(!valid_cursor("a\n"));assert!(!valid_cursor(&"x".repeat(257)));

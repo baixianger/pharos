@@ -182,6 +182,30 @@ pub fn owner_node_router(node: NodeState, enrollment: VerifiedEnrollment) -> Res
         .layer(axum::middleware::from_fn(no_store))
         .with_state(Arc::new(Context { node, map_dir: PathBuf::new(), enrollment, client })))
 }
+/// Resolve the current enrollment on every request, including after pairing or revocation.
+/// The caller must apply the same owner bearer and exact Origin checks as owner_node_router.
+pub fn owner_node_router_dynamic(node: NodeState, identity: crate::node_lan_authority::LanIdentity) -> Result<Router, String> {
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
+        .timeout(Duration::from_secs(5))
+        .build().map_err(|_| "cannot create directory verifier")?;
+    Ok(Router::new().route("/api/v1/node/directory/resolve-node", post(resolve_node_dynamic))
+        .layer(axum::middleware::from_fn(no_store))
+        .with_state(Arc::new(DynamicContext { node, identity, client })))
+}
+struct DynamicContext {
+    node: NodeState,
+    identity: crate::node_lan_authority::LanIdentity,
+    client: reqwest::Client,
+}
+async fn resolve_node_dynamic(State(ctx): State<Arc<DynamicContext>>,
+    request: Result<Json<ResolveNodeRequest>, axum::extract::rejection::JsonRejection>)
+    -> Result<Json<ResolveNodeResponse>, (StatusCode, Json<serde_json::Value>)> {
+    let enrollment = ctx.identity.snapshot().map_err(|_| failure(StatusCode::FORBIDDEN))?;
+    let checked = Arc::new(Context { node: ctx.node.clone(), map_dir: PathBuf::new(), enrollment, client: ctx.client.clone() });
+    resolve_node(State(checked), request).await
+}
 fn binding_current(b: &VerifiedEnrollment) -> bool {
     read_private_bytes(&b.device_path).ok().as_deref() == Some(b.device_snapshot.as_slice())
         && b.signing_snapshot.as_ref().is_none_or(|(path, snapshot)|

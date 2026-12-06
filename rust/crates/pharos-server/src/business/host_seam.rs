@@ -49,6 +49,9 @@ pub(crate) struct HumanBusiness {
     actor: Actor,
 }
 impl HumanBusiness {
+    pub(crate) async fn message_author_names(&self,ids:&[String])->Result<std::collections::HashMap<String,String>,HumanBusinessError>{
+        Ok(self.tenant.message_author_names(&self.actor,ids).await?)
+    }
     #[cfg(test)]
     pub(crate) async fn open(
         identity: &PgIdentityStore,

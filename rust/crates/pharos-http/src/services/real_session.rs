@@ -1046,7 +1046,15 @@ impl SessionService for RealSessionService {
         } else {
             let record = store.resolve_discovered_session(session_id).map_err(map_session_error)?
                 .ok_or_else(|| PharosApiError::SessionNotFound { id: session_id.into() })?;
-            if record.agent != "codex" || record.machine_id != "local" { return Err(unsupported_operation("history", "paged history is unavailable for this source")); }
+            if record.machine_id != "local" { return Err(unsupported_operation("history", "paged history is unavailable for this source")); }
+            if record.agent == "claude" {
+                let prefix = format!("a:{binding}:");
+                let vendor_cursor = cursor.map(|c| c.strip_prefix(&prefix).filter(|s| !s.is_empty()).ok_or_else(|| PharosApiError::InvalidRequest { message: "invalid history cursor".into() })).transpose()?.map(str::to_owned);
+                let session = session_id.to_owned();
+                let (turns, next) = tokio::task::spawn_blocking(move || super::claude_history::page(std::path::Path::new(&record.source_path), &record.native_id, &record.cwd, &session, vendor_cursor.as_deref(), limit)).await.map_err(|_| unsupported_operation("history", "Claude history reader unavailable"))?.map_err(|reason| unsupported_operation("history", reason))?;
+                return Ok(SessionHistoryPage { turns, next_cursor: next.map(|s| format!("{prefix}{s}")), capabilities: SessionHistoryCapabilities { read_history: true, send_message: false } });
+            }
+            if record.agent != "codex" { return Err(unsupported_operation("history", "paged history is unavailable for this source")); }
             (record.source_path, record.native_id)
         };
         let prefix = format!("c:{binding}:");

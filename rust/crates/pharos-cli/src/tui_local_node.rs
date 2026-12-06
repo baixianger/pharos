@@ -1,6 +1,7 @@
 //! Local Node Session reads and live-only sends over the existing owner transport.
 use serde_json::{Value, json};
 use std::{collections::HashMap, path::PathBuf, io::{Read, Write}};
+use sha2::{Digest, Sha256};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -20,7 +21,7 @@ pub(crate) struct LocalInventory {
 }
 
 pub(crate) fn validate_pending_size(machine: &str, session: &str, text: &str, transport: &str) -> Result<(), String> {
-    let value = json!({"machineId":machine,"sessionId":session,"requestId":"00000000-0000-4000-8000-000000000000","text":text,"transport":transport});
+    let value = json!({"machineId":machine,"sessionId":session,"requestId":"00000000-0000-4000-8000-000000000000","text":text,"transport":transport,"createdAtMs":i64::MAX});
     let bytes = serde_json::to_vec(&value).map_err(|_| "Cannot save pending Session send")?;
     if bytes.len() > 32768 { return Err("Session message is too large to save safely".into()); }
     Ok(())
@@ -104,7 +105,7 @@ impl LocalNode {
         let result: Result<Value, String> = (|| {
         if !matches!(transport, "live" | "nativeQueue") { return Err("Unsupported Session delivery mode".into()); }
         let request_id = uuid::Uuid::new_v4().to_string();
-        let pending = json!({"machineId":machine,"sessionId":session,"requestId":request_id,"text":text,"transport":transport});
+        let pending = json!({"machineId":machine,"sessionId":session,"requestId":request_id,"text":text,"transport":transport,"createdAtMs":time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000});
         let bytes = serde_json::to_vec(&pending).map_err(|_| "Cannot save pending Session send")?;
         if bytes.len() > 32768 { return Err("Session message is too large to save safely".into()); }
         let _lock = self.pending_lock()?;
@@ -139,11 +140,54 @@ impl LocalNode {
         if receipt["sessionId"] != session || receipt["requestId"] != id { return Err("Receipt identity mismatch".into()); }
         let confirmed = match transport { "live" => receipt["state"] == "terminal" && matches!(receipt["turn"]["status"].as_str(), Some("completed" | "failed" | "cancelled")), "nativeQueue" => receipt["state"] == "queued", _ => false };
         if confirmed {
+            if transport == "nativeQueue" { self.save_queued(&pending, &receipt)?; }
             let path = self.pending_path()?;
             std::fs::remove_file(&path).map_err(|_| "Cannot clear pending Session send")?;
             #[cfg(unix)] std::fs::File::open(path.parent().ok_or("Invalid pending path")?).and_then(|d| d.sync_all()).map_err(|_| "Cannot sync pending Session send")?;
         }
         Ok(json!({"receipt": receipt, "pending": pending}))
+    }
+    fn save_queued(&self, pending: &Value, receipt: &Value) -> Result<(), String> {
+        let scope = format!("{}\0{}",pending["machineId"].as_str().ok_or("Invalid queue machine")?,pending["sessionId"].as_str().ok_or("Invalid queue Session")?);
+        let root = self.pending_path()?.parent().ok_or("Invalid Node directory")?.join("tui-queued").join(hex::encode(Sha256::digest(scope.as_bytes())));
+        pharos_platform::create_private_dir(&root).map_err(|_| "Cannot save queue receipt")?;
+        let id = pending["requestId"].as_str().and_then(|v| uuid::Uuid::parse_str(v).ok()).ok_or("Invalid queue request")?;
+        let path = root.join(format!("{id}.json"));
+        let record = json!({"pending":pending,"receipt":receipt});
+        let bytes=serde_json::to_vec(&record).map_err(|_|"Cannot save queue receipt")?;
+        if path.exists() { let mut f=pharos_platform::open_private_file(&path).map_err(|_|"Cannot read queue receipt")?;let mut existing=Vec::new();Read::by_ref(&mut f).take(65537).read_to_end(&mut existing).map_err(|_|"Cannot read queue receipt")?;if existing.len()>65536 || existing!=bytes {return Err("Queue receipt changed".into());} }
+        else {
+            let temp=root.join(format!(".{}.tmp",uuid::Uuid::new_v4()));
+            let write=(|| { let mut f=pharos_platform::create_private_file(&temp).map_err(|_|"Cannot save queue receipt")?;f.write_all(&bytes).and_then(|_|f.sync_all()).map_err(|_|"Cannot save queue receipt")?;drop(f);std::fs::rename(&temp,&path).map_err(|_|"Cannot save queue receipt")?;Ok::<(),&str>(()) })();
+            if write.is_err(){let _=std::fs::remove_file(temp);}write?;
+        }
+        #[cfg(unix)] std::fs::File::open(&root).and_then(|f| f.sync_all()).map_err(|_|"Cannot sync queue receipt")?;
+        Ok(())
+    }
+    pub(crate) fn queued(&self, machine:&str, session:&str) -> Result<(Vec<Value>,usize),String> {
+        self.verify_machine(machine)?;
+        let scope=format!("{machine}\0{session}");
+        let root=self.pending_path()?.parent().ok_or("Invalid Node directory")?.join("tui-queued").join(hex::encode(Sha256::digest(scope.as_bytes())));
+        if !root.exists() { return Ok((Vec::new(),0)); }
+        pharos_platform::verify_private_dir(&root).map_err(|_|"Cannot read queue receipts")?;
+        let mut recent=Vec::new();let mut total=0usize;
+        for entry in std::fs::read_dir(root).map_err(|_|"Cannot read queue receipts")? {
+            let entry=entry.map_err(|_|"Cannot read queue receipts")?;let name=entry.file_name();let name=name.to_string_lossy();
+            if name.strip_suffix(".json").and_then(|x|uuid::Uuid::parse_str(x).ok()).is_none() {continue}
+            total=total.saturating_add(1);let modified=entry.metadata().and_then(|m|m.modified()).unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+            recent.push((modified,entry.path())); recent.sort_by(|a,b|b.0.cmp(&a.0));recent.truncate(10);
+        }
+        let mut rows=Vec::new(); for (_,path) in recent.into_iter().rev() {
+            let mut f=pharos_platform::open_private_file(&path).map_err(|_|"Cannot read queue receipt")?;let mut bytes=Vec::new();Read::by_ref(&mut f).take(65537).read_to_end(&mut bytes).map_err(|_|"Cannot read queue receipt")?;if bytes.len()>65536{return Err("Invalid queue receipt".into())}
+            let row:Value=serde_json::from_slice(&bytes).map_err(|_|"Invalid queue receipt")?;
+            if row["pending"]["machineId"]!=machine || row["pending"]["sessionId"]!=session {return Err("Queue receipt identity mismatch".into())} rows.push(row);
+        } Ok((rows,total))
+    }
+    pub(crate) fn queue_receipt(&self, machine:&str, session:&str, id:&str) -> Result<Value,String> {
+        let _lock=self.pending_lock()?;self.verify_machine(machine)?;
+        let receipt=match self.get(&["sessions",session,"queue","native","requests",id]) { Ok(v)=>v, Err(e) if e.starts_with("HTTP 404:")=>json!({"sessionId":session,"requestId":id,"state":"unknown"}),Err(e)=>return Err(e) };
+        if receipt["sessionId"]!=session || receipt["requestId"]!=id { return Err("Receipt identity mismatch".into()); }
+        Ok(receipt)
     }
     pub(crate) fn forget_pending(&self, scope: &[String; 4]) -> Result<(), String> {
         let _lock = self.pending_lock()?;
@@ -186,6 +230,11 @@ impl LocalNode {
         let body = serde_json::to_value(request).map_err(|_| "Invalid creation request")?;
         crate::owner_api::request("POST", &["sessions".into()], body, &self.options)
             .map_err(|(_, e)| e)
+    }
+    pub(crate) fn resolve_server_node(&self, origin: &str, tenant: &str, node: &str) -> Result<String, String> {
+        let path = ["node", "directory", "resolve-node"].map(str::to_string);
+        let value = crate::owner_api::request_with_timeout("POST", &path, json!({"serverOrigin":origin,"tenantId":tenant,"serverNodeId":node}), &self.options, std::time::Duration::from_secs(8)).map_err(|(_, e)| e)?;
+        value["localNodeId"].as_str().filter(|s| !s.is_empty()).map(str::to_owned).ok_or_else(|| "Invalid local identity".into())
     }
     pub(crate) fn lan_discover(&self) -> Result<Value, String> {
         let path = ["node", "lan", "discovery"].map(str::to_string);
@@ -292,6 +341,16 @@ pub(crate) fn parse_rows(value: &Value) -> Result<Vec<SessionRow>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn queued_receipt_persists_unicode_and_request_identity_without_touching_pending() {
+        let dir=tempfile::tempdir().unwrap();let root=dir.path().join("node");pharos_platform::create_private_dir(&root).unwrap();
+        let node=LocalNode { options:HashMap::from([("--owner-token-file".into(),root.join("owner-token").to_string_lossy().to_string())]) };
+        let request=uuid::Uuid::new_v4().to_string();let pending=json!({"machineId":"m","sessionId":"s","requestId":request,"text":"中文 🐈","transport":"nativeQueue","createdAtMs":123});
+        let receipt=json!({"sessionId":"s","requestId":request,"state":"queued","submissionId":"sub-1"});
+        node.save_queued(&pending,&receipt).unwrap();node.save_queued(&pending,&receipt).unwrap();
+        let scope=hex::encode(Sha256::digest(b"m\0s"));let path=root.join("tui-queued").join(scope).join(format!("{request}.json"));let mut f=pharos_platform::open_private_file(&path).unwrap();let mut bytes=String::new();f.read_to_string(&mut bytes).unwrap();let saved:Value=serde_json::from_str(&bytes).unwrap();
+        assert_eq!(saved["pending"]["text"],"中文 🐈");assert_eq!(saved["receipt"]["submissionId"],"sub-1");assert!(!node.pending_path().unwrap().exists());
+    }
     #[test]
     fn lost_send_response_keeps_private_pending_and_receipt_completes_once() {
         use std::{io::{BufRead, BufReader}, net::TcpListener, thread};

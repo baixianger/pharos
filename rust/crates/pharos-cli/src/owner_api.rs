@@ -17,7 +17,7 @@ pub(crate) fn request_with_query(
     options: &HashMap<String, String>,
     query: &[(&str, &str)],
 ) -> Result<Value, (u8, String)> {
-    request_impl(method, path, Some(body), options, query)
+    request_impl(method, path, Some(body), options, query, None)
 }
 
 /// Send an explicitly bodyless action; other owner calls retain JSON semantics.
@@ -26,7 +26,11 @@ pub(crate) fn request_without_body(
     path: &[String],
     options: &HashMap<String, String>,
 ) -> Result<Value, (u8, String)> {
-    request_impl(method, path, None, options, &[])
+    request_impl(method, path, None, options, &[], None)
+}
+
+pub(crate) fn request_with_timeout(method: &str, path: &[String], body: Value, options: &HashMap<String, String>, timeout: Duration) -> Result<Value, (u8, String)> {
+    request_impl(method, path, Some(body), options, &[], Some(timeout))
 }
 
 fn request_impl(
@@ -35,6 +39,7 @@ fn request_impl(
     body: Option<Value>,
     options: &HashMap<String, String>,
     query: &[(&str, &str)],
+    timeout_override: Option<Duration>,
 ) -> Result<Value, (u8, String)> {
     let mut url = crate::chat_commands::base_url(
         options.get("--data-dir").map(String::as_str),
@@ -49,10 +54,10 @@ fn request_impl(
     if !query.is_empty() { url.query_pairs_mut().extend_pairs(query); }
     let token =
         crate::chat_commands::token_file(&options["--owner-token-file"]).map_err(|e| (1, e))?;
-    let timeout = if method == "GET" { 30 } else { 310 };
+    let timeout = timeout_override.unwrap_or_else(|| Duration::from_secs(if method == "GET" { 30 } else { 310 }));
     let agent = ureq::AgentBuilder::new()
         .redirects(0)
-        .timeout(Duration::from_secs(timeout))
+        .timeout(timeout)
         .build();
     let http = agent
         .request(method, url.as_str())
