@@ -7,7 +7,7 @@ use axum::{
     body::{to_bytes, Body},
     extract::{Path, Query, State},
     http::{header, HeaderMap, StatusCode},
-    response::{IntoResponse, Response},
+    response::{IntoResponse, Response, sse::{Event, Sse}},
     routing::get,
     Json, Router,
 };
@@ -51,7 +51,8 @@ fn metadata(c: &ConfiguredAgent) -> Value {
         (Some(_), Some(_)) => "stale",
         _ => "unknown",
     };
-    json!({"channelId":c.binding.channel,"agentId":c.binding.agent,"availability":match c.availability.get() { Availability::Ready=>"ready", Availability::Unavailable=>"unavailable", Availability::Unknown=>"unknown" }, "schedulerHealth":{"progress":progress,"lastProgressMs":health.last_progress_ms,"lastCronSuccessMs":health.last_cron_success_ms,"lastCronErrorMs":health.last_cron_error_ms,"lastCronError":health.last_cron_error}})
+    let unavailable = json!({"current":null,"pending":null,"options":[],"writable":false,"reason":"hostCapabilityNotExposed","scope":"nextRun"});
+    json!({"channelId":c.binding.channel,"agentId":c.binding.agent,"availability":match c.availability.get() { Availability::Ready=>"ready", Availability::Unavailable=>"unavailable", Availability::Unknown=>"unknown" }, "schedulerHealth":{"progress":progress,"lastProgressMs":health.last_progress_ms,"lastCronSuccessMs":health.last_cron_success_ms,"lastCronErrorMs":health.last_cron_error_ms,"lastCronError":health.last_cron_error},"inputConfig":{"model":unavailable,"reasoningEffort":unavailable,"approvalPolicy":unavailable,"sandbox":unavailable,"mode":unavailable,"models":[]}})
 }
 async fn user<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static, D>(
     s: &App<S, A, D>,
@@ -172,6 +173,10 @@ pub fn superagent_surface_router<
         .route(
             "/api/v1/tenants/{tenant}/channels/{channel}/superagent/runs/{run}",
             get(run::<S, A, D>),
+        )
+        .route(
+            "/api/v1/tenants/{tenant}/channels/{channel}/superagent/runs/{run}/stream",
+            get(run_stream::<S, A, D>),
         )
         .route(
             "/api/v1/tenants/{tenant}/channels/{channel}/superagent/runs/{run}/cancel",
@@ -651,6 +656,58 @@ async fn run<
     }
 }
 
+async fn run_stream<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static, D: DirectStore>(
+    State(s): State<Arc<App<S, A, D>>>, Path((tenant, channel, run_id)): Path<(String, String, String)>, headers: HeaderMap,
+) -> Response {
+    let (actor, rt) = match user(&s, &headers, &tenant).await { Ok(v) => v, Err(e) => return e };
+    if let Err(e) = channel_authorized(&rt, &actor, &channel) { return e; }
+    let binding = match configured(&s, &tenant, &channel) { Ok(b) => b.binding.clone(), Err(e) => return e };
+    let live = match configured(&s, &tenant, &channel) { Ok(b) => b.availability.live_text.clone(), Err(e) => return e };
+    let check_s = s.clone(); let check_id = run_id.clone(); let check_binding = binding.clone();
+    match tokio::task::spawn_blocking(move || check_s.direct.run(&rt, &actor, &check_binding, &check_id)).await {
+        Ok(Ok(_)) => {}, Ok(Err(e)) => return failure(e), Err(_) => return error(StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
+    }
+    let receiver = live.subscribe();
+    let stream = futures_util::stream::unfold((s, tenant, channel, run_id, headers, binding, live, receiver, None::<(u64, String)>), |(s, tenant, channel, run_id, headers, binding, live, mut receiver, mut previous)| async move {
+        loop {
+            if previous.as_ref().is_some_and(|(turn, _)| *turn == u64::MAX) { return None; }
+            // Coalesce bursts of provider tokens before reauthorizing and sending
+            // the next bounded snapshot; slow clients never queue every token.
+            if previous.is_some() { tokio::time::sleep(std::time::Duration::from_millis(200)).await; }
+            let (actor, rt) = match user(&s, &headers, &tenant).await { Ok(v) => v, Err(_) => return None };
+            if channel_authorized(&rt, &actor, &channel).is_err() { return None; }
+            let check_s = s.clone(); let check_id = run_id.clone(); let check_binding = binding.clone();
+            let run = match tokio::task::spawn_blocking(move || check_s.direct.run(&rt, &actor, &check_binding, &check_id)).await {
+                Ok(Ok(v)) => v, _ => return None,
+            };
+            let terminal = matches!(run.status, RunStatus::Completed | RunStatus::Failed | RunStatus::Cancelled | RunStatus::Uncertain);
+            let next = if terminal {
+                Some(Event::default().event("terminal").data(json!({"runId":run_id}).to_string()))
+            } else {
+                let snapshot = live.snapshot()?;
+                if snapshot.run == run_id && !snapshot.text.is_empty() {
+                    let value = (snapshot.turn, snapshot.text);
+                    if previous.as_ref() != Some(&value) {
+                        previous = Some(value.clone());
+                        Some(Event::default().event("partial").data(json!({"runId":run_id,"turn":value.0,"text":value.1}).to_string()))
+                    } else { None }
+                } else if previous.take().is_some() {
+                    Some(Event::default().event("reset").data(json!({"runId":run_id}).to_string()))
+                } else { None }
+            };
+            if let Some(event) = next {
+                if terminal { previous = Some((u64::MAX, String::new())); return Some((Ok::<_, std::convert::Infallible>(event), (s, tenant, channel, run_id, headers, binding, live, receiver, previous))); }
+                return Some((Ok(event), (s, tenant, channel, run_id, headers, binding, live, receiver, previous)));
+            }
+            tokio::select! { _ = receiver.changed() => {}, _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => {} }
+        }
+    });
+    let mut response = Sse::new(stream).keep_alive(axum::response::sse::KeepAlive::new().interval(std::time::Duration::from_secs(1))).into_response();
+    response.headers_mut().insert(header::CACHE_CONTROL, header::HeaderValue::from_static("no-store"));
+    response.headers_mut().insert("x-accel-buffering", header::HeaderValue::from_static("no"));
+    response
+}
+
 async fn cancel_run<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static, D: DirectStore>(
     State(s): State<Arc<App<S, A, D>>>, Path((t, c, id)): Path<(String, String, String)>, h: HeaderMap,
 ) -> Response {
@@ -764,10 +821,15 @@ mod tests {
                 human_input_max_wait_seconds: 86400,
             },
         };
-        assert_eq!(
-            metadata(&configured),
-            json!({"channelId":"channel","agentId":"agent","availability":"unknown", "schedulerHealth":{"progress":"unknown","lastProgressMs":null,"lastCronSuccessMs":null,"lastCronErrorMs":null,"lastCronError":null}})
-        );
+        let value = metadata(&configured);
+        let mut legacy = value.clone();
+        legacy.as_object_mut().unwrap().remove("inputConfig");
+        assert_eq!(legacy, json!({"channelId":"channel","agentId":"agent","availability":"unknown", "schedulerHealth":{"progress":"unknown","lastProgressMs":null,"lastCronSuccessMs":null,"lastCronErrorMs":null,"lastCronError":null}}));
+        for field in ["model", "reasoningEffort", "approvalPolicy", "sandbox", "mode"] {
+            assert_eq!(value["inputConfig"][field]["writable"], false);
+            assert_eq!(value["inputConfig"][field]["reason"], "hostCapabilityNotExposed");
+            assert!(value["inputConfig"][field]["current"].is_null());
+        }
         live.set(Availability::Ready);
         assert_eq!(metadata(&configured)["availability"], "ready");
         cancel.store(true, std::sync::atomic::Ordering::SeqCst);

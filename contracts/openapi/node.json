@@ -1830,6 +1830,7 @@
               "running",
               "terminal",
               "uncertain",
+              "not_dispatched",
               "not_found"
             ]
           },
@@ -1849,6 +1850,194 @@
           "requestId",
           "state",
           "turn"
+        ],
+        "type": "object"
+      },
+      "NodeSessionConfig": {
+        "properties": {
+          "capabilities": {
+            "type": "object"
+          },
+          "inputConfig": {
+            "$ref": "#/components/schemas/NodeSessionInputConfig"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "models": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "modes": {
+            "items": {
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "value": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "value",
+                "name"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "nativeCommands": {
+            "items": {
+              "properties": {
+                "description": {
+                  "type": "string"
+                },
+                "inputHint": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "name",
+                "description"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "readonly": {
+            "type": "boolean"
+          },
+          "sessionId": {
+            "type": "string"
+          },
+          "supported": {
+            "type": "boolean"
+          },
+          "supportedFields": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "sessionId",
+          "supported",
+          "supportedFields",
+          "models",
+          "modes",
+          "capabilities",
+          "readonly"
+        ],
+        "type": "object"
+      },
+      "NodeSessionInputConfig": {
+        "properties": {
+          "approvalPolicy": {
+            "$ref": "#/components/schemas/NodeSessionInputField"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/NodeSessionInputField"
+          },
+          "model": {
+            "$ref": "#/components/schemas/NodeSessionInputField"
+          },
+          "models": {
+            "items": {
+              "properties": {
+                "defaultReasoningEffort": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "id": {
+                  "type": "string"
+                },
+                "reasoningEfforts": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "id",
+                "reasoningEfforts",
+                "defaultReasoningEffort"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "reasoningEffort": {
+            "$ref": "#/components/schemas/NodeSessionInputField"
+          },
+          "sandbox": {
+            "$ref": "#/components/schemas/NodeSessionInputField"
+          }
+        },
+        "required": [
+          "model",
+          "reasoningEffort",
+          "approvalPolicy",
+          "sandbox",
+          "mode",
+          "models"
+        ],
+        "type": "object"
+      },
+      "NodeSessionInputField": {
+        "properties": {
+          "current": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "options": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "pending": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "scope": {
+            "enum": [
+              "nextTurn"
+            ],
+            "type": "string"
+          },
+          "writable": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "current",
+          "pending",
+          "options",
+          "writable",
+          "reason",
+          "scope"
         ],
         "type": "object"
       },
@@ -2558,7 +2747,7 @@
   "info": {
     "description": "Partial current HTTP contract; coverage metadata identifies operations that still need payload schemas. Not a complete SDK-generation input.",
     "title": "Pharos Backend API",
-    "version": "0.7.0"
+    "version": "0.8.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -8487,6 +8676,204 @@
         "x-pharos-schema-status": "incomplete"
       }
     },
+    "/api/v1/sessions/{sessionId}/commands/native": {
+      "post": {
+        "description": "Owner-only: dispatch an advertised command to the currently owned live provider session. Never retry an unknown outcome.",
+        "operationId": "sendNativeSessionCommand",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sessionId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "requestId": {
+                    "type": "string"
+                  },
+                  "text": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "text",
+                  "requestId"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeReceiptTurn"
+                }
+              }
+            },
+            "description": "CanonicalTurn"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeReceiptError"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "invalidRequest"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "properties": {
+                        "code": {
+                          "const": "unauthorized"
+                        },
+                        "message": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Owner authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeReceiptError"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Request failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeReceiptError"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "sessionNotFound"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeReceiptError"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Request failed"
+          },
+          "415": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Unsupported request content type"
+          },
+          "422": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Invalid JSON request body"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeReceiptError"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "unsupportedOperation"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeReceiptError"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Request failed"
+          }
+        },
+        "security": [
+          {
+            "PharosOwnerBearer": []
+          }
+        ],
+        "x-pharos-role": "node",
+        "x-pharos-schema-status": "complete"
+      }
+    },
     "/api/v1/sessions/{sessionId}/config": {
       "get": {
         "operationId": "getSessionConfig",
@@ -8502,6 +8889,13 @@
         ],
         "responses": {
           "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeSessionConfig"
+                }
+              }
+            },
             "description": "SessionConfigView"
           },
           "404": {
@@ -8525,8 +8919,45 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "mode": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "model": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "reasoningEffort": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeSessionConfig"
+                }
+              }
+            },
             "description": "SessionConfigView"
           },
           "400": {
@@ -8565,6 +8996,7 @@
                       "enum": [
                         "live",
                         "nativeQueue",
+                        "dormant",
                         "readOnly"
                       ]
                     },
@@ -9858,7 +10290,7 @@
     },
     "/api/v1/sessions/{sessionId}/messages/live": {
       "post": {
-        "description": "Owner-only: sends only while this process still owns a live session; never revives it.",
+        "description": "Owner-only: by default sends only to a currently owned live session. resumeSourceBound explicitly consents to recovery with on-request approval and read-only sandbox; unknown outcomes must not be retried.",
         "operationId": "sendLiveSessionMessage",
         "parameters": [
           {
@@ -9880,6 +10312,11 @@
                       "string",
                       "null"
                     ]
+                  },
+                  "resumeSourceBound": {
+                    "default": false,
+                    "description": "Explicitly consent to on-request approval and read-only sandbox; requires requestId.",
+                    "type": "boolean"
                   },
                   "text": {
                     "type": "string"
@@ -11430,7 +11867,7 @@
     }
   },
   "x-pharos-contract-source": "rust/crates/pharos-api/src/openapi.rs",
-  "x-pharos-contracts-version": "0.7.0",
+  "x-pharos-contracts-version": "0.8.0",
   "x-pharos-coverage": "partial",
   "x-pharos-openapi-auth-profile": "bare",
   "x-pharos-session-surface-version": 1,

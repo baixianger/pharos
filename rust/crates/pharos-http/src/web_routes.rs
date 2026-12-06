@@ -168,6 +168,8 @@ pub struct PatchSessionConfigRequest {
     pub model: Option<String>,
     #[serde(default)]
     pub mode: Option<String>,
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
 }
 
 pub async fn patch_session_config(
@@ -178,6 +180,7 @@ pub async fn patch_session_config(
     let patch = crate::services::SessionConfigPatch {
         model: body.model,
         mode: body.mode,
+        reasoning_effort: body.reasoning_effort,
     };
     if let Err(message) = patch.validate() {
         return Err(PharosApiError::InvalidRequest { message }.into());
@@ -192,26 +195,77 @@ pub async fn patch_session_config(
 
 // --- stop / revive ----------------------------------------------------------
 
-
-pub(crate) async fn interrupt_no_store(req: axum::extract::Request, next: axum::middleware::Next) -> axum::response::Response {
+pub(crate) async fn interrupt_no_store(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
     let mut response = next.run(req).await;
-    response.headers_mut().insert(header::CACHE_CONTROL, axum::http::HeaderValue::from_static("no-store"));
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
     response
 }
-pub async fn interrupt_request(State(state): State<NodeState>, Path(session_id): Path<String>, Json(body): Json<pharos_api::NodeInterruptRequest>) -> ApiResult<Json<Value>> {
-    if session_id.is_empty() || session_id.len() > 128 || session_id.chars().any(char::is_control) || !body.validate() {
-        return Err(PharosApiError::InvalidRequest { message: "invalid request id".into() }.into());
+pub async fn interrupt_request(
+    State(state): State<NodeState>,
+    Path(session_id): Path<String>,
+    Json(body): Json<pharos_api::NodeInterruptRequest>,
+) -> ApiResult<Json<Value>> {
+    if session_id.is_empty()
+        || session_id.len() > 128
+        || session_id.chars().any(char::is_control)
+        || !body.validate()
+    {
+        return Err(PharosApiError::InvalidRequest {
+            message: "invalid request id".into(),
+        }
+        .into());
     }
-    let result = state.sessions.interrupt_request(&session_id, &body.request_id, &body.interrupt_operation_id).await.map_err(ApiError::from_capability_error)?;
+    let result = state
+        .sessions
+        .interrupt_request(&session_id, &body.request_id, &body.interrupt_operation_id)
+        .await
+        .map_err(ApiError::from_capability_error)?;
     Ok(Json(result))
 }
-pub async fn interrupt_receipt(State(state): State<NodeState>, Path((session_id, operation_id)): Path<(String, String)>) -> ApiResult<Json<Value>> {
-    if [&session_id, &operation_id].iter().any(|v| v.is_empty() || v.len() > 128 || v.chars().any(char::is_control)) { return Err(PharosApiError::InvalidRequest { message: "invalid operation id".into() }.into()); }
-    Ok(Json(state.sessions.interrupt_receipt(&session_id,&operation_id).await.map_err(ApiError::from_capability_error)?))
+pub async fn interrupt_receipt(
+    State(state): State<NodeState>,
+    Path((session_id, operation_id)): Path<(String, String)>,
+) -> ApiResult<Json<Value>> {
+    if [&session_id, &operation_id]
+        .iter()
+        .any(|v| v.is_empty() || v.len() > 128 || v.chars().any(char::is_control))
+    {
+        return Err(PharosApiError::InvalidRequest {
+            message: "invalid operation id".into(),
+        }
+        .into());
+    }
+    Ok(Json(
+        state
+            .sessions
+            .interrupt_receipt(&session_id, &operation_id)
+            .await
+            .map_err(ApiError::from_capability_error)?,
+    ))
 }
-pub async fn request_receipt(State(state): State<NodeState>, Path((session_id, request_id)): Path<(String, String)>) -> ApiResult<Json<Value>> {
-    if request_id.is_empty() || request_id.len() > 128 { return Err(PharosApiError::InvalidRequest { message: "invalid request id".into() }.into()); }
-    Ok(Json(state.sessions.request_receipt(&session_id, &request_id).await.map_err(ApiError::from_capability_error)?))
+pub async fn request_receipt(
+    State(state): State<NodeState>,
+    Path((session_id, request_id)): Path<(String, String)>,
+) -> ApiResult<Json<Value>> {
+    if request_id.is_empty() || request_id.len() > 128 {
+        return Err(PharosApiError::InvalidRequest {
+            message: "invalid request id".into(),
+        }
+        .into());
+    }
+    Ok(Json(
+        state
+            .sessions
+            .request_receipt(&session_id, &request_id)
+            .await
+            .map_err(ApiError::from_capability_error)?,
+    ))
 }
 
 pub async fn stop_session(
@@ -552,7 +606,7 @@ async fn send_session_message_inner(
         text: body.text,
         request_id: body.request_id,
     };
-  let turn = if body.attachment_ids.is_empty() {
+    let turn = if body.attachment_ids.is_empty() {
         state
             .sessions
             .send_message(session_id, request)
@@ -593,7 +647,9 @@ pub async fn send_session_message_node(
     Path(session_id): Path<String>,
     Json(body): Json<SendSessionMessageHttpRequest>,
 ) -> ApiResult<Json<Value>> {
-    Ok(Json(send_session_message_inner(&state, &session_id, body).await?))
+    Ok(Json(
+        send_session_message_inner(&state, &session_id, body).await?,
+    ))
 }
 
 pub async fn send_session_message(

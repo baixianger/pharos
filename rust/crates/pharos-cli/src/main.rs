@@ -18,14 +18,18 @@ mod pairing_commands;
 mod session_commands;
 mod tenant_commands;
 mod tui_console;
+mod tui_images;
 mod tui_conversation;
 mod tui_context;
 mod tui_cloud_auth;
 mod tui_local_node;
 mod tui_local_view;
+mod tui_session_options;
 mod tui_machine;
+mod tui_status;
 mod tui_remote;
 mod tui_style;
+mod tui_layout;
 mod tui_settings;
 mod tui_input;
 mod update_commands;
@@ -183,3 +187,5 @@ fn print_usage() {
         "pharos channel create|list|get|read|send|reply|join|leave --channel ID\npharos thread create|list --channel ID\npharos thread recent|read-all|summary|get|read|send|reply|join|leave --channel ID --thread ID\nUse private --owner-token-file / --token-file; join saves --token-out without printing it.\nLegacy grokbot serve is retired; Grokbot uses the same scoped chat reply commands."
     );
 }
+
+mod tui_stream;

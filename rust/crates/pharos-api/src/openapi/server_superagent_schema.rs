@@ -14,7 +14,15 @@ pub(super) fn install(doc: &mut Value) {
         ),
         (
             "ServerSuperAgent",
-            json!({"type":"object","required":["channelId","agentId","availability","schedulerHealth"],"properties":{"channelId":{"type":"string"},"agentId":{"type":"string"},"availability":{"enum":["unknown","ready","unavailable"]},"schedulerHealth":{"type":"object","required":["progress","lastProgressMs","lastCronSuccessMs","lastCronErrorMs","lastCronError"],"properties":{"progress":{"enum":["unknown","fresh","stale"]},"lastProgressMs":{"type":["integer","null"]},"lastCronSuccessMs":{"type":["integer","null"]},"lastCronErrorMs":{"type":["integer","null"]},"lastCronError":{"type":["string","null"]}}}}}),
+            json!({"type":"object","required":["channelId","agentId","availability","schedulerHealth"],"properties":{"inputConfig":{"$ref":"#/components/schemas/ServerSuperAgentInputConfig"},"channelId":{"type":"string"},"agentId":{"type":"string"},"availability":{"enum":["unknown","ready","unavailable"]},"schedulerHealth":{"type":"object","required":["progress","lastProgressMs","lastCronSuccessMs","lastCronErrorMs","lastCronError"],"properties":{"progress":{"enum":["unknown","fresh","stale"]},"lastProgressMs":{"type":["integer","null"]},"lastCronSuccessMs":{"type":["integer","null"]},"lastCronErrorMs":{"type":["integer","null"]},"lastCronError":{"type":["string","null"]}}}}}),
+        ),
+        (
+            "ServerSuperAgentInputConfig",
+            json!({"type":"object","required":["model","reasoningEffort","approvalPolicy","sandbox","mode","models"],"properties":{"models":{"type":"array","maxItems":0,"items":{"type":"object"}},"model":{"$ref":"#/components/schemas/ServerSuperAgentInputField"},"reasoningEffort":{"$ref":"#/components/schemas/ServerSuperAgentInputField"},"approvalPolicy":{"$ref":"#/components/schemas/ServerSuperAgentInputField"},"sandbox":{"$ref":"#/components/schemas/ServerSuperAgentInputField"},"mode":{"$ref":"#/components/schemas/ServerSuperAgentInputField"}}}),
+        ),
+        (
+            "ServerSuperAgentInputField",
+            json!({"type":"object","required":["current","pending","options","writable","reason","scope"],"properties":{"current":{"type":["string","null"]},"pending":{"type":["string","null"]},"options":{"type":"array","items":{"type":"string"}},"writable":{"type":"boolean"},"reason":{"type":["string","null"]},"scope":{"const":"nextRun"}}}),
         ),
         (
             "ServerSuperAgentConsent",
@@ -146,6 +154,13 @@ pub(super) fn install(doc: &mut Value) {
             reference("ServerSuperAgentRun"),
         ),
         (
+            format!("{prefix}/runs/{{runId}}/stream"),
+            "get",
+            "streamServerSuperAgentRun",
+            "200",
+            json!({"type":"string"}),
+        ),
+        (
             format!("{prefix}/runs/{{runId}}/cancel"),
             "post",
             "cancelServerSuperAgentRun",
@@ -167,6 +182,7 @@ pub(super) fn install(doc: &mut Value) {
             "sendServerSuperAgentMessage"
             | "listServerSuperAgentMessages"
             | "getServerSuperAgentRun"
+            | "streamServerSuperAgentRun"
             | "cancelServerSuperAgentRun"
             | "getServerSuperAgentRequest" => &["400", "401", "403", "404", "409", "503"],
             _ => &["400", "401", "403", "404", "503"],
@@ -210,6 +226,12 @@ pub(super) fn install(doc: &mut Value) {
             op["description"] = json!(
                 "User cookie session only; Authorization headers are rejected. Current Channel membership required. Returns only this owner's private direct messages in ascending ID order; do not log content. Default mode returns nextCursor; latest mode returns previousCursor. A full page supplies its boundary cursor, otherwise it is null. Unknown query keys are rejected."
             );
+        }
+        if id == "streamServerSuperAgentRun" {
+            op["security"] = json!([{"ServerSessionCookie":[]},{"ServerSecureSessionCookie":[]},{"ServerUserBearer":[]}]);
+            op["parameters"] = json!([{"name":"runId","in":"path","required":true,"schema":{"type":"string"}}]);
+            op["description"] = json!("Owner-scoped ephemeral SSE stream. partial events carry {runId,turn,text} for the current uncommitted text snapshot; reset clears it; terminal requires resynchronization from the existing run and messages endpoints. Disconnect never restarts model work. Tool arguments and reasoning are not streamed.");
+            op["responses"]["200"]["content"] = json!({"text/event-stream":{"schema":{"type":"string"}}});
         }
         if id == "getServerSuperAgentRun" {
             op["parameters"] =

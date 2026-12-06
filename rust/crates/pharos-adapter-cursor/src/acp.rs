@@ -377,6 +377,7 @@ fn captured_diff_meta(diff: &CapturedDiff<'_>) -> Value {
 }
 
 struct Shared {
+    native_commands: HashMap<String, Vec<pharos_protocol::session_config::NativeSessionCommand>>,
     /// Completed JSON-RPC responses keyed by numeric id.
     responses: HashMap<u64, Result<Value, String>>,
     /// Assistant text accumulated per in-flight prompt id.
@@ -433,6 +434,7 @@ impl AcpStdio {
             .take()
             .ok_or_else(|| AdapterError::new("cursor acp stdout unavailable"))?;
         let shared = Arc::new(Mutex::new(Shared {
+            native_commands: HashMap::new(),
             responses: HashMap::new(),
             assistant_text: HashMap::new(),
             parts: HashMap::new(),
@@ -540,10 +542,11 @@ impl AcpStdio {
     }
 
     /// Start a long-running prompt without blocking until completion.
-    fn start_prompt(
+    fn start_prompt_checked(
         &mut self,
         session_id: &str,
         prompt: &str,
+        native_command: bool,
     ) -> Result<(u64, String), AdapterError> {
         let id = self.alloc_id();
         // A restarted ACP process reuses JSON-RPC ids, but history turn ids
@@ -554,6 +557,13 @@ impl AcpStdio {
                 .shared
                 .lock()
                 .map_err(|_| AdapterError::new("cursor acp lock poisoned"))?;
+            if native_command {
+                let name = prompt.strip_prefix('/').and_then(|s| s.split_whitespace().next()).unwrap_or("");
+                if state.reader_done || !state.native_commands.get(session_id).is_some_and(|commands| commands.iter().any(|command| command.name == name)) {
+                    return Err(AdapterError::new("command is not available in this native session")
+                        .with_code("unsupportedOperation").with_pre_send(true));
+                }
+            }
             state.assistant_text.insert(id, String::new());
             state.parts.insert(id, AcpTurnParts::default());
             state.active_prompt.insert(session_id.to_owned(), id);
@@ -768,6 +778,7 @@ fn handle_incoming(shared: &Arc<Mutex<Shared>>, cv: &Arc<Condvar>, message: Valu
     }
     if let Some(method) = message.get("method").and_then(Value::as_str) {
         if method == "session/update" {
+            update_native_commands(&mut state.native_commands, &message);
             accumulate_update(&mut state, &message);
             // ACP surface state is carried by session/update only.
             capture(&mut state.surface_updates, &message);
@@ -776,6 +787,25 @@ fn handle_incoming(shared: &Arc<Mutex<Shared>>, cv: &Arc<Condvar>, message: Valu
         }
         cv.notify_all();
     }
+}
+
+fn update_native_commands(catalogs: &mut HashMap<String, Vec<pharos_protocol::session_config::NativeSessionCommand>>, message: &Value) {
+    use pharos_protocol::session_config::NativeSessionCommand;
+    let Some(params) = message.get("params") else { return };
+    let Some(session) = params.get("sessionId").and_then(Value::as_str).filter(|s| !s.is_empty() && s.len() <= 512) else { return };
+    if !catalogs.contains_key(session) && catalogs.len() >= 512 { return; }
+    let Some(update) = params.get("update") else { return };
+    if update.get("sessionUpdate").and_then(Value::as_str) != Some("available_commands_update") { return; }
+    let Some(items) = update.get("availableCommands").and_then(Value::as_array).filter(|a| a.len() <= 512) else { catalogs.remove(session); return };
+    let mut commands = Vec::new();
+    for item in items {
+        let Some(name) = item.get("name").and_then(Value::as_str).filter(|s| !s.is_empty() && s.len() <= 128 && !s.chars().any(|c| c.is_whitespace() || c.is_control() || c == '/')) else { catalogs.remove(session); return };
+        let Some(description) = item.get("description").and_then(Value::as_str).filter(|s| s.len() <= 4096 && !s.chars().any(char::is_control)) else { catalogs.remove(session); return };
+        let hint = item.pointer("/input/hint").and_then(Value::as_str).filter(|s| s.len() <= 1024 && !s.chars().any(char::is_control)).map(str::to_owned);
+        if commands.iter().any(|c: &NativeSessionCommand| c.name == name) { catalogs.remove(session); return; }
+        commands.push(NativeSessionCommand { name: name.into(), description: description.into(), input_hint: hint });
+    }
+    catalogs.insert(session.into(), commands);
 }
 
 /// Fold one real `session/update` frame into the in-flight prompt turn: the
@@ -927,7 +957,52 @@ impl CursorAcpSessionAdapter {
     }
 }
 
+impl CursorAcpSessionAdapter {
+    fn send_prompt_checked(
+        &mut self,
+        session_id: &str,
+        prompt: &str,
+        mode: PromptMode,
+        native_command: bool,
+    ) -> Result<StartedTurn, AdapterError> {
+        if self.active.contains_key(session_id) {
+            let message = if matches!(mode, PromptMode::Steer) {
+                "Cursor ACP does not advertise an in-turn steer operation"
+            } else {
+                "Cursor ACP session already has an active prompt"
+            };
+            return Err(AdapterError::new(message)
+                .with_code("unsupportedOperation")
+                .with_pre_send(true));
+        }
+        let vendor = self.vendor(session_id)?;
+        let (request_id, turn_id) = self.transport()?.start_prompt_checked(&vendor, prompt, native_command)?;
+        self.active.insert(
+            session_id.to_owned(),
+            ActiveTurn {
+                request_id,
+                turn_id: turn_id.clone(),
+            },
+        );
+        if let Some(mapper) = self.surface_mappers.get_mut(session_id) {
+            let mut items = mapper.ingest_turn_started();
+            self.surface_ingest.append(&mut items);
+        }
+        Ok(StartedTurn {
+            session_id: session_id.to_owned(),
+            turn_id,
+        })
+    }
+
+}
+
 impl SessionAdapter for CursorAcpSessionAdapter {
+    fn native_commands(&self, session_id: &str) -> Option<Vec<pharos_protocol::session_config::NativeSessionCommand>> {
+        let vendor = self.sessions.get(session_id)?;
+        let state = self.transport.as_ref()?.shared.lock().ok()?;
+        if state.reader_done { return None; }
+        state.native_commands.get(vendor).cloned()
+    }
     fn kind(&self) -> AdapterKind {
         if self.generic {
             self.generic_kind.unwrap_or(AdapterKind::Acp)
@@ -1110,39 +1185,12 @@ impl SessionAdapter for CursorAcpSessionAdapter {
         Ok(self.finish_session_registration(resolved_id, &workspace_path, &result, &mcp_servers))
     }
 
-    fn send_prompt(
-        &mut self,
-        session_id: &str,
-        prompt: &str,
-        mode: PromptMode,
-    ) -> Result<StartedTurn, AdapterError> {
-        if self.active.contains_key(session_id) {
-            let message = if matches!(mode, PromptMode::Steer) {
-                "Cursor ACP does not advertise an in-turn steer operation"
-            } else {
-                "Cursor ACP session already has an active prompt"
-            };
-            return Err(AdapterError::new(message)
-                .with_code("unsupportedOperation")
-                .with_pre_send(true));
-        }
-        let vendor = self.vendor(session_id)?;
-        let (request_id, turn_id) = self.transport()?.start_prompt(&vendor, prompt)?;
-        self.active.insert(
-            session_id.to_owned(),
-            ActiveTurn {
-                request_id,
-                turn_id: turn_id.clone(),
-            },
-        );
-        if let Some(mapper) = self.surface_mappers.get_mut(session_id) {
-            let mut items = mapper.ingest_turn_started();
-            self.surface_ingest.append(&mut items);
-        }
-        Ok(StartedTurn {
-            session_id: session_id.to_owned(),
-            turn_id,
-        })
+    fn send_prompt(&mut self, session_id: &str, prompt: &str, mode: PromptMode) -> Result<StartedTurn, AdapterError> {
+        self.send_prompt_checked(session_id, prompt, mode, false)
+    }
+
+    fn send_native_command(&mut self, session_id: &str, prompt: &str, mode: PromptMode) -> Result<StartedTurn, AdapterError> {
+        self.send_prompt_checked(session_id, prompt, mode, true)
     }
 
     fn active_turn_id(&self, session_id: &str) -> Option<String> {
@@ -1972,6 +2020,9 @@ for line in sys.stdin:
         assert_eq!(resumed.session_id, "cursor-acp-native-55");
         assert_eq!(resumed.vendor_thread_id, "cursor-acp-native-55");
 
+        let denied = adapter.send_native_command(&resumed.session_id, "/missing secret-test-prompt", PromptMode::Queue);
+        assert!(denied.is_err());
+
         let turn = adapter
             .send_prompt(&resumed.session_id, "wake up", PromptMode::Queue)
             .unwrap();
@@ -1986,6 +2037,7 @@ for line in sys.stdin:
 
         adapter.close();
         let log = std::fs::read_to_string(&log_path).unwrap();
+        assert!(!log.contains("secret-test-prompt"), "rejected command must not reach stdin");
         assert!(
             log.contains("\"session/load\""),
             "expected session/load call, got {log}"
@@ -1995,5 +2047,24 @@ for line in sys.stdin:
             "must not call session/new: {log}"
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod native_command_catalog_tests {
+    use super::*;
+
+    #[test]
+    fn updates_are_session_scoped_replace_stale_and_fail_closed() {
+        let mut catalogs = HashMap::new();
+        let frame = |session: &str, list: Value| json!({"params":{"sessionId":session,"update":{"sessionUpdate":"available_commands_update","availableCommands":list}}});
+        update_native_commands(&mut catalogs, &frame("a", json!([{"name":"target","description":"Select target","input":{"hint":"name"}}])));
+        assert_eq!(catalogs["a"][0].name, "target");
+        assert_eq!(catalogs["a"][0].input_hint.as_deref(), Some("name"));
+        assert!(!catalogs.contains_key("b"));
+        update_native_commands(&mut catalogs, &frame("a", json!([])));
+        assert!(catalogs["a"].is_empty());
+        update_native_commands(&mut catalogs, &frame("a", json!([{"name":"bad/name","description":"bad"}])));
+        assert!(!catalogs.contains_key("a"));
     }
 }

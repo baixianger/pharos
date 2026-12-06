@@ -97,7 +97,40 @@ fn interrupt_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<InterruptReceipt> {
     })
 }
 const INTERRUPT_FIELDS: &str = "operation_id,session_id,request_id,turn_id,state,terminal_status";
+
+// Existing receipts retain their original public keys. Resolve all aliases
+// represented by current discovery, metadata and source bindings while the
+// same write transaction that will claim the request is held.
+fn alias_request_exists(tx: &rusqlite::Transaction<'_>, session: &str, request: &str) -> Result<bool, SessionError> {
+    tx.query_row(
+        r"WITH identities(native_id) AS (
+           SELECT native_id FROM native_session_bindings WHERE session_id=?1 OR native_id=?1
+           UNION SELECT native_id FROM session_metadata WHERE (session_id=?1 OR native_id=?1) AND native_id IS NOT NULL AND native_id<>''
+           UNION SELECT native_id FROM discovered_sessions WHERE native_id=?1 OR ('discovered:'||agent||':'||machine_id||':'||native_id)=?1
+         ), aliases(session_id) AS (
+           SELECT native_id FROM identities
+           UNION SELECT session_id FROM native_session_bindings WHERE native_id IN identities
+           UNION SELECT session_id FROM session_metadata WHERE native_id IN identities
+           UNION SELECT 'discovered:'||agent||':'||machine_id||':'||native_id FROM discovered_sessions WHERE native_id IN identities
+         )
+         SELECT EXISTS(SELECT 1 FROM session_request_receipts WHERE request_id=?2 AND session_id<>?1 AND session_id IN aliases
+           UNION ALL SELECT 1 FROM native_queue_receipts WHERE request_id=?2 AND session_id<>?1 AND session_id IN aliases)",
+        params![session, request], |row| row.get(0),
+    ).map_err(|e| SessionError::Storage(e.to_string()))
+}
+
 impl LifecycleStore {
+    /// Fail closed for another local alias of an already source-bound native session.
+    pub fn has_source_bound_identity(&self, session: &str) -> Result<bool, SessionError> {
+        let db = self.conn.lock().map_err(|_| interrupt_storage())?;
+        db.query_row(r"WITH identities(native_id) AS (
+            SELECT native_id FROM native_session_bindings WHERE session_id=?1 OR native_id=?1
+            UNION SELECT native_id FROM session_metadata WHERE (session_id=?1 OR native_id=?1) AND native_id IS NOT NULL AND native_id<>''
+            UNION SELECT native_id FROM discovered_sessions WHERE native_id=?1 OR ('discovered:'||agent||':'||machine_id||':'||native_id)=?1
+        ) SELECT EXISTS(SELECT 1 FROM native_session_bindings WHERE session_id=?1 OR native_id IN identities)",
+            [session], |row| row.get(0)).map_err(|e|SessionError::Storage(e.to_string()))
+    }
+
     pub fn native_binding(&self, session: &str) -> Result<Option<NativeSessionBinding>, SessionError> {
         let db = self.conn.lock().map_err(|_| interrupt_storage())?;
         db.query_row("SELECT session_id,provider,native_id,home,source_path,cwd FROM native_session_bindings WHERE session_id=?1",[session],|r| Ok(NativeSessionBinding {session_id:r.get(0)?,provider:r.get(1)?,native_id:r.get(2)?,home:r.get(3)?,source_path:r.get(4)?,cwd:r.get(5)?})).optional().map_err(|e|SessionError::Storage(e.to_string()))
@@ -116,6 +149,7 @@ impl LifecycleStore {
     pub fn claim_native_queue(&self, session: &str, request: &str, fingerprint: &str, binding_hash: &str) -> Result<bool, SessionError> {
         let mut db = self.conn.lock().map_err(|_| interrupt_storage())?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e|SessionError::Storage(e.to_string()))?;
+        if alias_request_exists(&tx, session, request)? { return Err(SessionError::IdempotencyConflict("request already claimed by a native session alias".into())); }
         let live: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM session_request_receipts WHERE session_id=?1 AND request_id=?2)",params![session,request],|r|r.get(0)).map_err(|e|SessionError::Storage(e.to_string()))?;
         if live { return Err(SessionError::IdempotencyConflict("request already claimed by live delivery".into())); }
         let n = tx.execute("INSERT OR IGNORE INTO native_queue_receipts VALUES (?1,?2,?3,?4,'admitted',NULL)",params![session,request,fingerprint,binding_hash]).map_err(|e|SessionError::Storage(e.to_string()))?;
@@ -391,7 +425,7 @@ impl LifecycleStore {
             usize::try_from(value).map_err(|_| SessionError::Storage("invalid blocker count".into()))
         };
         let mut total = count("SELECT count(*) FROM session_queue")?;
-        for sql in ["SELECT count(*) FROM session_request_receipts WHERE state <> 'terminal'", "SELECT count(*) FROM session_interrupt_operations WHERE state <> 'terminal'"] {
+        for sql in ["SELECT count(*) FROM session_request_receipts WHERE state NOT IN ('terminal','not_dispatched')", "SELECT count(*) FROM session_interrupt_operations WHERE state <> 'terminal'"] {
             total = total.checked_add(count(sql)?).ok_or_else(|| SessionError::Storage("blocker count overflow".into()))?;
         }
         let mut statement = conn.prepare("SELECT turn_json FROM session_turn_history").map_err(|_| SessionError::Storage("client update turn query failed".into()))?;
@@ -1177,6 +1211,7 @@ impl LifecycleStore {
         let mut conn = self.conn.lock().map_err(|_| SessionError::new("lifecycle db lock poisoned"))?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| SessionError::Storage(e.to_string()))?;
         if self.node_local {
+            if alias_request_exists(&tx, session, request)? { return Err(SessionError::IdempotencyConflict("request already claimed by a native session alias".into())); }
             let queued: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM native_queue_receipts WHERE session_id=?1 AND request_id=?2)",params![session,request],|r|r.get(0)).map_err(|e|SessionError::Storage(e.to_string()))?;
             if queued { return Err(SessionError::IdempotencyConflict("request already claimed by native queue".into())); }
         }
@@ -1213,6 +1248,14 @@ impl LifecycleStore {
         let conn = self.conn.lock().map_err(|_| SessionError::new("lifecycle db lock poisoned"))?;
         let n = conn.execute("UPDATE session_request_receipts SET state=?3,turn_json=?4 WHERE session_id=?1 AND request_id=?2", params![session,request,state,json]).map_err(|e| SessionError::Storage(e.to_string()))?;
         if n != 1 { return Err(SessionError::Storage("request receipt missing".into())); }
+        Ok(())
+    }
+
+    /// Only call while this process proves it has not entered provider send.
+    pub fn mark_session_not_dispatched(&self, session: &str, request: &str) -> Result<(), SessionError> {
+        let conn = self.conn.lock().map_err(|_| SessionError::new("lifecycle db lock poisoned"))?;
+        let n = conn.execute("UPDATE session_request_receipts SET state='not_dispatched' WHERE session_id=?1 AND request_id=?2 AND state='accepted'", params![session, request]).map_err(|e| SessionError::Storage(e.to_string()))?;
+        if n != 1 { return Err(SessionError::Storage("request was not in accepted state".into())); }
         Ok(())
     }
 
@@ -2279,6 +2322,28 @@ mod tests {
         assert_eq!(store.client_update_blockers().unwrap(), 0);
     }
 
+    #[test]
+    fn not_dispatched_unblocks_update_but_retains_replay_fence() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("node.sqlite");
+        let store = super::LifecycleStore::open_node_path(&path).unwrap();
+        assert!(store.admit_session_request("s", "r", "f").unwrap());
+        assert_eq!(store.client_update_blockers().unwrap(), 1);
+        store.mark_session_not_dispatched("s", "r").unwrap();
+        assert_eq!(store.client_update_blockers().unwrap(), 0);
+        assert!(!store.admit_session_request("s", "r", "f").unwrap());
+        assert!(store.mark_session_not_dispatched("s", "r").is_err());
+        assert!(store.admit_session_request("s", "running", "f").unwrap());
+        store.update_session_request("s", "running", "running", None).unwrap();
+        assert!(store.mark_session_not_dispatched("s", "running").is_err());
+        assert_eq!(store.client_update_blockers().unwrap(), 1);
+        drop(store);
+        let store = super::LifecycleStore::open_node_path(&path).unwrap();
+        assert_eq!(store.session_request("s", "r").unwrap().unwrap().0, "not_dispatched");
+        assert_eq!(store.client_update_blockers().unwrap(), 1);
+        assert!(!store.admit_session_request("s", "r", "f").unwrap());
+    }
+
     use super::*;
 
     #[test]
@@ -2490,6 +2555,58 @@ mod tests {
     }
 
     #[test]
+    fn alias_claims_preserve_old_receipts_across_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("node.sqlite");
+        let store = LifecycleStore::open_node_path(&path).unwrap();
+        let binding = NativeSessionBinding {session_id:"managed".into(), provider:"codex".into(), native_id:"native".into(), home:"/home".into(), source_path:"/home/sessions/source".into(), cwd:"/work".into()};
+        store.bind_native_session(&binding).unwrap();
+        {
+            let db = store.conn.lock().unwrap();
+            db.execute("INSERT INTO discovered_sessions(agent,machine_id,native_id,title,updated_at,source_path) VALUES ('codex','local','native','','','/home/sessions/source')", []).unwrap();
+        }
+        let alias = "discovered:codex:local:native";
+        assert!(store.admit_session_request(alias, "one", "f").unwrap());
+        assert!(matches!(store.claim_native_queue("managed", "one", "f", "b"), Err(SessionError::IdempotencyConflict(_))));
+        assert!(store.claim_native_queue("managed", "two", "f", "b").unwrap());
+        store.mark_native_queue("managed", "two", None).unwrap();
+        drop(store);
+        let store = LifecycleStore::open_node_path(&path).unwrap();
+        assert!(matches!(store.admit_session_request("native", "two", "f"), Err(SessionError::IdempotencyConflict(_))));
+        assert!(!store.claim_native_queue("managed", "two", "f", "b").unwrap());
+        assert!(!store.admit_session_request(alias, "one", "f").unwrap());
+        assert!(store.admit_session_request("unrelated", "two", "f").unwrap());
+        store.conn.lock().unwrap().execute("DELETE FROM discovered_sessions", []).unwrap();
+        assert!(store.claim_native_queue("managed", "three", "f", "b").unwrap());
+        assert!(matches!(store.admit_session_request("native", "three", "f"), Err(SessionError::IdempotencyConflict(_))));
+    }
+
+    #[test]
+    fn native_command_alias_claims_conflict_with_live_and_queue_both_directions() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("node.sqlite");
+        let store = LifecycleStore::open_node_path(&path).unwrap();
+        store.bind_native_session(&NativeSessionBinding {session_id:"managed".into(), provider:"codex".into(), native_id:"native".into(), home:"/home".into(), source_path:"/home/sessions/source".into(), cwd:"/work".into()}).unwrap();
+        store.conn.lock().unwrap().execute("INSERT INTO discovered_sessions(agent,machine_id,native_id,title,updated_at,source_path) VALUES ('codex','local','native','','','/home/sessions/source')", []).unwrap();
+        let discovered = "discovered:codex:local:native";
+        // Both live prompt and native command use this admission function;
+        // distinct fingerprints model different submitted text.
+        assert!(store.admit_session_request(discovered, "cmd-first", "command").unwrap());
+        assert!(matches!(store.admit_session_request("managed", "cmd-first", "prompt"), Err(SessionError::IdempotencyConflict(_))));
+        assert!(matches!(store.claim_native_queue("managed", "cmd-first", "prompt", "binding"), Err(SessionError::IdempotencyConflict(_))));
+        assert!(store.admit_session_request("managed", "live-first", "prompt").unwrap());
+        assert!(matches!(store.admit_session_request(discovered, "live-first", "command"), Err(SessionError::IdempotencyConflict(_))));
+        assert!(store.claim_native_queue("managed", "queue-first", "prompt", "binding").unwrap());
+        assert!(matches!(store.admit_session_request(discovered, "queue-first", "command"), Err(SessionError::IdempotencyConflict(_))));
+        assert!(store.admit_session_request(discovered, "different-id", "command").unwrap());
+        assert!(store.admit_session_request("unrelated", "cmd-first", "command").unwrap());
+        drop(store);
+        let reopened = LifecycleStore::open_node_path(&path).unwrap();
+        assert!(matches!(reopened.admit_session_request("native", "queue-first", "command"), Err(SessionError::IdempotencyConflict(_))));
+        assert!(!reopened.admit_session_request(discovered, "cmd-first", "command").unwrap());
+    }
+
+    #[test]
     fn cross_path_claim_process_worker() {
         let Ok(dir) = std::env::var("PHAROS_CLAIM_RACE_DIR") else { return };
         let kind = std::env::var("PHAROS_CLAIM_RACE_KIND").unwrap();
@@ -2501,30 +2618,48 @@ mod tests {
             assert!(std::time::Instant::now() < deadline, "race barrier timeout");
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        let result = if kind == "live" { store.admit_session_request("s", "r", "f") }
-            else { store.claim_native_queue("s", "r", "f", "b") };
+        let session = std::env::var("PHAROS_CLAIM_RACE_ALIAS").unwrap_or_else(|_| "s".into());
+        let command_pair = std::env::var("PHAROS_CLAIM_RACE_COMMAND_PAIR").as_deref() == Ok("yes");
+        let session = if session == "aliases" { if kind == "command" || (kind == "live" && !command_pair) { "native" } else { "managed" } } else { "s" };
+        let result = if kind == "live" || kind == "command" { store.admit_session_request(session, "r", if kind == "command" { "command" } else { "f" }) }
+            else { store.claim_native_queue(session, "r", "f", "b") };
         let outcome = match result { Ok(true) => "claimed", Err(SessionError::IdempotencyConflict(_)) => "conflict", _ => "unexpected" };
         std::fs::write(dir.join(format!("result-{kind}")), outcome).unwrap();
     }
 
     #[test]
     fn cross_path_claim_race_is_atomic_across_processes() {
+        claim_race(false, "live", "queue");
+        claim_race(true, "live", "queue");
+        claim_race(true, "command", "queue");
+        claim_race(true, "command", "live");
+    }
+
+    fn claim_race(aliases: bool, first: &str, second: &str) {
         let dir = tempfile::tempdir().unwrap();
-        drop(LifecycleStore::open_node_path(&dir.path().join("node.sqlite")).unwrap());
+        let store = LifecycleStore::open_node_path(&dir.path().join("node.sqlite")).unwrap();
+        if aliases {
+            store.bind_native_session(&NativeSessionBinding {session_id:"managed".into(),provider:"codex".into(),native_id:"native".into(),home:"/home".into(),source_path:"/home/sessions/source".into(),cwd:"/work".into()}).unwrap();
+            let db = store.conn.lock().unwrap();
+            db.execute("INSERT INTO discovered_sessions(agent,machine_id,native_id,title,updated_at,source_path) VALUES ('codex','local','native','','','/home/sessions/source')", []).unwrap();
+        }
+        drop(store);
         let exe = std::env::current_exe().unwrap();
         let spawn = |kind: &str| std::process::Command::new(&exe)
             .args(["--exact", "lifecycle_store::tests::cross_path_claim_process_worker", "--nocapture"])
             .env("PHAROS_CLAIM_RACE_DIR", dir.path()).env("PHAROS_CLAIM_RACE_KIND", kind)
+            .env("PHAROS_CLAIM_RACE_ALIAS", if aliases { "aliases" } else { "same" })
+            .env("PHAROS_CLAIM_RACE_COMMAND_PAIR", if first == "command" { "yes" } else { "no" })
             .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
-        let mut a = spawn("live"); let mut b = spawn("queue");
+        let mut a = spawn(first); let mut b = spawn(second);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while !(dir.path().join("ready-live").exists() && dir.path().join("ready-queue").exists()) {
+        while !(dir.path().join(format!("ready-{first}")).exists() && dir.path().join(format!("ready-{second}")).exists()) {
             if std::time::Instant::now() >= deadline { let _=a.kill(); let _=b.kill(); panic!("race workers failed to become ready"); }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         std::fs::write(dir.path().join("go"), "").unwrap();
         assert!(a.wait().unwrap().success()); assert!(b.wait().unwrap().success());
-        let mut results = [std::fs::read_to_string(dir.path().join("result-live")).unwrap(), std::fs::read_to_string(dir.path().join("result-queue")).unwrap()];
+        let mut results = [std::fs::read_to_string(dir.path().join(format!("result-{first}"))).unwrap(), std::fs::read_to_string(dir.path().join(format!("result-{second}"))).unwrap()];
         results.sort();
         assert_eq!(results, ["claimed", "conflict"]);
     }

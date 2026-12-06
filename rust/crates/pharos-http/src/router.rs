@@ -43,6 +43,7 @@ pub fn node_router(state: NodeState) -> Router {
         .route("/api/v1/sessions/{id}/history", get(session_history))
         .route("/api/v1/sessions/{id}/history-page", get(session_history_page))
         .route("/api/v1/sessions/{id}/messages/live", post(send_live_session_message))
+        .route("/api/v1/sessions/{id}/commands/native", post(send_native_session_command))
         .route("/api/v1/sessions/{id}/delivery-options", get(session_delivery_options))
         .route("/api/v1/sessions/{id}/queue/native", post(native_queue_submit))
         .route("/api/v1/sessions/{id}/queue/native/requests/{request_id}", get(native_queue_receipt))
@@ -580,13 +581,23 @@ async fn session_history_page(
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct LiveMessageRequest { text: String, request_id: Option<String> }
+struct LiveMessageRequest { text: String, request_id: Option<String>, #[serde(default)] resume_source_bound: bool }
 
 async fn send_live_session_message(
     State(state): State<NodeState>, Path(id): Path<String>, Json(request): Json<LiveMessageRequest>,
 ) -> ApiResult<Json<pharos_api::CanonicalTurn>> {
+    let resume_source_bound = request.resume_source_bound;
     let request = pharos_api::SendSessionMessageRequest { text: request.text, request_id: request.request_id };
-    let turn = state.sessions.send_live_message(&id, request).await.map_err(ApiError::from_capability_error)?;
+    let turn = if resume_source_bound { state.sessions.send_source_bound_message(&id, request).await }
+        else { state.sessions.send_live_message(&id, request).await }.map_err(ApiError::from_capability_error)?;
+    Ok(Json(turn))
+}
+
+async fn send_native_session_command(
+    State(state): State<NodeState>, Path(id): Path<String>, Json(request): Json<LiveMessageRequest>,
+) -> ApiResult<Json<pharos_api::CanonicalTurn>> {
+    let request = pharos_api::SendSessionMessageRequest { text: request.text, request_id: request.request_id };
+    let turn = state.sessions.send_native_command(&id, request).await.map_err(ApiError::from_capability_error)?;
     Ok(Json(turn))
 }
 
@@ -1156,6 +1167,15 @@ async fn inventory(State(state): State<NodeState>) -> ApiResult<Json<serde_json:
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn source_bound_message_requires_explicit_opt_in() {
+        let default: super::LiveMessageRequest = serde_json::from_str(r#"{"text":"fixture","requestId":"id"}"#).unwrap();
+        assert!(!default.resume_source_bound);
+        let opted: super::LiveMessageRequest = serde_json::from_str(r#"{"text":"fixture","requestId":"id","resumeSourceBound":true}"#).unwrap();
+        assert!(opted.resume_source_bound);
+        assert!(serde_json::from_str::<super::LiveMessageRequest>(r#"{"text":"fixture","resumeSourceBound":"true"}"#).is_err());
+        assert!(serde_json::from_str::<super::LiveMessageRequest>(r#"{"text":"fixture","unknown":true}"#).is_err());
+    }
     use std::sync::Arc;
     use std::time::Duration;
 

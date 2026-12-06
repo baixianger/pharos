@@ -827,6 +827,29 @@ mod tests {
         server.abort();
     }
 
+    struct RevocationProbeModel {
+        sink: Option<pharos_server::superagent::TextSink>,
+        release: Arc<std::sync::atomic::AtomicBool>,
+        emitted: Arc<std::sync::atomic::AtomicBool>,
+    }
+    impl pharos_server::superagent::ModelPort for RevocationProbeModel {
+        fn set_text_sink(&mut self, sink: Option<pharos_server::superagent::TextSink>) { self.sink = sink; }
+        fn turn(&mut self, _: &pharos_server::superagent::Scope, history: &[String]) -> std::result::Result<pharos_server::superagent::Turn, String> {
+            if history.iter().any(|entry| entry.contains("revocation-fixture-marker")) {
+                let sink = self.sink.as_ref().ok_or("missing sink")?;
+                sink("before-revocation");
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+                while !self.release.load(std::sync::atomic::Ordering::Acquire) {
+                    if std::time::Instant::now() > deadline { return Err("test gate timeout".into()); }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                sink("after-revocation-sentinel");
+                self.emitted.store(true, std::sync::atomic::Ordering::Release);
+                std::thread::sleep(std::time::Duration::from_millis(300));
+            }
+            Ok(pharos_server::superagent::Turn { message: pharos_server::superagent::rig_adapter::assistant_message("synthetic done")?, calls: vec![] })
+        }
+    }
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn persisted_wake_reopens_and_rejects_other_membership() {
         let dir = tempfile::tempdir().unwrap();
@@ -1053,7 +1076,10 @@ mod tests {
         std::fs::write(web.join("index.html"), "fixture").unwrap();
         let mut host_config = host.clone();
         host_config.worker = Some(config);
-        host_config.scripted_worker = true;
+        let revocation_release = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let revocation_emitted = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let factory_release = revocation_release.clone(); let factory_emitted = revocation_emitted.clone();
+        host_config.test_model_factory = Some(Arc::new(move |_, _| Ok(crate::worker::TestModel(Box::new(RevocationProbeModel { sink:None, release:factory_release.clone(), emitted:factory_emitted.clone() })))));
         let stopped = host_config.worker_cancelled.clone();
         let app = crate::router(root, web, secret.into(), host_config)
             .await
@@ -1196,6 +1222,18 @@ mod tests {
         assert_eq!(status, 200);
         assert!(!list["superagents"].as_array().unwrap().is_empty());
         let desk = format!("{prefix}/channels/{}/superagent", work.channel);
+        // A private cancelled run may be read only by its original owner. The
+        // terminal event closes without starting or repeating a model call.
+        let stream_url = format!("{desk}/runs/{}/stream", probe.run_id);
+        assert_eq!(client.get(&stream_url).header("host", "pharos.constpi.com").send().await.unwrap().status(), 401);
+        assert_eq!(client.get(&stream_url).header("host", "pharos.constpi.com").header("cookie", &bob).send().await.unwrap().status(), 404);
+        let stream = client.get(&stream_url).header("host", "pharos.constpi.com").header("cookie", &alice).send().await.unwrap();
+        assert_eq!(stream.status(), 200);
+        assert_eq!(stream.headers()["content-type"], "text/event-stream");
+        let events = tokio::time::timeout(std::time::Duration::from_secs(3), stream.text()).await.unwrap().unwrap();
+        assert!(events.contains("event: terminal"));
+        assert!(!events.contains("event: partial"));
+
         let metadata = client
             .get(&desk)
             .header("host", "pharos.constpi.com")
@@ -1428,6 +1466,26 @@ mod tests {
         assert_eq!(listing.status(), 200);
         let listing: serde_json::Value = listing.json().await.unwrap();
         assert!(listing["messages"].as_array().unwrap().is_empty());
+        // The model is held after one public fragment until Bob's Channel
+        // access has actually been removed. The next fragment must not leak.
+        let revocation = client.post(format!("{desk}/messages")).header("host","pharos.constpi.com").header("origin","https://pharos.constpi.com").header("cookie",&bob).header("idempotency-key","revocation-fixture").json(&serde_json::json!({"body":"revocation-fixture-marker"})).send().await.unwrap();
+        assert_eq!(revocation.status(), 202);
+        let revocation:serde_json::Value=revocation.json().await.unwrap(); let revocation_run=revocation["runId"].as_str().unwrap();
+        let mut stream = client.get(format!("{desk}/runs/{revocation_run}/stream")).header("host","pharos.constpi.com").header("cookie",&bob).send().await.unwrap(); assert_eq!(stream.status(), 200);
+        let mut before = Vec::new();
+        tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            while !before.windows(b"before-revocation".len()).any(|v| v == b"before-revocation") { before.extend_from_slice(&stream.chunk().await.unwrap().expect("stream closed before fragment")); }
+        }).await.unwrap();
+        let removed = client.delete(format!("{prefix}/channels/{}/members/{bob_id}",work.channel)).header("host","pharos.constpi.com").header("origin","https://pharos.constpi.com").header("cookie",&alice).send().await.unwrap();
+        assert_eq!(removed.status(),200);
+        revocation_release.store(true,std::sync::atomic::Ordering::Release);
+        let after = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            let mut data=Vec::new(); while let Some(chunk)=stream.chunk().await.unwrap() { data.extend_from_slice(&chunk); } data
+        }).await.unwrap();
+        assert!(!after.windows(b"after-revocation-sentinel".len()).any(|v| v == b"after-revocation-sentinel"));
+        tokio::time::timeout(std::time::Duration::from_secs(5), async { while !revocation_emitted.load(std::sync::atomic::Ordering::Acquire) { tokio::time::sleep(std::time::Duration::from_millis(10)).await; } }).await.unwrap();
+        assert!(matches!(client.get(format!("{desk}/runs/{revocation_run}/stream")).header("host","pharos.constpi.com").header("cookie",&bob).send().await.unwrap().status().as_u16(), 403|404));
+        println!("revocation before=true gate_released=true post_revoke_fragment_produced=true leaked=false stream_closed=true");
         stopped.store(true, std::sync::atomic::Ordering::Release);
         let stopped_send = client
             .post(format!("{desk}/messages"))
@@ -1454,4 +1512,67 @@ mod tests {
         }
         server.abort();
     }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "explicit real-provider private SSE acceptance"]
+    async fn live_private_worker_sse_fullchain() {
+        use std::time::Duration;
+        assert!(std::env::var_os("OPENCODE_API_KEY").is_some());
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let root = dir.path().join("root"); let web = dir.path().join("web");
+        std::fs::create_dir(&web).unwrap(); std::fs::write(web.join("index.html"), "fixture").unwrap();
+        let mut cfg = crate::HostConfig::new("https://pharos.constpi.com").unwrap();
+        let secret = "synthetic-private-stream-secret-32-bytes";
+        let init = initialize_new(&root, crate::auth_config(secret.into(), &cfg), BootstrapOwner {
+            email:"owner-stream@example.test", name:"Stream Owner", password:"SyntheticPassword123!", organization_name:"Stream", organization_slug:"stream",
+        }).await.unwrap();
+        let tenant = init.tenant_id.unwrap(); let principal = init.owner_id.unwrap();
+        let handles = open_ready(&root).await.unwrap();
+        let tid = TenantId::parse(&tenant).unwrap();
+        let membership = handles.tenants.membership_id(&principal, &tid).await.unwrap();
+        let (_, runtime) = handles.tenants.resolve(&principal, &tid).await.unwrap();
+        let chat = runtime.collaboration().unwrap();
+        let user = ChatActor { kind:ChatActorKind::User, actor_id:principal.clone(), owner_principal_id:principal.clone(), membership_instance:membership.clone(), session_ref:None };
+        let mut registry = Registry::open(&runtime).unwrap();
+        let authority = FixtureAuthority { tenant:tenant.clone(), owner:principal.clone(), membership:membership.clone() };
+        let expires = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64 + 600;
+        let (agent, agent_token) = registry.register(&authority, &User { principal:&principal, membership:&membership }, "Synthetic Stream Agent", None, None, expires, &["channel.read".into(),"channel.post".into()]).unwrap();
+        let channel = chat.create_channel(&user, "stream-test", "Synthetic Stream").unwrap().channel_id;
+        let agent_actor = ChatActor { kind:ChatActorKind::Agent, actor_id:agent.id.clone(), owner_principal_id:principal.clone(), membership_instance:membership.clone(), session_ref:None };
+        chat.set_member(&user, &channel, &agent_actor, "member", true).unwrap();
+        let agent_path = dir.path().join("agent"); std::fs::write(&agent_path, agent_token).unwrap(); std::fs::set_permissions(&agent_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let binding = WorkerBinding { tenant:tenant.clone(), channel:channel.clone(), principal:principal.clone(), member_instance:membership, agent:agent.id, model_ref:"opencode-go".into(), model:"glm-5.3-flash".into(), instructions:"Answer directly. Do not call tools.".into(), max_steps:2, max_tools:0, budget_ms:60000, human_input_allow_members:false, human_input_max_wait_seconds:86400,
+            agent_secret:SecretRef::File { path:agent_path.to_str().unwrap().into() }, model_secret:SecretRef::Environment { name:"OPENCODE_API_KEY".into() } };
+        cfg.worker = Some(WorkerConfig { version:1, enabled:true, poll_seconds:1, bindings:vec![binding], subscriptions:vec![], feedback_bindings:vec![], product_feedback_bindings:vec![] });
+        let stop = cfg.worker_cancelled.clone(); let lifecycle = crate::host_lifecycle::HostLifecycle::from_config(&cfg);
+        drop(registry); drop(handles);
+        let router = crate::router(root, web, secret.into(), cfg).await.unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let client = reqwest::Client::builder().timeout(Duration::from_secs(90)).build().unwrap();
+        let login = client.post(format!("{base}/auth/sign-in/email")).header("host","pharos.constpi.com").header("origin","https://pharos.constpi.com").json(&serde_json::json!({"email":"owner-stream@example.test","password":"SyntheticPassword123!"})).send().await.unwrap();
+        assert_eq!(login.status(), 200); let cookie = login.headers()["set-cookie"].to_str().unwrap().split(';').next().unwrap().to_owned();
+        let prefix = format!("{base}/api/v1/tenants/{tenant}/channels/{channel}/superagent");
+        let sent = client.post(format!("{prefix}/messages")).header("host","pharos.constpi.com").header("origin","https://pharos.constpi.com").header("cookie",&cookie).header("idempotency-key","stream-live-one").json(&serde_json::json!({"body":"Write a friendly 150 word story about a boat on a calm sea. Do not use any tools."})).send().await.unwrap();
+        assert_eq!(sent.status(),202); let sent:serde_json::Value=sent.json().await.unwrap(); let run = sent["runId"].as_str().unwrap();
+        let mut response = client.get(format!("{prefix}/runs/{run}/stream")).header("host","pharos.constpi.com").header("cookie",&cookie).send().await.unwrap(); assert_eq!(response.status(),200);
+        let mut buf=String::new(); let mut partials=0usize; let mut terminal=false; let mut saw_text=false;
+        while let Some(chunk) = response.chunk().await.unwrap() {
+            buf.push_str(std::str::from_utf8(&chunk).unwrap());
+            while let Some(pos) = buf.find("\n\n") {
+                let event = buf[..pos].to_owned(); buf.drain(..pos+2);
+                if event.contains("event: partial") { partials+=1; saw_text=true; }
+                if event.contains("event: terminal") { terminal=true; }
+            }
+        }
+        assert!(saw_text && terminal);
+        let run_result:serde_json::Value = client.get(format!("{prefix}/runs/{run}")).header("host","pharos.constpi.com").header("cookie",&cookie).send().await.unwrap().json().await.unwrap();
+        assert_eq!(run_result["status"],"completed");
+        let messages:serde_json::Value = client.get(format!("{prefix}/messages?window=latest")).header("host","pharos.constpi.com").header("cookie",&cookie).send().await.unwrap().json().await.unwrap();
+        assert!(messages["messages"].as_array().unwrap().iter().any(|m| m["runId"]==run && m["role"]=="assistant"));
+        println!("fullchain partial_events={partials} terminal=true committed=true");
+        stop.store(true,std::sync::atomic::Ordering::Release); server.abort();
+        assert!(tokio::time::timeout(Duration::from_secs(20),lifecycle.cancel_and_wait()).await.unwrap().is_ok());
+    }
+
 }

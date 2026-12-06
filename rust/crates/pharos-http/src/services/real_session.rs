@@ -605,10 +605,44 @@ impl RealSessionService {
             .on_live(move |service| Ok(service.lifecycle_capabilities_for_session(&sid_caps)))
             .await
             .unwrap_or_default();
+        let sid_commands = session_id.to_owned();
+        let native_commands = self.on_live(move |service| Ok(service.native_commands(&sid_commands))).await?;
+        let sid_input = session_id.to_owned();
+        let input_config = Some(
+            match self
+                .on_live(move |service| {
+                    service
+                        .session_input_config(&sid_input)
+                        .map_err(map_session_error)
+                })
+                .await
+            {
+                Ok(Some(config)) => config,
+                Ok(None) => pharos_protocol::session_config::SessionInputConfig::unavailable(
+                    "notExposedByAdapter",
+                ),
+                Err(_) => pharos_protocol::session_config::SessionInputConfig::unavailable(
+                    "providerCapabilityUnavailable",
+                ),
+            },
+        );
+        let input_writable = input_config
+            .as_ref()
+            .is_some_and(|c| c.model.writable || c.reasoning_effort.writable);
+        let mut supported_fields = vec!["mode".to_owned()];
+        if input_config.as_ref().is_some_and(|c| c.model.writable) {
+            supported_fields.push("model".to_owned());
+        }
+        if input_config
+            .as_ref()
+            .is_some_and(|c| c.reasoning_effort.writable)
+        {
+            supported_fields.push("reasoningEffort".to_owned());
+        }
         Ok(SessionConfigView {
             session_id: session_id.to_owned(),
             supported: true,
-            supported_fields: vec!["mode".to_owned()],
+            supported_fields,
             model: None,
             mode: Some(self.stored_mode(session_id)?),
             models: Vec::new(),
@@ -616,9 +650,12 @@ impl RealSessionService {
             capabilities: SessionCapabilities {
                 revive,
                 lifecycle,
+                commands: native_commands.is_some(),
                 ..Default::default()
             },
-            readonly,
+            native_commands,
+            readonly: readonly && !input_writable,
+            input_config,
         })
     }
 
@@ -1081,13 +1118,19 @@ impl SessionService for RealSessionService {
         if self.live.as_ref().is_some_and(|s|s.owns_live_session(session_id)) {
             return Ok(pharos_api::SessionDeliveryOptions {session_id:session_id.into(),provider,mode:"live".into(),reason:None});
         }
+        let can_recover = self.live.as_ref().is_some_and(|s| s.supports_source_bound());
         let id=session_id.to_owned();
         let outcome=tokio::task::spawn_blocking(move || {
             let binding=super::codex_external_queue::binding(&store,&id)?;
-            let _rpc=super::codex_external_queue::connect(&binding)?;
-            Ok::<(), &'static str>(())
+            if super::codex_external_queue::connect(&binding).is_ok() { return Ok::<&'static str, &'static str>("nativeQueue"); }
+            if !can_recover { return Err("sourceRecoveryUnavailable"); }
+            super::codex_external_queue::verify_dormant_source(&binding)?;
+            Ok("dormant")
         }).await.unwrap_or(Err("daemonUnavailable"));
-        Ok(pharos_api::SessionDeliveryOptions {session_id:session_id.into(),provider,mode:if outcome.is_ok(){"nativeQueue"}else{"readOnly"}.into(),reason:outcome.err().map(str::to_owned)})
+        match outcome {
+            Ok(mode) => Ok(pharos_api::SessionDeliveryOptions {session_id:session_id.into(),provider,mode:mode.into(),reason:(mode == "dormant").then(||"requiresReadOnlyPolicyConsent".into())}),
+            Err(reason) => Ok(pharos_api::SessionDeliveryOptions {session_id:session_id.into(),provider,mode:"readOnly".into(),reason:Some(reason.into())}),
+        }
     }
 
     async fn native_queue_submit(&self, session_id: &str, request: pharos_api::NativeQueueRequest) -> Result<pharos_api::NativeQueueReceipt, PharosApiError> {
@@ -1160,6 +1203,28 @@ impl SessionService for RealSessionService {
         let _guard = gate.lock().await;
         let id = session_id.to_owned();
         self.on_live(move |service| service.send_live_message(&id, request).map_err(map_session_error)).await
+    }
+
+    async fn send_source_bound_message(&self, session_id: &str, request: SendSessionMessageRequest) -> Result<CanonicalTurn, PharosApiError> {
+        if request.request_id.as_ref().is_none_or(|id| id.is_empty() || id.len() > 128)
+            || request.text.trim().is_empty() || request.text.len() > 65536 {
+            return Err(PharosApiError::InvalidRequest { message:"invalid source-bound request".into() });
+        }
+        let gate = self.submission_gate(session_id);
+        let _guard = gate.lock().await;
+        let store = self.queue_store()?.clone();
+        let id = session_id.to_owned();
+        self.on_live(move |service| {
+            let binding = super::codex_external_queue::binding(&store, &id).map_err(|r| unsupported_operation("send", r))?;
+            super::codex_external_queue::verify_dormant_source(&binding).map_err(|r| unsupported_operation("send", r))?;
+            service.send_source_bound_message(&id, request, &binding).map_err(map_session_error)
+        }).await
+    }
+    async fn send_native_command(&self, session_id: &str, request: SendSessionMessageRequest) -> Result<CanonicalTurn, PharosApiError> {
+        let gate = self.submission_gate(session_id);
+        let _guard = gate.lock().await;
+        let id = session_id.to_owned();
+        self.on_live(move |service| service.send_native_command(&id, request).map_err(map_session_error)).await
     }
 
     async fn steer(
@@ -1419,16 +1484,26 @@ impl SessionService for RealSessionService {
         if let Err(message) = patch.validate() {
             return Err(PharosApiError::InvalidRequest { message });
         }
-        if patch.model.is_some() {
-            // No adapter exposes a mid-session model switch: report the field
-            // honestly instead of pretending it was applied.
-            return Err(unsupported_field(
-                "model",
-                format!(
-                    "the {} session adapter does not support changing the model mid-session",
-                    self.agent_type
-                ),
-            ));
+        if patch.model.is_some() || patch.reasoning_effort.is_some() {
+            if patch.mode.is_some() {
+                return Err(PharosApiError::InvalidRequest {
+                    message: "update mode separately from model and reasoning effort".into(),
+                });
+            }
+            let sid = session_id.to_owned();
+            let model = patch.model;
+            let effort = patch.reasoning_effort;
+            self.on_live(move |service| {
+                service
+                    .set_session_input_config(&sid, model.as_deref(), effort.as_deref())
+                    .map_err(|error| match error {
+                        pharos_session::SessionError::UnsupportedOperation { message, .. } =>
+                            unsupported_field(if model.is_some() { "model" } else { "reasoningEffort" }, message),
+                        other => map_session_error(other),
+                    })
+            })
+            .await?;
+            return self.session_mode_config(session_id).await;
         }
         let Some(mode) = patch.mode.as_deref().map(str::trim) else {
             // `validate` rejects the empty patch above; keep the compiler honest.
@@ -2810,6 +2885,7 @@ mod tests {
                 &session_id,
                 SessionConfigPatch {
                     model: None,
+                    reasoning_effort: None,
                     mode: Some("safe".into()),
                 },
             )
@@ -2837,6 +2913,7 @@ mod tests {
                 &session_id,
                 SessionConfigPatch {
                     model: None,
+                    reasoning_effort: None,
                     mode: Some("bogus".into()),
                 },
             )
@@ -2851,6 +2928,7 @@ mod tests {
                 &session_id,
                 SessionConfigPatch {
                     model: Some("gpt-5".into()),
+                    reasoning_effort: None,
                     mode: None,
                 },
             )
@@ -2879,6 +2957,7 @@ mod tests {
                     "missing",
                     SessionConfigPatch {
                         model: None,
+                        reasoning_effort: None,
                         mode: Some("safe".into()),
                     },
                 )
@@ -3872,6 +3951,7 @@ mod tests {
                     "missing",
                     SessionConfigPatch {
                         model: Some("gpt-5".into()),
+                        reasoning_effort: None,
                         mode: None,
                     },
                 )
@@ -3944,6 +4024,7 @@ mod tests {
                 &session_id,
                 SessionConfigPatch {
                     model: Some("gpt-5".into()),
+                    reasoning_effort: None,
                     mode: None,
                 },
             )
@@ -3967,6 +4048,7 @@ mod tests {
                 &session_id,
                 SessionConfigPatch {
                     model: None,
+                    reasoning_effort: None,
                     mode: Some("safe".into()),
                 },
             )

@@ -27,6 +27,16 @@ Rust exporters in `rust/crates/pharos-api` are the source of truth. Committed sn
 6. If incomplete count drops, lower `contracts/openapi/incomplete-baseline.json` ceilings in the same commit.
 7. Breaking wire changes need PR label `openapi-breaking-ok` or commit trailer `OpenAPI-Breaking: ok`, and bump `CONTRACTS_VERSION` / `info.version`.
 
+## Session capability migration (0.8.0)
+
+This revision intentionally expands the delivery-options response enum with `dormant` and marks the Session config PATCH JSON body as required. The latter documents the existing handler requirement; callers must send an object rather than an empty body. Regenerate clients from the committed snapshots and handle unknown response modes conservatively.
+
+`dormant` is an available explicit recovery choice, not proof of ownership and not an instruction to send. Ask for the documented on-request/read-only policy consent, then use `messages/live` with `resumeSourceBound: true` and a request ID. The default live route never revives a Session. Source-bound identities and saved aliases cannot use generic recovery to bypass verification. A `not_dispatched` receipt proves this request was not sent; preserve its draft. Other nonterminal/unknown receipts do not permit retry or a switch to queue.
+
+Optional `inputConfig` distinguishes effective/pending choices and writable fields; `nativeCommands` is a current per-session advertisement (missing means unknown, empty means none). Commands use `commands/native`, never an ordinary prompt fallback. Older remote peers that lack the typed action remain unsupported. Upgrade the owning Node before exposing these controls; a new snapshot does not establish deployed support.
+
+The private Super Agent run `stream` endpoint sends `partial` snapshots, `reset` and `terminal`. Reconnect only reads the same authenticated run; final authoritative messages come from the normal message/run routes. Older Servers may lack streaming, in which case retain read-only polling. Super Agent input choices currently remain read-only metadata. These changes do not require a change to the Session creation request introduced in0.7.0.
+
 ## Session creation contract
 
 Contract version 0.7.0 shares one request shape across Node and Server-routed creation. Canonical fields are `workspacePath` and `provider`; `projectPath` and `agentType` remain accepted aliases. Duplicate aliases and unknown fields are rejected. A worktree target requires `repo` and an explicit destination `path`; the Node creates the Git worktree. If both `workspacePath` and a target path are supplied, they must agree.

@@ -330,6 +330,25 @@ mod tests {
     }
 
     #[test]
+    fn native_command_receipt_replays_and_conflicts_without_redelivery() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let dispatcher = ActionDispatcher::new(4);
+        let calls = AtomicUsize::new(0);
+        let action = HostSessionActionRequest::new("action-1", "host-b", "session-1", "request-1",
+            HostSessionActionPayload::NativeCommand { text: "/compact".into(), request_id: "request-1".into() });
+        let dispatch = |request| dispatcher.execute("peer", request, |r| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Ok(HostSessionActionResponse::new(&r.action_id, &r.host_device_id, &r.session_id))
+        });
+        assert!(dispatch(action.clone()).is_ok());
+        assert!(dispatch(action.clone()).is_ok());
+        let mut different = action;
+        different.action = HostSessionActionPayload::SendMessage { text: "/compact".into(), request_id: Some("request-1".into()) };
+        assert!(dispatch(different).is_err());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
     fn concurrent_duplicate_actions_execute_once() {
         use std::sync::{
             Arc, Barrier,

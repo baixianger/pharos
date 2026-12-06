@@ -4,6 +4,59 @@
 //! `DirectStore` must commit the private message, source and wake atomically.
 use crate::{Result, TenantRuntime, collaboration::ChatActor, orchestration::Binding};
 
+/// Ephemeral public-text projection for one active private model turn.
+/// It is never a durable message or a source of model work.
+#[derive(Clone, Debug, Default)]
+pub struct LiveTextSnapshot {
+    pub run: String,
+    pub turn: u64,
+    pub text: String,
+}
+#[derive(Clone, Debug)]
+pub struct LiveText {
+    state: std::sync::Arc<std::sync::Mutex<LiveTextSnapshot>>,
+    notify: tokio::sync::watch::Sender<u64>,
+}
+impl Default for LiveText {
+    fn default() -> Self {
+        let (notify, _) = tokio::sync::watch::channel(0);
+        Self { state: Default::default(), notify }
+    }
+}
+impl LiveText {
+    pub fn subscribe(&self) -> tokio::sync::watch::Receiver<u64> { self.notify.subscribe() }
+    pub fn snapshot(&self) -> Option<LiveTextSnapshot> { self.state.lock().ok().map(|s| s.clone()) }
+    pub fn begin(&self, run: &str) -> crate::superagent::TextSink {
+        let turn = if let Ok(mut state) = self.state.lock() {
+            state.turn = state.turn.wrapping_add(1);
+            state.run = run.to_owned();
+            state.text.clear();
+            state.turn
+        } else { 0 };
+        self.notify.send_modify(|n| *n = n.wrapping_add(1));
+        let live = self.clone();
+        std::sync::Arc::new(move |text| {
+            if text.is_empty() { return; }
+            if let Ok(mut state) = live.state.lock() {
+                if state.turn != turn || turn == 0 { return; }
+                if state.text.len().saturating_add(text.len()) > 65536 {
+                    state.run.clear(); state.text.clear(); state.turn = state.turn.wrapping_add(1);
+                    drop(state); live.notify.send_modify(|n| *n = n.wrapping_add(1)); return;
+                }
+                state.text.push_str(text);
+                drop(state);
+                live.notify.send_modify(|n| *n = n.wrapping_add(1));
+            }
+        })
+    }
+    pub fn end(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.run.clear(); state.text.clear(); state.turn = state.turn.wrapping_add(1);
+        }
+        self.notify.send_modify(|n| *n = n.wrapping_add(1));
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct ConfiguredAgent {
     pub binding: Binding,
@@ -23,6 +76,7 @@ pub struct LiveAvailability {
     state: std::sync::Arc<std::sync::atomic::AtomicU8>,
     cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     health: std::sync::Arc<std::sync::Mutex<SchedulerHealth>>,
+    pub live_text: LiveText,
 }
 #[derive(Clone, Debug, Default)]
 pub struct SchedulerHealth {
@@ -45,6 +99,7 @@ impl LiveAvailability {
             state: std::sync::Arc::new(std::sync::atomic::AtomicU8::new(0)),
             cancel,
             health: Default::default(),
+            live_text: Default::default(),
         }
     }
     pub fn set(&self, value: Availability) {
@@ -338,5 +393,43 @@ mod tests {
         assert!(configured.get("a", "one").is_some());
         assert!(configured.get("a", "other").is_none());
         assert_eq!(configured.for_tenant("a").count(), 1);
+    }
+}
+
+#[cfg(test)]
+mod live_text_tests {
+    use super::LiveText;
+
+    #[test]
+    fn token_bursts_coalesce_for_multiple_subscribers() {
+        let live = LiveText::default();
+        let mut a = live.subscribe(); let mut b = live.subscribe();
+        let sink = live.begin("run");
+        for _ in 0..100 { sink("x"); }
+        assert_eq!(live.snapshot().unwrap().text.len(), 100);
+        assert!(a.has_changed().unwrap() && b.has_changed().unwrap());
+        let _ = a.borrow_and_update(); let _ = b.borrow_and_update();
+        assert!(!a.has_changed().unwrap() && !b.has_changed().unwrap());
+    }
+
+    #[test]
+    fn live_text_is_bounded_and_stale_sinks_cannot_write_into_next_turn() {
+        let live = LiveText::default();
+        let first = live.begin("run-one");
+        first("hello");
+        assert_eq!(live.snapshot().unwrap().text, "hello");
+        let second = live.begin("run-two");
+        first("stale");
+        second("new");
+        let snapshot = live.snapshot().unwrap();
+        assert_eq!((snapshot.run.as_str(), snapshot.text.as_str()), ("run-two", "new"));
+        second(&"x".repeat(65536));
+        assert!(live.snapshot().unwrap().text.is_empty());
+        second("later");
+        assert!(live.snapshot().unwrap().text.is_empty());
+        live.end();
+        second("late");
+        let snapshot = live.snapshot().unwrap();
+        assert!(snapshot.run.is_empty() && snapshot.text.is_empty());
     }
 }

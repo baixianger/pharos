@@ -125,7 +125,8 @@ impl HostSessionHandler for RecordingHostSessions {
                 self.actions.lock().unwrap().push(request);
                 Ok(response)
             }
-            HostSessionActionPayload::Stop { .. }
+            HostSessionActionPayload::NativeCommand { .. }
+            | HostSessionActionPayload::Stop { .. }
             | HostSessionActionPayload::Revive
             | HostSessionActionPayload::Archive { .. }
             | HostSessionActionPayload::Restore

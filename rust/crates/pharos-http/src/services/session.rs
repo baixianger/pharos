@@ -2,9 +2,9 @@
 
 use async_trait::async_trait;
 use pharos_api::{
-    CanonicalTurn, HostDescriptor, HostInventorySnapshot,
-    PharosApiError, ProjectSummary, ProviderHitlCapabilities, ResolveApprovalRequest,
-    SendSessionMessageRequest, SessionActivityItem, SessionActivityStatus, SessionLifecycleRequest,
+    CanonicalTurn, HostDescriptor, HostInventorySnapshot, PharosApiError, ProjectSummary,
+    ProviderHitlCapabilities, ResolveApprovalRequest, SendSessionMessageRequest,
+    SessionActivityItem, SessionActivityStatus, SessionLifecycleRequest,
     SessionLifecycleResponse as WireSessionLifecycleResponse, SessionProgress, SessionSummary,
     SteerSessionRequest,
 };
@@ -189,11 +189,13 @@ pub struct SessionConfigPatch {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
 }
 
 impl SessionConfigPatch {
     pub fn is_empty(&self) -> bool {
-        self.model.is_none() && self.mode.is_none()
+        self.model.is_none() && self.mode.is_none() && self.reasoning_effort.is_none()
     }
 
     /// Validate the patch without touching any adapter state.
@@ -211,6 +213,13 @@ impl SessionConfigPatch {
                     "model must be at most {MAX_SESSION_MODEL_LEN} chars"
                 ));
             }
+        }
+        if self
+            .reasoning_effort
+            .as_ref()
+            .is_some_and(|s| s.trim().is_empty() || s.len() > 128)
+        {
+            return Err("invalid reasoning effort".into());
         }
         if let Some(mode) = &self.mode
             && !SESSION_MODES.contains(&mode.trim())
@@ -294,13 +303,41 @@ pub trait SessionService: Send + Sync {
 
     async fn list_history(&self, session_id: &str) -> Result<Vec<CanonicalTurn>, PharosApiError>;
 
-    async fn history_page(&self, _session_id: &str, _cursor: Option<&str>, _limit: usize) -> Result<pharos_api::SessionHistoryPage, PharosApiError> {
-        Err(unsupported_operation("history", "paged history is unavailable"))
+    async fn history_page(
+        &self,
+        _session_id: &str,
+        _cursor: Option<&str>,
+        _limit: usize,
+    ) -> Result<pharos_api::SessionHistoryPage, PharosApiError> {
+        Err(unsupported_operation(
+            "history",
+            "paged history is unavailable",
+        ))
     }
 
-    async fn delivery_options(&self, _session_id: &str) -> Result<pharos_api::SessionDeliveryOptions, PharosApiError> { Err(unsupported_operation("queue", "delivery options unavailable")) }
-    async fn native_queue_submit(&self, _session_id: &str, _request: pharos_api::NativeQueueRequest) -> Result<pharos_api::NativeQueueReceipt, PharosApiError> { Err(unsupported_operation("queue", "native queue unavailable")) }
-    async fn native_queue_receipt(&self, _session_id: &str, _request_id: &str) -> Result<pharos_api::NativeQueueReceipt, PharosApiError> { Err(unsupported_operation("queue", "native queue unavailable")) }
+    async fn delivery_options(
+        &self,
+        _session_id: &str,
+    ) -> Result<pharos_api::SessionDeliveryOptions, PharosApiError> {
+        Err(unsupported_operation(
+            "queue",
+            "delivery options unavailable",
+        ))
+    }
+    async fn native_queue_submit(
+        &self,
+        _session_id: &str,
+        _request: pharos_api::NativeQueueRequest,
+    ) -> Result<pharos_api::NativeQueueReceipt, PharosApiError> {
+        Err(unsupported_operation("queue", "native queue unavailable"))
+    }
+    async fn native_queue_receipt(
+        &self,
+        _session_id: &str,
+        _request_id: &str,
+    ) -> Result<pharos_api::NativeQueueReceipt, PharosApiError> {
+        Err(unsupported_operation("queue", "native queue unavailable"))
+    }
 
     async fn send_message(
         &self,
@@ -308,8 +345,22 @@ pub trait SessionService: Send + Sync {
         request: SendSessionMessageRequest,
     ) -> Result<CanonicalTurn, PharosApiError>;
 
-    async fn send_live_message(&self, _session_id: &str, _request: SendSessionMessageRequest) -> Result<CanonicalTurn, PharosApiError> {
-        Err(unsupported_operation("send", "live-only sending is unavailable"))
+    async fn send_live_message(
+        &self,
+        _session_id: &str,
+        _request: SendSessionMessageRequest,
+    ) -> Result<CanonicalTurn, PharosApiError> {
+        Err(unsupported_operation(
+            "send",
+            "live-only sending is unavailable",
+        ))
+    }
+
+    async fn send_source_bound_message(&self, _session_id: &str, _request: SendSessionMessageRequest) -> Result<CanonicalTurn, PharosApiError> {
+        Err(unsupported_operation("send", "source-bound sending is unavailable"))
+    }
+    async fn send_native_command(&self, _session_id: &str, _request: SendSessionMessageRequest) -> Result<CanonicalTurn, PharosApiError> {
+        Err(unsupported_operation("command", "native commands unavailable"))
     }
 
     async fn steer(
@@ -405,8 +456,15 @@ pub trait SessionService: Send + Sync {
         ))
     }
 
-    async fn interrupt_receipt(&self, _session_id: &str, _operation_id: &str) -> Result<serde_json::Value, PharosApiError> {
-        Err(unsupported_operation("interruptReceipt", "interrupt receipts are unsupported"))
+    async fn interrupt_receipt(
+        &self,
+        _session_id: &str,
+        _operation_id: &str,
+    ) -> Result<serde_json::Value, PharosApiError> {
+        Err(unsupported_operation(
+            "interruptReceipt",
+            "interrupt receipts are unsupported",
+        ))
     }
 
     async fn request_receipt(
@@ -730,7 +788,8 @@ mod tests {
         assert!(
             SessionConfigPatch {
                 model: Some("  ".into()),
-                mode: None
+                mode: None,
+                reasoning_effort: None,
             }
             .validate()
             .is_err()
@@ -738,7 +797,8 @@ mod tests {
         assert!(
             SessionConfigPatch {
                 model: None,
-                mode: Some("turbo".into())
+                mode: Some("turbo".into()),
+                reasoning_effort: None,
             }
             .validate()
             .is_err()
@@ -746,7 +806,8 @@ mod tests {
         assert!(
             SessionConfigPatch {
                 model: Some("gpt-5".into()),
-                mode: Some("yolo".into())
+                mode: Some("yolo".into()),
+                reasoning_effort: None,
             }
             .validate()
             .is_ok()

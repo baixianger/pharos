@@ -158,6 +158,12 @@ pub fn result_message(call: &Call, receipt: &str) -> Result<String, String> {
     serde_json::to_string(&message).map_err(|e| e.to_string())
 }
 
+fn emit_public_text(item: rig_core::streaming::Item<rig_core::streaming::StreamEvent>, sink: &Option<super::TextSink>) {
+    if let rig_core::streaming::Item::Event(rig_core::streaming::StreamEvent::Text { text, .. }) = item {
+        if let Some(sink) = sink { sink(&text); }
+    }
+}
+
 /// Production one-completion adapter. Construct its Rig model and allowed tool
 /// definitions at the trusted composition boundary. This never enables Rig's
 /// automatic tool loop; Pharos journals and authorizes every returned call.
@@ -192,6 +198,12 @@ impl RigModelPort {
         history: &[String],
         cancelled: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     ) -> Result<(Turn, super::ModelUsage), String> {
+        self.turn_with_text_sink(history, cancelled, None)
+    }
+
+    pub fn turn_with_text_sink(
+        &mut self, history: &[String], cancelled: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>, sink: Option<super::TextSink>,
+    ) -> Result<(Turn, super::ModelUsage), String> {
         if cancelled
             .as_ref()
             .is_some_and(|c| c.load(std::sync::atomic::Ordering::Acquire))
@@ -224,7 +236,17 @@ impl RigModelPort {
         request.chat_history.extend(messages.into_iter().skip(1));
         request.max_tokens = Some(self.max_tokens);
         let request_context = super::context::breakdown(&request, None)?;
-        let future = self.model.call(request);
+        let model = self.model.clone();
+        let future = async move {
+            use futures_util::StreamExt;
+            if sink.is_none() { return model.call(request).await; }
+            let mut stream = model.stream(request)?;
+            while let Some(item) = stream.next().await {
+                let item = item?;
+                emit_public_text(item, &sink);
+            }
+            stream.finish().await
+        };
         let timeout = self.timeout;
         // A dedicated runtime avoids nesting a runtime when called from a server
         // executor. A timeout is a failed turn, never a completed tool call.
@@ -299,5 +321,22 @@ mod desktop_receipt_tests {
         let parsed: Message = serde_json::from_str(&message).unwrap();
         assert_eq!(serde_json::to_string(&parsed).unwrap(), message);
         assert!(message.contains(&"x".repeat(256 * 1024)));
+    }
+}
+
+#[cfg(test)]
+mod stream_projection_tests {
+    use super::*;
+    #[test]
+    fn reasoning_and_tool_arguments_are_never_emitted() {
+        let output = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let captured = output.clone();
+        let sink: Option<super::super::TextSink> = Some(std::sync::Arc::new(move |text| captured.lock().unwrap().push_str(text)));
+        for item in [
+            serde_json::json!({"item":"event","value":{"event":"text","part":0,"text":"visible"}}),
+            serde_json::json!({"item":"event","value":{"event":"reasoning","part":1,"text":"hidden"}}),
+            serde_json::json!({"item":"event","value":{"event":"arguments","part":2,"json":"secret"}}),
+        ] { emit_public_text(serde_json::from_value(item).unwrap(), &sink); }
+        assert_eq!(&*output.lock().unwrap(), "visible");
     }
 }

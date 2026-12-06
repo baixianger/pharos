@@ -8,7 +8,7 @@ rust-version.workspace = true
 [features]
 default = []
 server-identity = ["dep:pharos-server", "pharos-server/identity", "dep:reqwest", "dep:zeroize"]
-superagent-surface = ["server-identity", "pharos-server/superagent"]
+superagent-surface = ["server-identity", "pharos-server/superagent", "dep:futures-util"]
 superagent-owner-test = ["superagent-surface", "pharos-server/superagent-test"]
 
 [dependencies]
@@ -27,6 +27,7 @@ sha2 = "0.10"
 time.workspace = true
 reqwest = { workspace = true, optional = true }
 zeroize = { version = "=1.9.1", optional = true }
+futures-util = { workspace = true, optional = true }
 
 [dev-dependencies]
 tokio-tungstenite.workspace = true

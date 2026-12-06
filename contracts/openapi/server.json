@@ -6021,6 +6021,9 @@
           "channelId": {
             "type": "string"
           },
+          "inputConfig": {
+            "$ref": "#/components/schemas/ServerSuperAgentInputConfig"
+          },
           "schedulerHealth": {
             "properties": {
               "lastCronError": {
@@ -6313,6 +6316,84 @@
         },
         "required": [
           "error"
+        ],
+        "type": "object"
+      },
+      "ServerSuperAgentInputConfig": {
+        "properties": {
+          "approvalPolicy": {
+            "$ref": "#/components/schemas/ServerSuperAgentInputField"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/ServerSuperAgentInputField"
+          },
+          "model": {
+            "$ref": "#/components/schemas/ServerSuperAgentInputField"
+          },
+          "models": {
+            "items": {
+              "type": "object"
+            },
+            "maxItems": 0,
+            "type": "array"
+          },
+          "reasoningEffort": {
+            "$ref": "#/components/schemas/ServerSuperAgentInputField"
+          },
+          "sandbox": {
+            "$ref": "#/components/schemas/ServerSuperAgentInputField"
+          }
+        },
+        "required": [
+          "model",
+          "reasoningEffort",
+          "approvalPolicy",
+          "sandbox",
+          "mode",
+          "models"
+        ],
+        "type": "object"
+      },
+      "ServerSuperAgentInputField": {
+        "properties": {
+          "current": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "options": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "pending": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "scope": {
+            "const": "nextRun"
+          },
+          "writable": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "current",
+          "pending",
+          "options",
+          "writable",
+          "reason",
+          "scope"
         ],
         "type": "object"
       },
@@ -6672,7 +6753,7 @@
   "info": {
     "description": "Partial current HTTP contract; coverage metadata identifies operations that still need payload schemas. Not a complete SDK-generation input.",
     "title": "Pharos Backend API",
-    "version": "0.7.0"
+    "version": "0.8.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -28851,6 +28932,281 @@
         "x-pharos-schema-status": "complete"
       }
     },
+    "/api/v1/tenants/{tenantId}/channels/{channelId}/superagent/runs/{runId}/stream": {
+      "get": {
+        "description": "Owner-scoped ephemeral SSE stream. partial events carry {runId,turn,text} for the current uncommitted text snapshot; reset clears it; terminal requires resynchronization from the existing run and messages endpoints. Disconnect never restarts model work. Tool arguments and reasoning are not streamed.",
+        "operationId": "streamServerSuperAgentRun",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "runId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "tenantId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "channelId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "description": "Handler responses use no-store; framework extraction rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ServerSuperAgentError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "const": "invalidRequest"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Request rejected",
+            "headers": {
+              "Cache-Control": {
+                "description": "Handler responses use no-store; framework extraction rejection may omit it.",
+                "required": false,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ServerSuperAgentError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "const": "unauthorized"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Request rejected",
+            "headers": {
+              "Cache-Control": {
+                "description": "Handler responses use no-store; framework extraction rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ServerSuperAgentError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "const": "forbidden"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Request rejected",
+            "headers": {
+              "Cache-Control": {
+                "description": "Handler responses use no-store; framework extraction rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ServerSuperAgentError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "const": "notFound"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Request rejected",
+            "headers": {
+              "Cache-Control": {
+                "description": "Handler responses use no-store; framework extraction rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ServerSuperAgentError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "const": "conflict"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Request rejected",
+            "headers": {
+              "Cache-Control": {
+                "description": "Handler responses use no-store; framework extraction rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ServerSuperAgentError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "const": "unavailable"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Request rejected",
+            "headers": {
+              "Cache-Control": {
+                "description": "Handler responses use no-store; framework extraction rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "ServerSessionCookie": []
+          },
+          {
+            "ServerSecureSessionCookie": []
+          },
+          {
+            "ServerUserBearer": []
+          }
+        ],
+        "x-pharos-role": "server",
+        "x-pharos-schema-status": "complete"
+      }
+    },
     "/api/v1/tenants/{tenantId}/channels/{channelId}/superagent/skills": {
       "get": {
         "description": "Requires a user session and current tenant and Channel membership.",
@@ -47269,7 +47625,7 @@
     }
   },
   "x-pharos-contract-source": "rust/crates/pharos-api/src/openapi.rs",
-  "x-pharos-contracts-version": "0.7.0",
+  "x-pharos-contracts-version": "0.8.0",
   "x-pharos-coverage": "partial",
   "x-pharos-role": "server",
   "x-pharos-session-surface-version": 1,

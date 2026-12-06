@@ -134,6 +134,20 @@ pub(crate) fn user() -> Style {
         .add_modifier(Modifier::BOLD)
 }
 
+/// Semantic code colours reuse the currently selected TUI palette.
+pub(crate) fn syntax(token: u8) -> Style {
+    match token {
+        1 => accent(),
+        2 => code(),
+        3 => reasoning(),
+        4 => muted(),
+        5 => user(),
+        6 => error(),
+        _ => Style::default(),
+    }
+    .remove_modifier(Modifier::BOLD)
+}
+
 pub(crate) fn surface() -> Style {
     COLORS.with(|colors| {
         let c = colors.get();
@@ -170,7 +184,7 @@ pub(crate) fn content_panel(title: &str) -> Block<'_> {
     panel(title).style(base())
 }
 
-/// Inputs and modal windows retain an explicit boundary.
+/// Modal windows retain an explicit boundary.
 pub(crate) fn dialog(title: &str) -> Block<'_> {
     Block::default()
         .style(base())
@@ -184,7 +198,9 @@ pub(crate) fn dialog(title: &str) -> Block<'_> {
 }
 
 pub(crate) fn input_panel(title: &str) -> Block<'_> {
-    dialog(title)
+    // The composer is a solid surface with the same inset as transcript content.
+    // Keeping geometry shared also keeps mouse focus and IME caret coordinates aligned.
+    panel(title)
 }
 
 /// One shared page origin for all four sections, below the two-row navigation.

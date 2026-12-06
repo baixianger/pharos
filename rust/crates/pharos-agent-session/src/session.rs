@@ -110,8 +110,44 @@ pub enum NativeReplyDelivery {
 }
 
 pub trait SessionAdapter: Send {
+    fn supports_source_bound(&self) -> bool { false }
+    /// Attempt source-verified recovery on a dedicated provider connection.
+    /// Callers must hold the delivery gate and a durable request claim.
+    fn resume_source_bound_for(
+        &mut self,
+        _session_id: &str,
+        _request: StartSessionRequest,
+        _native_id: &str,
+        _home: &std::path::Path,
+        _source: &std::path::Path,
+        _cwd: &std::path::Path,
+    ) -> Result<StartedSession, AdapterError> {
+        Err(AdapterError::new("source-bound recovery unavailable").with_code("unsupportedOperation"))
+    }
     fn kind(&self) -> AdapterKind;
     fn manifest(&self) -> AdapterManifest;
+
+    /// Latest commands advertised by this live native session. None means
+    /// unavailable, including when a provider process has been replaced.
+    fn native_commands(&self, _session_id: &str) -> Option<Vec<pharos_protocol::session_config::NativeSessionCommand>> {
+        None
+    }
+    /// Settings affect only a later turn on this owned provider session.
+    fn input_config(
+        &mut self,
+        _session_id: &str,
+    ) -> Result<Option<pharos_protocol::session_config::SessionInputConfig>, AdapterError> {
+        Ok(None)
+    }
+    fn set_input_config(
+        &mut self,
+        _session_id: &str,
+        _model: Option<&str>,
+        _effort: Option<&str>,
+    ) -> Result<(), AdapterError> {
+        Err(AdapterError::new("session input configuration unavailable")
+            .with_code("unsupportedOperation"))
+    }
 
     /// True only when the underlying connection is known to have terminated.
     /// The fate of an already-submitted prompt remains unknown.
@@ -176,6 +212,12 @@ pub trait SessionAdapter: Send {
         prompt: &str,
         mode: PromptMode,
     ) -> Result<StartedTurn, AdapterError>;
+
+    /// Dispatch through a provider's advertised native command mechanism.
+    /// Adapters must revalidate their live catalog immediately before sending.
+    fn send_native_command(&mut self, _session_id: &str, _prompt: &str, _mode: PromptMode) -> Result<StartedTurn, AdapterError> {
+        Err(AdapterError::new("native commands are unavailable").with_code("unsupportedOperation").with_pre_send(true))
+    }
 
     fn interrupt(&mut self, session_id: &str) -> Result<InterruptOutcome, AdapterError>;
 

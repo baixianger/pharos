@@ -46,6 +46,7 @@ getrandom = "0.3"
 serde = { workspace = true }
 serde_json = { workspace = true }
 time = { workspace = true }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 ureq = { version = "2.12", features = ["json"] }
 url = "2"
 libc = "0.2"
@@ -62,6 +63,9 @@ ratatui = { version = "0.30.2", default-features = false, features = ["crossterm
 crossterm = "0.29.0"
 catppuccin = { version = "2.9.1", default-features = false }
 pulldown-cmark = { version = "0.13", default-features = false }
+ratatui-image = { version = "11.1.0", default-features = false, features = ["crossterm"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+syntect = { version = "5.3", default-features = false, features = ["default-fancy"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_SystemInformation"] }

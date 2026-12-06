@@ -116,6 +116,9 @@ impl HostSessionHandler for SessionServiceHostHandler {
             request.session_id.clone(),
         );
         match request.action {
+            pharos_protocol::host_session::HostSessionActionPayload::NativeCommand { .. } => {
+                return Err(HostSessionFault::Unsupported("native commands unavailable on legacy bridge".into()));
+            }
             pharos_protocol::host_session::HostSessionActionPayload::SendMessage {
                 text,
                 request_id,
@@ -441,6 +444,21 @@ mod tests {
 
     fn action_request(action: HostSessionActionPayload) -> HostSessionActionRequest {
         HostSessionActionRequest::new("action-1", "host-b", "s1", "idem-1", action)
+    }
+
+    #[test]
+    fn legacy_bridge_rejects_native_command_without_sending_message() {
+        let handler = handler();
+        let before = handler.service().list_history("s1").unwrap().len();
+        let fault = handler.action(action_request(HostSessionActionPayload::NativeCommand {
+            text: "/compact".into(), request_id: "idem-1".into(),
+        })).unwrap_err();
+        assert_eq!(fault.code(), HostSessionErrorCode::UnsupportedOperation);
+        assert_eq!(handler.service().list_history("s1").unwrap().len(), before);
+        handler.action(action_request(HostSessionActionPayload::SendMessage {
+            text: "ordinary".into(), request_id: Some("ordinary-id".into()),
+        })).unwrap();
+        assert_eq!(handler.service().list_history("s1").unwrap().len(), before + 1);
     }
 
     #[test]

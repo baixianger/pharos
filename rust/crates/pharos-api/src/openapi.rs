@@ -7,30 +7,30 @@ mod node_lan_schema;
 mod node_receipt_schema;
 mod node_update_schema;
 mod server_agent_schema;
+mod server_auth_schema;
 mod server_channel_stream_schema;
 mod server_collaboration_schema;
-mod server_human_request_schema;
+mod server_connection_schema;
+mod server_directory_schema;
 mod server_feedback_schema;
 mod server_feedback_security_schema;
 mod server_files_schema;
-mod server_directory_schema;
 mod server_guest_invitation_schema;
 mod server_guest_pending_schema;
 mod server_guest_stream_schema;
+mod server_human_request_schema;
 mod server_identity_openapi;
 mod server_invitation_schema;
-mod server_nodes_openapi;
+mod server_model_keys_schema;
 mod server_native_human_schema;
 mod server_node_stream_schema;
-mod session_creation_schema;
+mod server_nodes_openapi;
 mod server_organization_schema;
 mod server_product_feedback_evidence_schema;
 mod server_superagent_schema;
 mod server_task_schema;
 mod server_webhook_schema;
-mod server_connection_schema;
-mod server_model_keys_schema;
-mod server_auth_schema;
+mod session_creation_schema;
 mod tenant_projects_openapi;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -85,6 +85,7 @@ pub fn openapi_json_for_profile(profile: OpenApiAuthProfile) -> serde_json::Valu
             paths.insert(path, spec);
         }
     }
+    install_session_config_schemas(&mut doc);
     // Additive: routes the router has always served but the frozen Phase-0
     // stub omits. Operations are merged into existing path objects so the
     // methods the base stub documents stay intact. The canonical collaboration
@@ -112,13 +113,19 @@ fn complete_local_session_contracts(doc: &mut serde_json::Value) {
         ("/api/v1/sessions/{sessionId}/delivery-options", "get"),
         ("/api/v1/sessions/{sessionId}/history-page", "get"),
         ("/api/v1/sessions/{sessionId}/queue/native", "post"),
-        ("/api/v1/sessions/{sessionId}/queue/native/requests/{requestId}", "get"),
+        (
+            "/api/v1/sessions/{sessionId}/queue/native/requests/{requestId}",
+            "get",
+        ),
         ("/api/v1/sessions/{sessionId}/messages/live", "post"),
+        ("/api/v1/sessions/{sessionId}/commands/native", "post"),
     ];
     doc["paths"][paths[1].0]["get"]["responses"]["200"]["content"]["application/json"]["schema"]["properties"]["turns"]["items"] = json!({"$ref":"#/components/schemas/NodeReceiptTurn"});
     doc["paths"][paths[4].0]["post"]["responses"]["200"]["content"] = json!({"application/json":{"schema":{"$ref":"#/components/schemas/NodeReceiptTurn"}}});
+    doc["paths"][paths[5].0]["post"]["responses"]["200"]["content"] = json!({"application/json":{"schema":{"$ref":"#/components/schemas/NodeReceiptTurn"}}});
     // SendSessionMessageRequest accepts unknown fields, unlike NativeQueueRequest.
-    doc["paths"][paths[4].0]["post"]["requestBody"]["content"]["application/json"]["schema"].as_object_mut().unwrap().remove("additionalProperties");
+    doc["paths"][paths[4].0]["post"]["requestBody"]["content"]["application/json"]["schema"]
+        .as_object_mut().unwrap().remove("additionalProperties");
     for (path, method) in paths {
         let op = &mut doc["paths"][path][method];
         op["x-pharos-schema-status"] = json!("complete");
@@ -229,7 +236,7 @@ fn router_served_openapi_operations() -> Vec<(&'static str, &'static str, serde_
         (
             "/api/v1/sessions/{sessionId}/delivery-options",
             "get",
-            serde_json::json!({"operationId":"sessionDeliveryOptions","parameters":[{"name":"sessionId","in":"path","required":true,"schema":{"type":"string"}}],"responses":{"200":{"description":"Owner-scoped delivery options","content":{"application/json":{"schema":{"type":"object","required":["sessionId","provider","mode","reason"],"properties":{"sessionId":{"type":"string"},"provider":{"type":"string"},"mode":{"enum":["live","nativeQueue","readOnly"]},"reason":{"type":["string","null"]}}}}}},"404":{"description":"sessionNotFound"}}}),
+            serde_json::json!({"operationId":"sessionDeliveryOptions","parameters":[{"name":"sessionId","in":"path","required":true,"schema":{"type":"string"}}],"responses":{"200":{"description":"Owner-scoped delivery options","content":{"application/json":{"schema":{"type":"object","required":["sessionId","provider","mode","reason"],"properties":{"sessionId":{"type":"string"},"provider":{"type":"string"},"mode":{"enum":["live","nativeQueue","dormant","readOnly"]},"reason":{"type":["string","null"]}}}}}},"404":{"description":"sessionNotFound"}}}),
         ),
         (
             "/api/v1/sessions/{sessionId}/queue/native",
@@ -244,10 +251,19 @@ fn router_served_openapi_operations() -> Vec<(&'static str, &'static str, serde_
         (
             "/api/v1/sessions/{sessionId}/messages/live",
             "post",
-            serde_json::json!({"operationId":"sendLiveSessionMessage", "description":"Owner-only: sends only while this process still owns a live session; never revives it.",
+            serde_json::json!({"operationId":"sendLiveSessionMessage", "description":"Owner-only: by default sends only to a currently owned live session. resumeSourceBound explicitly consents to recovery with on-request approval and read-only sandbox; unknown outcomes must not be retried.",
                 "parameters":[{"name":"sessionId","in":"path","required":true,"schema":{"type":"string"}}],
-                "requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","additionalProperties":false,"required":["text"],"properties":{"text":{"type":"string"},"requestId":{"type":["string","null"]}}}}}},
+                "requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","additionalProperties":false,"required":["text"],"properties":{"text":{"type":"string"},"requestId":{"type":["string","null"]},"resumeSourceBound":{"type":"boolean","default":false,"description":"Explicitly consent to on-request approval and read-only sandbox; requires requestId."}}}}}},
                 "responses":{"200":{"description":"CanonicalTurn"},"400":{"description":"invalidRequest"},"404":{"description":"sessionNotFound"},"422":{"description":"invalid request body"},"502":{"description":"unsupportedOperation"},"503":{"description":"notDispatched or maintenance"}}
+            }),
+        ),
+        (
+            "/api/v1/sessions/{sessionId}/commands/native",
+            "post",
+            serde_json::json!({"operationId":"sendNativeSessionCommand", "description":"Owner-only: dispatch an advertised command to the currently owned live provider session. Never retry an unknown outcome.",
+                "parameters":[{"name":"sessionId","in":"path","required":true,"schema":{"type":"string"}}],
+                "requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","additionalProperties":false,"required":["text","requestId"],"properties":{"text":{"type":"string"},"requestId":{"type":"string"}}}}}},
+                "responses":{"200":{"description":"CanonicalTurn"},"400":{"description":"invalidRequest"},"404":{"description":"sessionNotFound"},"502":{"description":"unsupportedOperation"}}
             }),
         ),
         (
@@ -395,17 +411,27 @@ fn merge_openapi_operation(
     }
 }
 
+fn install_session_config_schemas(doc: &mut serde_json::Value) {
+    let input_field = serde_json::json!({"type":"object","required":["current","pending","options","writable","reason","scope"],"properties":{"current":{"type":["string","null"]},"pending":{"type":["string","null"]},"options":{"type":"array","items":{"type":"string"}},"writable":{"type":"boolean"},"reason":{"type":["string","null"]},"scope":{"type":"string","enum":["nextTurn"]}}});
+    let input_config = serde_json::json!({"type":"object","required":["model","reasoningEffort","approvalPolicy","sandbox","mode","models"],"properties":{"model":{"$ref":"#/components/schemas/NodeSessionInputField"},"reasoningEffort":{"$ref":"#/components/schemas/NodeSessionInputField"},"approvalPolicy":{"$ref":"#/components/schemas/NodeSessionInputField"},"sandbox":{"$ref":"#/components/schemas/NodeSessionInputField"},"mode":{"$ref":"#/components/schemas/NodeSessionInputField"},"models":{"type":"array","items":{"type":"object","required":["id","reasoningEfforts","defaultReasoningEffort"],"properties":{"id":{"type":"string"},"reasoningEfforts":{"type":"array","items":{"type":"string"}},"defaultReasoningEffort":{"type":["string","null"]}}}}}});
+    let response = serde_json::json!({"type":"object","required":["sessionId","supported","supportedFields","models","modes","capabilities","readonly"],"properties":{"sessionId":{"type":"string"},"supported":{"type":"boolean"},"supportedFields":{"type":"array","items":{"type":"string"}},"model":{"type":"string"},"mode":{"type":"string"},"models":{"type":"array","items":{"type":"string"}},"modes":{"type":"array","items":{"type":"object","required":["value","name"],"properties":{"value":{"type":"string"},"name":{"type":"string"}}}},"capabilities":{"type":"object"},"readonly":{"type":"boolean"},"nativeCommands":{"type":"array","items":{"type":"object","required":["name","description"],"properties":{"name":{"type":"string"},"description":{"type":"string"},"inputHint":{"type":"string"}}}},"inputConfig":{"$ref":"#/components/schemas/NodeSessionInputConfig"}}});
+    doc["components"]["schemas"]["NodeSessionInputField"] = input_field;
+    doc["components"]["schemas"]["NodeSessionInputConfig"] = input_config;
+    doc["components"]["schemas"]["NodeSessionConfig"] = response;
+}
+
 /// OpenAPI path specs for the routes added by the web-endpoints stream.
 fn web_endpoint_openapi_paths() -> serde_json::Map<String, serde_json::Value> {
     let mut paths = serde_json::Map::new();
+    let response = serde_json::json!({"$ref":"#/components/schemas/NodeSessionConfig"});
     let mut insert = |path: &str, value: serde_json::Value| {
         paths.insert(path.to_string(), value);
     };
     insert(
         "/api/v1/sessions/{sessionId}/config",
         serde_json::json!({
-            "get": {"operationId": "getSessionConfig", "responses": {"200": {"description": "SessionConfigView"}, "404": {"description": "sessionNotFound"}, "502": {"description": "unsupportedOperation"}}},
-            "patch": {"operationId": "patchSessionConfig", "responses": {"200": {"description": "SessionConfigView"}, "400": {"description": "invalidRequest"}, "404": {"description": "sessionNotFound"}, "502": {"description": "unsupportedField"}}}
+            "get": {"operationId": "getSessionConfig", "responses": {"200": {"description": "SessionConfigView", "content":{"application/json":{"schema":response}}}, "404": {"description": "sessionNotFound"}, "502": {"description": "unsupportedOperation"}}},
+            "patch": {"operationId": "patchSessionConfig", "requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","properties":{"model":{"type":["string","null"]},"reasoningEffort":{"type":["string","null"]},"mode":{"type":["string","null"]}}}}}}, "responses": {"200": {"description": "SessionConfigView", "content":{"application/json":{"schema":response}}}, "400": {"description": "invalidRequest"}, "404": {"description": "sessionNotFound"}, "502": {"description": "unsupportedField"}}}
         }),
     );
     insert(

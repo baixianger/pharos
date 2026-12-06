@@ -30,6 +30,7 @@ use pharos_agent_session::{
 };
 use pharos_api::{AdapterManifest, NativeQuestionRequest};
 use pharos_protocol::AdapterKind;
+use pharos_protocol::session_config::NativeSessionCommand;
 use serde_json::{Value, json};
 
 const MAX_PENDING_NOTIFICATIONS: usize = 1_024;
@@ -59,6 +60,7 @@ struct Shared {
     assistant_text: String,
     /// Latest Claude CLI `session_id` captured from init/system/reset/result frames.
     native_session_id: Option<String>,
+    native_commands: Option<Vec<NativeSessionCommand>>,
     child_error: Option<String>,
     reader_done: bool,
 }
@@ -140,6 +142,7 @@ impl ClaudeProcess {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned),
+            native_commands: None,
             child_error: None,
             reader_done: false,
         }));
@@ -341,6 +344,23 @@ fn handle_incoming(shared: &Arc<Mutex<Shared>>, cv: &Arc<Condvar>, message: Valu
     }
     match msg_type {
         "system" | "conversation_reset" => {
+            if msg_type == "system" && message.get("subtype").and_then(Value::as_str) == Some("init") {
+                state.native_commands = message.get("slash_commands").and_then(Value::as_array).and_then(|commands| {
+                    if commands.len() > 512 { return None; }
+                    let mut result = Vec::new();
+                    for value in commands {
+                        let name = value.as_str()?;
+                        if name.is_empty() || name.len() > 128
+                            || !name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':'))
+                            || result.iter().any(|command: &NativeSessionCommand| command.name == name)
+                        {
+                            return None;
+                        }
+                        result.push(NativeSessionCommand { name: name.to_owned(), description: String::new(), input_hint: None });
+                    }
+                    Some(result)
+                });
+            }
             if msg_type == "conversation_reset" {
                 state.assistant_text.clear();
             }
@@ -568,6 +588,15 @@ impl ClaudeCliAdapter {
 }
 
 impl SessionAdapter for ClaudeCliAdapter {
+    fn native_commands(&self, session_id: &str) -> Option<Vec<NativeSessionCommand>> {
+        if !self.sessions.contains_key(session_id) { return None; }
+        let process = self.processes.get(session_id)?;
+        if process.closed.load(Ordering::SeqCst) { return None; }
+        let state = process.shared.lock().ok()?;
+        if state.reader_done || state.child_error.is_some() { return None; }
+        state.native_commands.clone()
+    }
+
     fn is_disconnected(&mut self, session_id: &str) -> bool {
         self.processes.get_mut(session_id).is_none_or(|process| {
             process
@@ -659,6 +688,29 @@ impl SessionAdapter for ClaudeCliAdapter {
             session_id: session_id.to_owned(),
             turn_id,
         })
+    }
+
+    fn send_native_command(&mut self, session_id: &str, prompt: &str, mode: PromptMode) -> Result<StartedTurn, AdapterError> {
+        let name = prompt.strip_prefix('/').and_then(|s| s.split_whitespace().next()).unwrap_or("");
+        if !self.native_commands(session_id).is_some_and(|commands| commands.iter().any(|command| command.name == name)) {
+            return Err(AdapterError::new("command is not available in this native session").with_code("unsupportedOperation").with_pre_send(true));
+        }
+        let vendor = self.vendor(session_id)?;
+        if mode == PromptMode::Steer {
+            return Err(AdapterError::new("Claude does not support verified in-flight Steer").with_code("unsupportedOperation").with_pre_send(true));
+        }
+        if self.is_disconnected(session_id) || self.active.contains_key(session_id) {
+            return Err(AdapterError::new("Claude CLI is unavailable or busy").with_code("unsupportedOperation").with_pre_send(true));
+        }
+        // Recheck after all preflight work, immediately before the provider write.
+        if !self.native_commands(session_id).is_some_and(|commands| commands.iter().any(|command| command.name == name)) {
+            return Err(AdapterError::new("command is not available in this native session").with_code("unsupportedOperation").with_pre_send(true));
+        }
+        let turn_id = local_id("claude-turn");
+        self.process(session_id)?.send_user_message(prompt)?;
+        self.active.insert(session_id.to_owned(), turn_id.clone());
+        let _ = vendor;
+        Ok(StartedTurn { session_id: session_id.to_owned(), turn_id })
     }
 
     fn active_turn_id(&self, session_id: &str) -> Option<String> {
@@ -961,6 +1013,34 @@ fn which(binary: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn native_commands_follow_live_session_initialization() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let shim = root.path().join("claude");
+        std::fs::write(&shim, "#!/bin/sh\nwhile read line; do :; done\n").unwrap();
+        std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut adapter = ClaudeCliAdapter::connect_executable(&shim).unwrap();
+        let session = adapter.start_session(StartSessionRequest {
+            workspace_path: root.path().display().to_string(), mode: None, model: None,
+        }).unwrap().session_id;
+        assert_eq!(adapter.native_commands(&session), None);
+        assert_eq!(adapter.native_commands("other"), None);
+        let process = adapter.processes.get(&session).unwrap();
+        handle_incoming(&process.shared, &process.cv, json!({"type":"system", "subtype":"init", "slash_commands":["compact", "custom:one", "compact", "bad\nname", {}, "/bad"]}));
+        assert_eq!(adapter.native_commands(&session), None);
+        handle_incoming(&process.shared, &process.cv, json!({"type":"system", "subtype":"init", "slash_commands":["compact", "custom:one"]}));
+        let commands = adapter.native_commands(&session).unwrap();
+        assert_eq!(commands.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), vec!["compact", "custom:one"]);
+        assert!(commands.iter().all(|c| c.description.is_empty() && c.input_hint.is_none()));
+        let process = adapter.processes.get(&session).unwrap();
+        handle_incoming(&process.shared, &process.cv, json!({"type":"system", "subtype":"init", "slash_commands":[]}));
+        assert_eq!(adapter.native_commands(&session), Some(vec![]));
+        adapter.processes.get_mut(&session).unwrap().close();
+        assert_eq!(adapter.native_commands(&session), None);
+    }
 
     #[test]
     fn journal_marker_requires_exact_turn_ancestry_and_non_meta_message() {

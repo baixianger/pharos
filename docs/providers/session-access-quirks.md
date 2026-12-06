@@ -34,7 +34,7 @@ Pharos 的三家 adapter 已存在，与“它们的外部历史已接入新 TUI
 
 ### Claude 本机历史投影（2026-12-06，开发中）
 
-按源路径、native UUID 和 workspace 校验后只读 JSONL；沿 `parentUuid` 选择最近主链终点，跳过尾部非消息，compact 不跟 `logicalParentUuid`。选支参考 [Anthropic 官方 SDK 实现](https://github.com/anthropics/claude-agent-sdk-python/blob/main/src/claude_agent_sdk/_internal/sessions.py)；本实现不包含 SDK 的并行工具结果重建，也不显示工具或思考内容，不声称完整历史。断链、异常或无法验证来源时拒绝读取。
+按源路径、native UUID 和首个记录的 workspace 校验后只读 JSONL；后续消息的工作目录允许变化，不会据此读取其他路径；沿 `parentUuid` 选择最近主链终点，跳过尾部非消息，compact 不跟 `logicalParentUuid`。选支参考 [Anthropic 官方 SDK 实现](https://github.com/anthropics/claude-agent-sdk-python/blob/main/src/claude_agent_sdk/_internal/sessions.py)；本实现不包含 SDK 的并行工具结果重建，也不显示工具或思考内容，不声称完整历史。断链、异常或无法验证来源时拒绝读取。
 
 单次读取上限 32 MiB、单行 1 MiB、100000 条记录；文件变化后重新扫描，不是增量读取。连续分页复用一份内存快照；文件变化后旧 cursor 失效，Unix 文件身份包含 device/inode/时间，其他平台身份检查为 best effort。历史读取不赋予发送或恢复能力。
 
@@ -68,6 +68,8 @@ Channel 与 Thread 共用的 [`thread_delivery.rs`](../../rust/crates/pharos-htt
 截至本轮，原生队列的请求账本和 TUI 接线已有源码与模拟故障回归；**Channel/Thread 到原生队列的路由、断线/崩溃恢复及真实双客户端消费尚未验收**。这不是“保证不重复执行”：Pharos 可以避免自动重复提交，但原生队列的消费与模型执行仍有独立的未知结果。
 
 ## Pharos 验证边界
+
+源码中的 Codex dormant 恢复仅在用户明确选择 `on-request` 审批和 `read-only` 沙箱后尝试；这是一项新的保守选择，不代表找回了旧会话的权限设置。Node 只对已验证的 macOS Codex 0.174.0、匹配的 home / native ID / source / CWD 提供该选项。它先固定请求路径并保存回执，恢复结果不明或已有其他 writer 时不会自动改走队列或重发。同一原生会话的已知别名共用防重检查；来源或旧身份无法证明时拒绝恢复。当前只验证了原生空会话的锁和恢复，以及 Pharos 的故障回归；TUI 明确确认、真实消息端到端和其他平台尚未验收，不能视为已发布。
 
 - **本轮实测通过：** 真实 Codex 0.174 的 installed discovery 来源匹配和原生两页读取；新 Node 的真实 managed 空 Session + TUI 输入/草稿/终端恢复；新路由缺失和错误 owner token 均拒绝；锁内 live-only 发送、响应丢失不重复提交有代码回归。详见[组件登记](../components.md)。
 - **未验证：** Claude、DSH、AGY 经新版 TUI 的逐家实机读写；外部活跃会话 attach/send；新版 Node HTTP + 非空 native 历史 + TUI 的完整组合链路；这批改动的 Windows/Linux 原生终端验收。

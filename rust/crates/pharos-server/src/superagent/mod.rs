@@ -88,8 +88,14 @@ pub trait BusinessPort {
         self.execute(scope, operation, call)
     }
 }
+/// Receives only explicit public text, never reasoning or tool arguments.
+pub type TextSink = std::sync::Arc<dyn Fn(&str) + Send + Sync>;
+
 /// Returns a completed turn only; incomplete streamed output must be an error.
 pub trait ModelPort {
+    fn set_text_sink(&mut self, _sink: Option<TextSink>) {}
+    fn begin_private_stream(&mut self, _run: &str) {}
+    fn end_private_stream(&mut self) {}
     /// Bind the next turn to its durable run before exposing any history.
     fn set_run(&mut self, _run_id: &str) -> std::result::Result<(), String> {
         Ok(())
@@ -995,6 +1001,7 @@ impl Coordinator {
         };
         let private: bool = self.db.query_row("SELECT EXISTS(SELECT 1 FROM sa_direct WHERE run=?1)", [&l.run], |r| r.get(0))?;
         let skills = crate::superagent_skills::approved_instructions(&self.db, &l.channel);
+        if private { model.begin_private_stream(&l.run); }
         let turn = model.set_run(&l.run)
             .and_then(|()| model.set_approved_skills(&skills.map_err(|_| "skills unavailable")?))
             .and_then(|()| model.turn(&scope, &history)).and_then(|turn| {
@@ -1002,6 +1009,7 @@ impl Coordinator {
             if private && turn.calls.is_empty() { rig_adapter::visible_text(&turn.message)?; }
             Ok(turn)
         });
+        if private { model.end_private_stream(); }
         let mut usage = model.take_usage();
         if let (Some(usage), Some(summary)) = (usage.as_mut(), trusted_summary.as_deref()) {
             if let Some(breakdown) = usage.request_context.as_mut() {
