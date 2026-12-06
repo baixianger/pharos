@@ -341,7 +341,7 @@ impl AdapterSessionService {
                 ));
             }
         }
-        let mut not_dispatched = (bound.is_some() || native_command).then_some(request.request_id.as_deref()).flatten().map(|id| NotDispatchedGuard {
+        let mut not_dispatched = request.request_id.as_deref().map(|id| NotDispatchedGuard {
             store: &self.lifecycle, session: session_id, request: id, armed: true,
         });
         let _active_request = if let Some(request_id) = request.request_id.as_ref() {
@@ -425,16 +425,19 @@ impl AdapterSessionService {
                 }
             }
         };
-        if native_command && send_result.as_ref().is_err_and(|err| err.is_pre_send()) {
+        let proven_pre_send = send_result.as_ref().is_err_and(|err| err.is_pre_send() && (native_command || err.code == Some("pendingInputNotDispatched")));
+        let mut recorded_not_dispatched = false;
+        if proven_pre_send {
             // A provider adapter may reject at its final catalog check, before
             // writing anything. Only a durable receipt clears the update latch.
             if let Some(guard) = not_dispatched.as_mut() {
                 guard.armed = false;
                 if guard.store.mark_session_not_dispatched(guard.session, guard.request).is_ok() {
                     update_outcome.completed = true;
+                    recorded_not_dispatched = true;
                 }
             }
-            if let Some(status) = previous_status
+            if recorded_not_dispatched && let Some(status) = previous_status
                 && let Ok(mut sessions) = self.sessions.lock()
                 && let Some(rec) = sessions.get_mut(session_id)
             {
@@ -444,7 +447,7 @@ impl AdapterSessionService {
         }
         let started = match send_result {
             Ok(started) => started,
-            Err(err) if !require_live && err.is_pre_send() && self.supports_resume_for_session(session_id) => {
+            Err(err) if !require_live && err.is_pre_send() && err.code != Some("pendingInputNotDispatched") && self.supports_resume_for_session(session_id) => {
                 {
                     let mut guard = self
                         .sessions
@@ -484,7 +487,7 @@ impl AdapterSessionService {
                 }
             }
             Err(err) => {
-                if !(native_command && err.is_pre_send())
+                if !recorded_not_dispatched
                     && let Ok(mut sessions) = self.sessions.lock()
                     && let Some(rec) = sessions.get_mut(session_id)
                 {
@@ -924,6 +927,9 @@ impl AdapterSessionService {
         current_request: Option<&str>,
         bound: Option<&crate::lifecycle_store::NativeSessionBinding>,
     ) -> Result<SessionSummary, SessionError> {
+        if bound.is_none() && self.lifecycle.has_source_bound_identity(session_id)? {
+            return Err(SessionError::UnsupportedOperation { operation: "revive".into(), message: "source-bound session requires explicit source verification".into() });
+        }
         if self.lifecycle.is_deleted(session_id)? {
             return Err(SessionError::new(format!(
                 "session not found: {session_id}"
@@ -1375,6 +1381,7 @@ impl AdapterSessionService {
     }
 
     pub fn supports_resume_for_session(&self, session_id: &str) -> bool {
+        if !matches!(self.lifecycle.has_source_bound_identity(session_id), Ok(false)) { return false; }
         self.adapter.lock().supports_resume_for_session(session_id)
     }
 
@@ -4331,6 +4338,7 @@ mod tests {
         struct DeadChildFakeAdapter {
             fail_first_send: Arc<AtomicBool>,
             resumed: Arc<std::sync::Mutex<Vec<String>>>,
+            pending: bool,
         }
 
         impl SessionAdapter for DeadChildFakeAdapter {
@@ -4382,7 +4390,8 @@ mod tests {
                 _mode: PromptMode,
             ) -> Result<pharos_agent_session::StartedTurn, AdapterError> {
                 if self.fail_first_send.swap(false, Ordering::SeqCst) {
-                    return Err(AdapterError::new("Broken pipe (os error 32)").with_pre_send(true));
+                    let error = AdapterError::new("Broken pipe (os error 32)").with_pre_send(true);
+                    return Err(if self.pending { error.with_code("pendingInputNotDispatched") } else { error });
                 }
                 Ok(pharos_agent_session::StartedTurn {
                     session_id: session_id.to_owned(),
@@ -4437,6 +4446,7 @@ mod tests {
             Box::new(DeadChildFakeAdapter {
                 fail_first_send,
                 resumed: resumed.clone(),
+                pending: false,
             }),
             goals,
             sink,
@@ -4463,6 +4473,61 @@ mod tests {
             vec!["revived after sigkill".to_string()]
         );
         assert_eq!(resumed.lock().unwrap().as_slice(), &["native-dead-child-1"]);
+
+        // A proven pre-send failure must not silently lose a pending choice.
+        for (live, fail_receipt) in [(false, false), (true, false), (false, true)] {
+            let pending_dir = tempdir().unwrap();
+            let pending_resumed = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let pending_db = pending_dir.path().join("node.sqlite");
+            let pending_store = Arc::new(LifecycleStore::open_node_path(&pending_db).unwrap());
+            let pending_service = AdapterSessionService::new(Box::new(DeadChildFakeAdapter {
+                fail_first_send: Arc::new(AtomicBool::new(true)), resumed: pending_resumed.clone(), pending: true,
+            }), pharos_goals::open_goals_db(pending_dir.path()).unwrap(), Arc::new(RecordingEventSink::new()), "local", "codex").with_lifecycle_store(pending_store.clone());
+            *pending_service.test_client_activity.lock().unwrap() = Some(Box::new(|| Ok(Box::new(()))));
+            pending_service.enable_client_update_admission();
+            let pending_session = pending_service.start_session("/tmp/ws", None).unwrap();
+            if fail_receipt {
+                rusqlite::Connection::open(&pending_db).unwrap().execute_batch("CREATE TRIGGER reject_not_dispatched BEFORE UPDATE OF state ON session_request_receipts WHEN NEW.state='not_dispatched' BEGIN SELECT RAISE(FAIL, 'fixture'); END;").unwrap();
+            }
+            let before = pending_service.get_session(&pending_session.session_id).unwrap().status;
+            let request = SendSessionMessageRequest { text:"fixture".into(), request_id:Some("pending-request".into()) };
+            let result = if live { pending_service.send_live_message(&pending_session.session_id, request) } else { pending_service.send_message(&pending_session.session_id, request) };
+            assert!(result.is_err());
+            let receipt = pending_service.request_receipt(&pending_session.session_id,"pending-request").unwrap().unwrap().0;
+            if fail_receipt {
+                assert_ne!(receipt,"not_dispatched");
+                assert!(pending_service.client_update_blockers().unwrap() > 0);
+            } else {
+                assert_eq!(receipt,"not_dispatched");
+                assert_eq!(pending_service.get_session(&pending_session.session_id).unwrap().status,before);
+                assert_eq!(pending_service.client_update_blockers().unwrap(),0);
+            }
+            assert!(pending_resumed.lock().unwrap().is_empty());
+        }
+
+        // A persisted source binding prevents generic recovery, even after restart.
+        let bound_dir = tempdir().unwrap();
+        let bound_store = Arc::new(LifecycleStore::open_under_data_dir(bound_dir.path()).unwrap());
+        let bound_resumed = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let make_adapter = || Box::new(DeadChildFakeAdapter { fail_first_send: Arc::new(AtomicBool::new(true)), resumed: bound_resumed.clone(), pending: false });
+        let bound_service = AdapterSessionService::new(make_adapter(), pharos_goals::open_goals_db(bound_dir.path()).unwrap(), Arc::new(RecordingEventSink::new()), "local", "codex").with_lifecycle_store(bound_store.clone());
+        let bound_session = bound_service.start_session("/tmp/ws", None).unwrap();
+        bound_store.bind_native_session(&crate::lifecycle_store::NativeSessionBinding {session_id:bound_session.session_id.clone(), provider:"codex".into(), native_id:"native-dead-child-1".into(), home:"/fixture".into(), source_path:"/fixture/source".into(), cwd:"/tmp/ws".into()}).unwrap();
+        let mut alias = bound_store.get_session_metadata(&bound_session.session_id).unwrap().unwrap();
+        alias.session_id = "other-public-alias".into();
+        bound_store.upsert_session_metadata(&alias).unwrap();
+        assert!(bound_store.has_source_bound_identity("other-public-alias").unwrap());
+        assert!(!bound_service.supports_resume_for_session("other-public-alias"));
+        assert!(bound_service.send_message(&bound_session.session_id, SendSessionMessageRequest {text:"fixture".into(), request_id:None}).is_err());
+        assert!(bound_resumed.lock().unwrap().is_empty());
+        drop(bound_service); drop(bound_store);
+        let reopened = Arc::new(LifecycleStore::open_under_data_dir(bound_dir.path()).unwrap());
+        let restarted = AdapterSessionService::new(make_adapter(), pharos_goals::open_goals_db(bound_dir.path()).unwrap(), Arc::new(RecordingEventSink::new()), "local", "codex").with_lifecycle_store(reopened);
+        assert!(!restarted.supports_resume_for_session(&bound_session.session_id));
+        assert!(!restarted.supports_resume_for_session("other-public-alias"));
+        assert!(restarted.revive_existing_session_under_gate(&bound_session.session_id, None, None, None).is_err());
+        assert!(restarted.revive_existing_session_under_gate("other-public-alias", None, None, None).is_err());
+        assert!(bound_resumed.lock().unwrap().is_empty());
     }
 
     #[test]

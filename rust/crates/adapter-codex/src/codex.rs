@@ -1673,7 +1673,9 @@ impl SessionAdapter for CodexSessionAdapter {
             PromptMode::Queue => {
                 // Queue turns require an idle thread; starting while active is a
                 // known Codex race (empty rollout / immediate failed turn).
-                self.wait_until_idle(session_id, Duration::from_secs(45))?;
+                self.wait_until_idle(session_id, Duration::from_secs(45)).map_err(|error| {
+                    if error.is_pre_send() && self.pending_input.contains_key(session_id) { error.with_code("pendingInputNotDispatched") } else { error }
+                })?;
                 (
                     "turn/start",
                     json!({
@@ -1693,7 +1695,9 @@ impl SessionAdapter for CodexSessionAdapter {
                         }),
                     )
                 } else {
-                    self.wait_until_idle(session_id, Duration::from_secs(45))?;
+                    self.wait_until_idle(session_id, Duration::from_secs(45)).map_err(|error| {
+                        if error.is_pre_send() && self.pending_input.contains_key(session_id) { error.with_code("pendingInputNotDispatched") } else { error }
+                    })?;
                     (
                         "turn/start",
                         json!({
@@ -1726,10 +1730,14 @@ impl SessionAdapter for CodexSessionAdapter {
         );
         // A transport failure can occur after the provider accepted the turn.
         // Never report the selection as certainly still pending in that case.
-        if method == "turn/start" {
+        if method == "turn/start" && !result.as_ref().is_err_and(|error| error.is_pre_send()) {
             self.pending_input.remove(session_id);
         }
-        let result = result?;
+        let result = result.map_err(|error| {
+            if method == "turn/start" && error.is_pre_send() && self.pending_input.contains_key(session_id) {
+                error.with_code("pendingInputNotDispatched")
+            } else { error }
+        })?;
         let turn = result.get("turn").cloned().unwrap_or(result);
         let turn_id = turn
             .get("id")
@@ -2305,6 +2313,22 @@ mod tests {
         a.active_turns.remove("session-a");
         assert!(a.send_prompt("session-a", "fixture", PromptMode::Queue).is_err());
         assert!(!a.pending_input.contains_key("session-a"));
+    }
+
+    #[test]
+    fn pending_input_survives_proven_pre_send_failure() {
+        for fail_method in ["thread/read", "turn/start"] {
+            let server = RecordedAppServer::new()
+                .respond("thread/read", json!({"thread":{"id":"thread-a","status":{"type":"idle"}}}))
+                .respond_pre_send_error(fail_method);
+            let mut adapter = CodexSessionAdapter::from_transport(CodexTransport::recorded(server));
+            adapter.sessions.insert("s".into(), "thread-a".into());
+            adapter.pending_input.insert("s".into(), (Some("model-a".into()), Some("high".into())));
+            let error = adapter.send_prompt("s", "fixture", PromptMode::Queue).unwrap_err();
+            assert!(error.is_pre_send());
+            assert_eq!(error.code, Some("pendingInputNotDispatched"));
+            assert_eq!(adapter.pending_input.get("s"), Some(&(Some("model-a".into()), Some("high".into()))));
+        }
     }
 
     fn adapter() -> CodexSessionAdapter {

@@ -20,6 +20,8 @@ pub struct RecordedRequest {
 pub struct RecordedAppServer {
     responses: HashMap<String, Value>,
     errors: HashMap<String, String>,
+    #[cfg(test)]
+    pre_send_errors: std::collections::HashSet<String>,
     notifications: VecDeque<Value>,
     requests: Vec<RecordedRequest>,
     native_questions: VecDeque<(Value, String, Value)>,
@@ -41,6 +43,13 @@ impl RecordedAppServer {
     /// Script an App Server error (JSON-RPC `error.message`) for `method`.
     pub fn respond_error(mut self, method: impl Into<String>, message: impl Into<String>) -> Self {
         self.errors.insert(method.into(), message.into());
+        self
+    }
+
+    #[cfg(test)]
+    pub fn respond_pre_send_error(mut self, method: &str) -> Self {
+        self.errors.insert(method.to_owned(), "broken pipe".to_owned());
+        self.pre_send_errors.insert(method.to_owned());
         self
     }
 
@@ -106,6 +115,10 @@ impl AppServerTransport for RecordedAppServer {
             self.notifications.extend(frames);
         }
         if let Some(message) = self.errors.get(method) {
+            #[cfg(test)]
+            if self.pre_send_errors.contains(method) {
+                return Err(AdapterError::new(message.clone()).with_pre_send(true));
+            }
             return Err(AdapterError::new(message.clone()));
         }
         self.responses.get(method).cloned().ok_or_else(|| {

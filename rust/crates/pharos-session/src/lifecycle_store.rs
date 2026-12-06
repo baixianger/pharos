@@ -120,6 +120,17 @@ fn alias_request_exists(tx: &rusqlite::Transaction<'_>, session: &str, request: 
 }
 
 impl LifecycleStore {
+    /// Fail closed for another local alias of an already source-bound native session.
+    pub fn has_source_bound_identity(&self, session: &str) -> Result<bool, SessionError> {
+        let db = self.conn.lock().map_err(|_| interrupt_storage())?;
+        db.query_row(r"WITH identities(native_id) AS (
+            SELECT native_id FROM native_session_bindings WHERE session_id=?1 OR native_id=?1
+            UNION SELECT native_id FROM session_metadata WHERE (session_id=?1 OR native_id=?1) AND native_id IS NOT NULL AND native_id<>''
+            UNION SELECT native_id FROM discovered_sessions WHERE native_id=?1 OR ('discovered:'||agent||':'||machine_id||':'||native_id)=?1
+        ) SELECT EXISTS(SELECT 1 FROM native_session_bindings WHERE session_id=?1 OR native_id IN identities)",
+            [session], |row| row.get(0)).map_err(|e|SessionError::Storage(e.to_string()))
+    }
+
     pub fn native_binding(&self, session: &str) -> Result<Option<NativeSessionBinding>, SessionError> {
         let db = self.conn.lock().map_err(|_| interrupt_storage())?;
         db.query_row("SELECT session_id,provider,native_id,home,source_path,cwd FROM native_session_bindings WHERE session_id=?1",[session],|r| Ok(NativeSessionBinding {session_id:r.get(0)?,provider:r.get(1)?,native_id:r.get(2)?,home:r.get(3)?,source_path:r.get(4)?,cwd:r.get(5)?})).optional().map_err(|e|SessionError::Storage(e.to_string()))

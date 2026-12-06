@@ -570,6 +570,7 @@ impl SessionAdapter for MultiProviderAdapter {
         vendor_session_id: &str,
     ) -> Result<StartedSession, AdapterError> {
         let provider = self.resolve_provider(vendor_session_id)?;
+        if provider.starts_with("codex-bound:") { return Err(AdapterError::new("source-bound session requires explicit source verification").with_code("unsupportedOperation")); }
         let adapter = self.adapters.get_mut(&provider).ok_or_else(|| {
             AdapterError::new(format!("provider {provider} is unavailable"))
                 .with_code("unsupportedOperation")
@@ -587,6 +588,7 @@ impl SessionAdapter for MultiProviderAdapter {
         vendor_session_id: &str,
     ) -> Result<StartedSession, AdapterError> {
         let provider = self.resolve_provider(session_id)?;
+        if provider.starts_with("codex-bound:") { return Err(AdapterError::new("source-bound session requires explicit source verification").with_code("unsupportedOperation")); }
         let started = self
             .adapters
             .get_mut(&provider)
@@ -754,6 +756,8 @@ mod tests {
         assert_eq!(reused.session_id, "public");
         assert_eq!(router.send_prompt("public", "fixture", PromptMode::Queue).unwrap().turn_id, "turn-bound");
         assert!(router.resume_source_bound_for("public", StartSessionRequest {workspace_path:"/fixture".into(),mode:None,model:None}, "other", std::path::Path::new("/home"), std::path::Path::new("/source"), std::path::Path::new("/fixture")).is_err());
+        let generic = StartSessionRequest {workspace_path:"/fixture".into(),mode:None,model:None};
+        assert!(router.resume_session_for("public", generic, "native").is_err());
     }
 
     #[test]
