@@ -26,6 +26,7 @@ mod tui_local_view;
 mod tui_machine;
 mod tui_remote;
 mod tui_style;
+mod tui_layout;
 mod tui_settings;
 mod tui_input;
 mod update_commands;

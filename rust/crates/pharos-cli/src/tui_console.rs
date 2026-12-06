@@ -1436,7 +1436,7 @@ fn run_ui(
                 (|| {
                     let outer = crate::tui_style::page_areas(f.area());
                     (tabs, help_rect, mouse_rect, settings_rect) =
-                        crate::tui_style::navigation(f, outer[0], tab, screen.mouse_enabled());
+                        crate::tui_layout::navigation(f, outer[0], tab, screen.mouse_enabled());
                     if tab >= 2 {
                         local.draw(f, outer[1]);
                         return;
@@ -1447,7 +1447,7 @@ fn run_ui(
                         let chunks = Layout::default()
                             .direction(Direction::Horizontal)
                             .constraints([
-                                Constraint::Length(crate::tui_style::sidebar_width(
+                                Constraint::Length(crate::tui_layout::sidebar_width(
                                     cloud_parts[1].width,
                                 )),
                                 Constraint::Min(20),
@@ -1624,7 +1624,7 @@ fn run_ui(
                                 f.render_widget(
                                     Paragraph::new(text)
                                         .wrap(Wrap { trim: false })
-                                        .block(crate::tui_style::content_panel(&active_title))
+                                        .block(crate::tui_layout::object_title(&active_title))
                                         .scroll((cloud_scroll as u16, 0)),
                                     right[0],
                                 );
@@ -1641,7 +1641,7 @@ fn run_ui(
                             rendered_cloud = None;
                             let paragraph = Paragraph::new(lines.join("\n\n"))
                                 .wrap(Wrap { trim: false })
-                                .block(crate::tui_style::content_panel(&active_title));
+                                .block(crate::tui_layout::object_title(&active_title));
                             let visual_lines = paragraph
                                 .line_count(right[0].width.saturating_sub(2))
                                 .saturating_sub(2);
