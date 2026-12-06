@@ -6,11 +6,15 @@ use ratatui_image::{
     picker::{Picker, ProtocolType},
     protocol::StatefulProtocol,
 };
-use std::{collections::HashMap, io::Cursor};
+use std::{
+    collections::HashMap,
+    io::{Cursor, IsTerminal},
+};
 
 const MAX_BYTES: usize = 4 * 1024 * 1024;
 const MAX_EDGE: u32 = 4096;
 const MAX_PIXELS: u64 = 16_000_000;
+const MAX_PLACEMENTS: usize = 128;
 
 #[derive(Clone, Copy, Hash, Eq, PartialEq)]
 pub(crate) enum Provider {
@@ -38,6 +42,9 @@ pub(crate) struct TerminalImages {
 }
 impl TerminalImages {
     pub(crate) fn detect() -> Option<Self> {
+        if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+            return None;
+        }
         let picker = Picker::from_query_stdio().ok()?;
         if matches!(picker.protocol_type(), ProtocolType::Halfblocks) {
             return None;
@@ -59,6 +66,9 @@ impl TerminalImages {
         }
         let key = (provider, placement.to_owned());
         if !self.providers.contains_key(&key) {
+            if self.providers.len() >= MAX_PLACEMENTS {
+                return false;
+            }
             let Some(image) = self.load(provider.png()) else {
                 return false;
             };
@@ -96,6 +106,28 @@ impl TerminalImages {
                 image,
             );
         }
+    }
+
+    /// Drop image states on tab/viewport changes. The caller must force a complete
+    /// terminal redraw; protocol-specific image removal is not guaranteed by this.
+    pub(crate) fn invalidate(&mut self) {
+        self.providers.clear();
+    }
+
+    /// A generic silhouette, not a representation of an actual person.
+    pub(crate) fn default_avatar(&self) -> StatefulProtocol {
+        let mut pixels = image::RgbaImage::from_pixel(16, 16, image::Rgba([0, 0, 0, 0]));
+        for y in 2_i32..15 {
+            for x in 2_i32..14 {
+                let head = (x - 8).pow(2) + (y - 5).pow(2) <= 9;
+                let body = y >= 10 && (x - 8).abs() <= 5 && (x - 8).pow(2) + (y - 15).pow(2) <= 36;
+                if head || body {
+                    pixels.put_pixel(x as u32, y as u32, image::Rgba([130, 150, 178, 255]));
+                }
+            }
+        }
+        self.picker
+            .new_resize_protocol(image::DynamicImage::ImageRgba8(pixels))
     }
 }
 
