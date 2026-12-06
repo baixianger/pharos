@@ -9,6 +9,22 @@ Each entry: CLI + version, symptom, repro, impact on Pharos, workaround (if any)
 
 ---
 
+### Local provider acceptance: restricted runner can hide native persistence
+- **Environment**: Mac Pro, 2026-12-06; Codex 0.174.0, Claude 2.1.328, AGY 1.5.25. The agent runner could write the project but not normal vendor state under the user's home.
+- **Symptom**: Codex failed before creating a thread with a sandbox-exec permission error. Claude replied with the original session ID but the added turn did not appear in its native JSONL. AGY replied, then a new process could not load that ID.
+- **Attempts and evidence**: Keep restricted-run failures. With normal authorized native execution, Codex's ordinary-terminal test preserved ID/CWD/history across owner restart and completed both messages; Claude appended the marked turn to the old transcript without changing its prior bytes; AGY reloaded its saved ID/history and completed the second message. All tests used zero tools. [Versioned results](providers/session-access-quirks.md#本机四家实测2026-12-06).
+- **Root cause and boundary**: This controlled comparison establishes a runner-environment dependency; it does not identify every failing filesystem syscall. A CLI answer and successful exit do not prove history was saved. Preserve application sandbox/approval policy, use the authorized normal runtime, and inspect persisted history plus a new owner's reload. Do not turn a restricted-run failure into a vendor capability claim. Native success still does not establish Pharos API/TUI integration.
+
+---
+
+### DSH headless: credential plugin disabled before provider request
+- **Environment**: Official DSH 0.2.3-alpha.4, Node 26.14.0, task-owned headless profile and centrally registered personal DeepSeek credential store; 2026-12-06 on Mac Pro.
+- **Symptom**: A credential file existed, but the first prompt returned `MISSING_CREDENTIAL` before any provider request. There was no observed upstream 401/403.
+- **Root cause / fix**: The headless profile disabled the credentials plugin. Enable the documented plugin only in the task profile and keep provider binding explicit. The next distinct marked request completed; a new process resumed the saved ID/history and completed the second reply, with zero tools. [Result](../internal/evidence/tui-reference-20261205/local-four-provider/dsh/headless-acceptance-fixed.json).
+- **Boundary**: This proves the selected headless profile, not the old Pharos home, HTTP Host integration, or Pharos TUI. Keep the original credentials untouched; an unmatched old working copy is not authority to replace or use it.
+
+---
+
 ### Codex: In-session model switch unsupported
 - **CLI + version**: `codex-cli 0.166.0`
 - **Symptom**: Codex interactive CLI lacks a runtime command or escape sequence to switch the active model mid-conversation without exiting.
