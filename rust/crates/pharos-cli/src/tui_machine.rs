@@ -296,6 +296,8 @@ mod tests {
 // Machine content is laid out in a virtual buffer so scrolling operates in
 // display rows even when provider cards reflow after a resize.
 const PROVIDER_WIDTH: u16 = 28;
+const PROVIDER_GAP: u16 = 2;
+const PROVIDER_PADDING: u16 = 2;
 const HARDWARE_BAR_HEIGHT: u16 = 4;
 
 struct MachineGroups<'a> {
@@ -352,6 +354,34 @@ fn groups(rows: &[UsageRow]) -> MachineGroups<'_> {
     result
 }
 
+fn reset_label(raw: &str) -> String {
+    let raw = raw.trim();
+    // RFC 3339's -00:00 means the local offset is unknown, not UTC.
+    if !raw.ends_with("-00:00") {
+        if let Ok(date) =
+            time::OffsetDateTime::parse(raw, &time::format_description::well_known::Rfc3339)
+        {
+            let offset = date.offset().whole_seconds();
+            let zone = if offset == 0 {
+                "UTC".to_owned()
+            } else {
+                let sign = if offset < 0 { '-' } else { '+' };
+                let minutes = offset.unsigned_abs() / 60;
+                format!("UTC{sign}{:02}:{:02}", minutes / 60, minutes % 60)
+            };
+            return format!(
+                "Resets {:04}-{:02}-{:02} {:02}:{:02}\n{zone}",
+                date.year(),
+                date.month() as u8,
+                date.day(),
+                date.hour(),
+                date.minute()
+            );
+        }
+    }
+    format!("Resets {raw}")
+}
+
 fn quota_parts(row: &UsageRow) -> (String, String, Option<f64>, Option<String>) {
     let (label, body, ratio) = match row {
         UsageRow::Metric {
@@ -374,10 +404,7 @@ fn quota_parts(row: &UsageRow) -> (String, String, Option<f64>, Option<String>) 
     } else {
         value.to_owned()
     };
-    let reset = body
-        .split(" · resets ")
-        .nth(1)
-        .map(|v| format!("Resets {}", v.trim()));
+    let reset = body.split(" · resets ").nth(1).map(reset_label);
     (label, status, ratio, reset)
 }
 
@@ -400,7 +427,7 @@ fn wrapped_rows(text: &str, width: u16) -> u16 {
 }
 
 fn provider_rows(windows: &[&UsageRow], width: u16) -> u16 {
-    let inner = width.saturating_sub(2);
+    let inner = width.saturating_sub(PROVIDER_PADDING * 2);
     3u16.saturating_add(
         windows
             .iter()
@@ -431,7 +458,8 @@ fn detail_text(rows: &[UsageRow]) -> String {
 /// Total rendered rows for the current width, used to clamp the owning view's scroll.
 pub(crate) fn usage_height(rows: &[UsageRow], width: u16, details: bool) -> usize {
     let g = groups(rows);
-    let columns = (width / PROVIDER_WIDTH).max(1) as usize;
+    let columns =
+        (width.saturating_add(PROVIDER_GAP) / (PROVIDER_WIDTH + PROVIDER_GAP)).max(1) as usize;
     let cards: usize = g
         .providers
         .chunks(columns)
@@ -466,7 +494,7 @@ pub(crate) fn draw_usage(
     use ratatui::{
         buffer::Buffer,
         layout::Rect,
-        widgets::{Block, Borders, Paragraph, Widget},
+        widgets::{Block, Paragraph, Widget},
     };
     let total = usage_height(rows, area.width, details);
     if area.width == 0 || area.height == 0 {
@@ -528,7 +556,8 @@ pub(crate) fn draw_usage(
         }
     }
     y = y.saturating_add(HARDWARE_BAR_HEIGHT + 4);
-    let columns = (area.width / PROVIDER_WIDTH).max(1) as usize;
+    let columns =
+        (area.width.saturating_add(PROVIDER_GAP) / (PROVIDER_WIDTH + PROVIDER_GAP)).max(1) as usize;
     for chunk in g.providers.chunks(columns) {
         let chunk_height = chunk
             .iter()
@@ -536,18 +565,17 @@ pub(crate) fn draw_usage(
             .max()
             .unwrap_or(0);
         for (i, (heading, windows)) in chunk.iter().enumerate() {
-            let x = (i as u16).saturating_mul(PROVIDER_WIDTH);
+            let x = (i as u16).saturating_mul(PROVIDER_WIDTH + PROVIDER_GAP);
             let width = PROVIDER_WIDTH.min(area.width.saturating_sub(x));
             if width == 0 {
                 continue;
             }
             let card = Rect::new(x, y, width, chunk_height);
             Block::default()
-                .borders(Borders::ALL)
-                .border_style(crate::tui_style::muted())
+                .style(crate::tui_style::surface())
                 .render(card, &mut buf);
             let mut cy = y.saturating_add(1);
-            let inner = width.saturating_sub(2);
+            let inner = width.saturating_sub(PROVIDER_PADDING * 2);
             if inner == 0 {
                 continue;
             }
@@ -559,11 +587,12 @@ pub(crate) fn draw_usage(
             );
             Paragraph::new(heading)
                 .style(crate::tui_style::accent())
-                .render(Rect::new(x + 1, cy, inner, 1), &mut buf);
+                .render(Rect::new(x + PROVIDER_PADDING, cy, inner, 1), &mut buf);
             cy += 1;
             for row in windows {
                 let (label, status, ratio, reset) = quota_parts(row);
-                Paragraph::new(label).render(Rect::new(x + 1, cy, inner, 1), &mut buf);
+                Paragraph::new(label)
+                    .render(Rect::new(x + PROVIDER_PADDING, cy, inner, 1), &mut buf);
                 cy += 1;
                 if let Some(ratio) = ratio {
                     let (filled, empty) = quota_bar(ratio, inner.min(22));
@@ -571,17 +600,21 @@ pub(crate) fn draw_usage(
                         ratatui::text::Span::styled(filled, crate::tui_style::accent()),
                         ratatui::text::Span::styled(empty, crate::tui_style::muted()),
                     ]);
-                    Paragraph::new(line).render(Rect::new(x + 1, cy, inner.min(22), 1), &mut buf);
+                    Paragraph::new(line).render(
+                        Rect::new(x + PROVIDER_PADDING, cy, inner.min(22), 1),
+                        &mut buf,
+                    );
                     cy += 1;
                 }
-                Paragraph::new(status).render(Rect::new(x + 1, cy, inner, 1), &mut buf);
+                Paragraph::new(status)
+                    .render(Rect::new(x + PROVIDER_PADDING, cy, inner, 1), &mut buf);
                 cy += 1;
                 if let Some(reset) = reset {
                     let lines = wrapped_rows(&reset, inner);
                     Paragraph::new(reset)
                         .style(crate::tui_style::muted())
                         .wrap(ratatui::widgets::Wrap { trim: false })
-                        .render(Rect::new(x + 1, cy, inner, lines), &mut buf);
+                        .render(Rect::new(x + PROVIDER_PADDING, cy, inner, lines), &mut buf);
                     cy = cy.saturating_add(lines);
                 }
             }
@@ -629,7 +662,11 @@ mod layout_tests {
         let expected = crate::tui_style::base().bg.unwrap();
         let rows = usage_rows("Node", &serde_json::json!({"machineId":"local","displayName":"Node","reachable":true,"updatedAt":"now","providers":[]})).unwrap();
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
-        terminal.draw(|frame| { draw_usage(frame, frame.area(), &rows, 0, false); }).unwrap();
+        terminal
+            .draw(|frame| {
+                draw_usage(frame, frame.area(), &rows, 0, false);
+            })
+            .unwrap();
         let buffer = terminal.backend().buffer();
         assert_eq!(buffer[(1, 1)].bg, expected);
         assert_eq!(buffer[(20, 7)].bg, expected);
@@ -686,7 +723,7 @@ mod layout_tests {
             (label.as_str(), status.as_str(), ratio),
             ("Weekly", "125.0% used", Some(1.0))
         );
-        assert_eq!(reset.as_deref(), Some("Resets 2026-01-08T12:30:00Z"));
+        assert_eq!(reset.as_deref(), Some("Resets 2026-01-08 12:30\nUTC"));
         assert!(wrapped_rows(reset.as_deref().unwrap(), 10) > 1);
         let unknown = UsageRow::Text("  Weekly: — · resets invalid".into());
         let (_, status, ratio, reset) = quota_parts(&unknown);
@@ -695,6 +732,24 @@ mod layout_tests {
         assert_eq!(reset.as_deref(), Some("Resets invalid"));
         let unlimited = UsageRow::Text("  Weekly: unlimited".into());
         assert_eq!(quota_parts(&unlimited).1, "unlimited");
+    }
+    #[test]
+    fn reset_keeps_offset_on_its_own_line_and_raw_in_details() {
+        let input = "2026-12-06T18:20:30+01:00";
+        let label = reset_label(input);
+        assert_eq!(label, "Resets 2026-12-06 18:20\nUTC+01:00");
+        assert_eq!(wrapped_rows(&label, 24), 2);
+        assert_eq!(
+            reset_label("2026-12-06T18:20:30Z"),
+            "Resets 2026-12-06 18:20\nUTC"
+        );
+        assert_eq!(
+            reset_label("2026-12-06T18:20:30-00:00"),
+            "Resets 2026-12-06T18:20:30-00:00"
+        );
+        assert_eq!(reset_label("invalid reset"), "Resets invalid reset");
+        let row = UsageRow::Text(format!("Week: — · resets {input}"));
+        assert!(detail_text(&[row]).contains(input));
     }
     #[test]
     fn quota_reset_is_readable_on_narrow_card() {
@@ -726,6 +781,41 @@ mod layout_tests {
             assert!(rendered.contains("Resets"));
             assert!(rendered.contains("⣿"));
         }
+    }
+    #[test]
+    fn provider_surfaces_keep_padding_and_a_clear_gap() {
+        crate::tui_style::configure(Some("mocha")).unwrap();
+        let rows = vec![
+            UsageRow::Text("Provider: A · connected · fresh · local · now".into()),
+            UsageRow::Metric {
+                label: "  Week:".into(),
+                ratio: 1.0,
+                value: "100.0%".into(),
+            },
+            UsageRow::Text("Provider: B · connected · fresh · local · now".into()),
+            UsageRow::Metric {
+                label: "  Week:".into(),
+                ratio: 1.0,
+                value: "100.0%".into(),
+            },
+        ];
+        let mut terminal = Terminal::new(TestBackend::new(80, 30)).unwrap();
+        terminal
+            .draw(|f| {
+                let area = f.area();
+                draw_usage(f, area, &rows, 0, false);
+            })
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let y = HARDWARE_BAR_HEIGHT + 5;
+        assert_eq!(buf[(0, y)].bg, crate::tui_style::surface().bg.unwrap());
+        assert_ne!(buf[(28, y)].bg, buf[(0, y)].bg);
+        assert_eq!(buf[(30, y)].bg, buf[(0, y)].bg);
+        let bar = (2..24)
+            .map(|x| buf[(x, y + 3)].symbol())
+            .collect::<String>();
+        assert_eq!(bar, "⣿".repeat(22));
+        assert_ne!(buf[(0, y)].symbol(), "╭");
     }
     #[test]
     fn reflows_fixed_width_cards_and_scrolls_without_inventing_metrics() {

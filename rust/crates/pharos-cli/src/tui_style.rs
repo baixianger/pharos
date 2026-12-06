@@ -4,7 +4,7 @@ use ratatui::{
     style::{Color, Modifier, Style},
     text::Span,
     widgets::{
-        Block, BorderType, Borders, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState,
+        Block, BorderType, Borders, Padding, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState,
         Tabs,
     },
 };
@@ -14,6 +14,8 @@ use std::cell::Cell;
 struct Colors {
     text: Color,
     background: Color,
+    surface: Color,
+    panel: Color,
     accent: Color,
     muted: Color,
     code: Color,
@@ -27,6 +29,8 @@ impl Colors {
         Self {
             text: rgb(palette.text),
             background: rgb(palette.base),
+            surface: rgb(palette.surface0),
+            panel: rgb(palette.mantle),
             accent: rgb(palette.blue),
             muted: rgb(palette.overlay1),
             code: rgb(palette.green),
@@ -41,6 +45,8 @@ impl Colors {
         Self {
             text: Color::Rgb(216, 222, 233),
             background: Color::Rgb(46, 52, 64),
+            surface: Color::Rgb(67, 76, 94),
+            panel: Color::Rgb(59, 66, 82),
             accent: Color::Rgb(136, 192, 208),
             muted: Color::Rgb(129, 161, 193),
             code: Color::Rgb(163, 190, 140),
@@ -53,6 +59,8 @@ impl Colors {
         Self {
             text: Color::Reset,
             background: Color::Reset,
+            surface: Color::Reset,
+            panel: Color::Reset,
             accent: Color::Cyan,
             muted: Color::DarkGray,
             code: Color::Green,
@@ -119,17 +127,24 @@ pub(crate) fn user() -> Style {
         .add_modifier(Modifier::BOLD)
 }
 
-pub(crate) fn panel(title: &str) -> Block<'_> {
-    Block::default()
-        .style(base())
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(muted())
-        .title(Span::styled(
-            title,
-            Style::default().add_modifier(Modifier::BOLD),
-        ))
+pub(crate) fn surface() -> Style {
+    COLORS.with(|colors| { let c = colors.get(); Style::default().fg(c.text).bg(c.surface) })
 }
+
+/// A low-contrast surface with the same one-cell content inset as a bordered block.
+pub(crate) fn panel(title: &str) -> Block<'_> {
+    let style = COLORS.with(|colors| { let c = colors.get(); Style::default().fg(c.text).bg(c.panel) });
+    Block::default().style(style).padding(Padding::new(1, 1, 0, 1))
+        .title(Span::styled(title, Style::default().add_modifier(Modifier::BOLD)))
+}
+
+/// Inputs and modal windows retain an explicit boundary.
+pub(crate) fn dialog(title: &str) -> Block<'_> {
+    Block::default().style(base()).borders(Borders::ALL).border_type(BorderType::Rounded)
+        .border_style(muted()).title(Span::styled(title, Style::default().add_modifier(Modifier::BOLD)))
+}
+
+pub(crate) fn input_panel(title: &str) -> Block<'_> { dialog(title) }
 
 pub(crate) fn navigation(
     frame: &mut ratatui::Frame<'_>,
@@ -195,4 +210,21 @@ pub(crate) fn draw_scrollbar(
         area.inner(ratatui::layout::Margin::new(0, 1)),
         &mut state,
     );
+}
+
+#[cfg(test)]
+mod tests {
+ use super::*;
+ #[test] fn surface_keeps_border_geometry() {
+  for area in [Rect::new(0,0,80,24),Rect::new(0,0,20,5),Rect::new(0,0,2,2)] {
+   assert_eq!(panel("Title").inner(area),dialog("Title").inner(area));
+  }
+ }
+ #[test] fn palette_surfaces_use_official_colors() {
+  for name in ["mocha","latte","frappe","macchiato","nord"] {
+   configure(Some(name)).unwrap(); let mut b=ratatui::buffer::Buffer::empty(Rect::new(0,0,20,5)); ratatui::widgets::Widget::render(panel("Title"),Rect::new(0,0,20,5),&mut b); assert_ne!(base().bg,Some(b[(1,1)].bg)); assert_ne!(surface().bg,Some(b[(1,1)].bg));
+  }
+  configure(Some("terminal")).unwrap();assert_eq!(base().bg,surface().bg);
+  configure(Some("mocha")).unwrap();
+ }
 }

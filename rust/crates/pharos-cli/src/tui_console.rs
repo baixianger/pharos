@@ -42,7 +42,7 @@ fn draw_help(frame: &mut ratatui::Frame<'_>, tab: usize, scroll: u16) {
     let popup = ratatui::layout::Rect::new(area.x + (area.width - width) / 2, area.y + (area.height - height) / 2, width, height);
     frame.render_widget(ratatui::widgets::Clear, popup);
     frame.render_widget(Paragraph::new("").style(crate::tui_style::base()), popup);
-    frame.render_widget(Paragraph::new(help_lines(tab).join("\n")).scroll((scroll, 0)).block(crate::tui_style::panel("Keyboard shortcuts")), popup);
+    frame.render_widget(Paragraph::new(help_lines(tab).join("\n")).scroll((scroll, 0)).block(crate::tui_style::dialog("Keyboard shortcuts")), popup);
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum LoginTarget {
@@ -78,9 +78,7 @@ fn draw_login(
         height,
     );
     frame.render_widget(ratatui::widgets::Clear, modal);
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .title("Sign in required");
+    let block = crate::tui_style::dialog("Sign in required");
     let inner = block.inner(modal);
     frame.render_widget(block, modal);
     let rows = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).split(inner);
@@ -1480,7 +1478,7 @@ fn run_ui(
                                     .min(u16::MAX as usize) as u16,
                                 0,
                             ))
-                            .block(crate::tui_style::panel(if sending {
+                            .block(crate::tui_style::input_panel(if sending {
                                 "Sending…"
                             } else if show_directory {
                                 "Choose context · Enter"

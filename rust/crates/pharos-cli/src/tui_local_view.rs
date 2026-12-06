@@ -2161,7 +2161,7 @@ impl LocalView {
         let composer_title = if self.pending_send { "Pending · Ctrl-G" } else if self.send_allowed && self.route == MachineRoute::Local && self.delivery_mode == "nativeQueue" { "Native queue · Enter" } else if self.send_allowed && self.route == MachineRoute::Local { "Message · Enter" } else { "Read only" };
         let visible_height = usize::from(self.composer_rect.height.saturating_sub(2));
         let offset = draft_rows.len().saturating_sub(visible_height);
-        let composer = Paragraph::new(draft_rows.iter().skip(offset).cloned().collect::<Vec<_>>().join("\n")).block(crate::tui_style::panel(composer_title).border_style(if self.composer_focus { crate::tui_style::accent() } else { crate::tui_style::muted() }));
+        let composer = Paragraph::new(draft_rows.iter().skip(offset).cloned().collect::<Vec<_>>().join("\n")).block(crate::tui_style::input_panel(composer_title).border_style(if self.composer_focus { crate::tui_style::accent() } else { crate::tui_style::muted() }));
         frame.render_widget(composer, self.composer_rect);
         if self.composer_focus && visible_height > 0 && self.composer_rect.width > 2 {
             frame.set_cursor_position(Position::new(self.composer_rect.x + 1 + cursor_column.min(usize::from(self.composer_rect.width.saturating_sub(3))) as u16, self.composer_rect.y + 1 + draft_rows.len().saturating_sub(1 + offset) as u16));
@@ -2194,7 +2194,7 @@ impl LocalView {
         frame.render_widget(Paragraph::new("[Create]"), self.create_rect);
         frame.render_widget(
             Paragraph::new(self.query.as_str()).block(
-                crate::tui_style::panel(
+                crate::tui_style::input_panel(
                     match (self.searching, self.remote.is_some()) {
                         (true, true) => "Search loaded · Esc",
                         (false, true) => "Search loaded · /",
@@ -2289,7 +2289,7 @@ impl LocalView {
                     .map(|(i, line)| ListItem::new(line).style(if i == self.picker_selected { crate::tui_style::accent().add_modifier(Modifier::REVERSED) } else { ratatui::style::Style::default() }))
                     .collect::<Vec<_>>(),
             )
-            .block(crate::tui_style::panel("Machine")),
+            .block(crate::tui_style::dialog("Machine")),
             self.picker_rect,
         );
     }

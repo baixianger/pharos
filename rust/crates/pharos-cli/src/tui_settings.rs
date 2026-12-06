@@ -33,7 +33,7 @@ impl Settings {
   let list_h=inner.height.saturating_sub(buttons_h+error_h); self.list_rect=Rect::new(inner.x,inner.y,inner.width,list_h);
   let button_y=inner.y+inner.height.saturating_sub(buttons_h);self.save_rect=Rect::new(inner.x,button_y,inner.width.min(8),buttons_h);self.cancel_rect=Rect::new(inner.x+self.save_rect.width,button_y,inner.width.saturating_sub(self.save_rect.width).min(10),buttons_h);
   let visible=usize::from(list_h); if self.selected < self.offset { self.offset=self.selected; } if visible>0 && self.selected >= self.offset+visible { self.offset=self.selected+1-visible; }
-  f.render_widget(Clear,self.area);f.render_widget(crate::tui_style::panel("Settings"),self.area);
+  f.render_widget(Clear,self.area);f.render_widget(crate::tui_style::dialog("Settings"),self.area);
   let rows=THEMES.iter().enumerate().skip(self.offset).map(|(i,(_,label))| {let l=if i==self.selected {format!("› {label}")} else {format!("  {label}")};let item=ListItem::new(l);if i==self.selected{item.style(crate::tui_style::accent())}else{item}}).collect::<Vec<_>>();
   f.render_widget(List::new(rows),self.list_rect);
   if let Some(error)=&self.error {if error_h>0 {f.render_widget(Paragraph::new(error.as_str()).style(crate::tui_style::error()),Rect::new(inner.x,inner.y+list_h,inner.width,error_h));}}
