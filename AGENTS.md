@@ -72,6 +72,10 @@ Choose the mode for the component being developed and state it at the start of t
 - Long agent CLI work (headless Codex/Cursor) runs inside **tmux** so the owner can attach (`tmux attach -t <session>`). Instructions, logs and REPORTs live in `.tmp/headless/` (not committed).
 - Headless Codex here runs under a managed sandbox: it can edit code and run tests/builds, but Chromium launch and `git commit` (`.git/index.lock`) are denied. The supervising agent takes the screenshots and makes the local commit after verifying. No push without the owner's say-so.
 
+## Standing TUI release authorization
+- The owner authorizes proactive TUI releases once the agent is satisfied with the completed work and its verification. Commit, merge, push and run the existing client release pipeline as needed; no separate release confirmation is required each time. This is the TUI-specific exception to the general push-confirmation rule above.
+- Preserve the user's installation channel, directory, identity and background-service configuration. Report the published version and verified scope; incomplete or unverified capabilities must stay explicit. This authorization does not cover unrelated cloud deployments or destructive cleanup.
+
 ## Cron Routines timezone
 - Fire times stay **UTC instants** (`next_run_at_ms`). A cron expression is wall-clock.
 - Omit or empty `timezone`, or patch it to `null` / `""`, means `"UTC"` and the original UTC minute walker. Any other value must be a real IANA name; store it trimmed. Unknown names are HTTP 400.
