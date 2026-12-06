@@ -789,6 +789,30 @@ fn safe_text(value: &str) -> String {
         .filter(|c| !c.is_control() || *c == '\n' || *c == '\t')
         .collect()
 }
+fn provider_images_enabled() -> bool {
+    use std::io::IsTerminal;
+    image_policy(
+        std::io::stdout().is_terminal(),
+        std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty()),
+        std::env::var("TERM").ok().as_deref(),
+    )
+}
+fn image_policy(tty: bool, no_color: bool, term: Option<&str>) -> bool {
+    tty && !no_color && term.is_some_and(|v| !v.is_empty() && v != "dumb")
+}
+fn draw_provider_images(
+    frame: &mut ratatui::Frame<'_>,
+    images: &mut crate::tui_images::TerminalImages,
+    slots: Vec<(String, ratatui::layout::Rect, String)>,
+) {
+    for (name, area, placement) in slots {
+        if let Some(provider) = crate::tui_images::Provider::from_name(&name) {
+            if !images.provider(frame, area, provider, &placement) {
+                frame.render_widget(Paragraph::new(provider.fallback()), area);
+            }
+        }
+    }
+}
 fn field<'a>(v: &'a Value, name: &str) -> Result<&'a str, String> {
     v[name]
         .as_str()
@@ -1053,6 +1077,8 @@ fn run_ui(
     let mut auth: Option<crate::tui_cloud_auth::AuthHandle> = None;
     let mut screen = Screen::enter(true).map_err(|e| e.to_string())?;
     let mut local = crate::tui_local_view::LocalView::new();
+    let mut images = provider_images_enabled().then(crate::tui_images::TerminalImages::buffered);
+    let mut image_view = None;
     let mut tab = 2usize;
     let mut cloud_tab = 0usize;
     let mut tabs = [ratatui::layout::Rect::default(); 4];
@@ -1540,13 +1566,28 @@ fn run_ui(
         }
         terminal
             .draw(|f| {
+                let image_state = (tab, f.area());
+                if image_view != Some(image_state) {
+                    if let Some(images) = &mut images { images.invalidate(); }
+                    image_view = Some(image_state);
+                }
                 f.render_widget(Paragraph::new("").style(crate::tui_style::base()), f.area());
                 (|| {
                     let outer = crate::tui_style::page_areas(f.area());
                     (tabs, help_rect, mouse_rect, settings_rect) =
                         crate::tui_layout::navigation(f, outer[0], tab, screen.mouse_enabled());
                     if tab >= 2 {
+                        if images.is_some() && !help_open && !settings.open && login_target.is_none() {
+                            local.set_image_providers(&["codex", "claude", "claude code", "dsh", "deepseek", "agy", "antigravity"]);
+                        } else {
+                            local.set_image_providers(&[]);
+                        }
                         local.draw(f, outer[1]);
+                        if !help_open && !settings.open && login_target.is_none() {
+                            if let Some(images) = &mut images {
+                                draw_provider_images(f, images, local.visible_provider_slots());
+                            }
+                        }
                         return;
                     }
                     let cloud_parts = [ratatui::layout::Rect::default(), outer[1]];
@@ -2663,6 +2704,14 @@ fn execute(args: Vec<String>) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn image_policy_respects_terminal_and_no_color() {
+        assert!(super::image_policy(true, false, Some("xterm-256color")));
+        assert!(!super::image_policy(false, false, Some("xterm-256color")));
+        assert!(!super::image_policy(true, true, Some("xterm-256color")));
+        assert!(!super::image_policy(true, false, Some("dumb")));
+        assert!(!super::image_policy(true, false, None));
+    }
     use super::*;
     #[test]
     fn login_modal_keeps_workspace_mouse_rows_aligned_after_scroll() {

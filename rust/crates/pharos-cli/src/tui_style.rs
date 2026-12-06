@@ -184,7 +184,7 @@ pub(crate) fn content_panel(title: &str) -> Block<'_> {
     panel(title).style(base())
 }
 
-/// Inputs and modal windows retain an explicit boundary.
+/// Modal windows retain an explicit boundary.
 pub(crate) fn dialog(title: &str) -> Block<'_> {
     Block::default()
         .style(base())
@@ -198,7 +198,9 @@ pub(crate) fn dialog(title: &str) -> Block<'_> {
 }
 
 pub(crate) fn input_panel(title: &str) -> Block<'_> {
-    dialog(title)
+    // The composer is a solid surface with the same inset as transcript content.
+    // Keeping geometry shared also keeps mouse focus and IME caret coordinates aligned.
+    panel(title)
 }
 
 /// One shared page origin for all four sections, below the two-row navigation.

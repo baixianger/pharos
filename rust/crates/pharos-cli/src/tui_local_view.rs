@@ -2119,6 +2119,7 @@ impl LocalView {
             match event {
                 Event::Paste(text) if self.send_allowed && !self.pending_send => { let text = text.replace("\r\n", "\n"); if !text.chars().any(|c| c.is_control() && c != '\n' && c != '\t') && self.draft.len().saturating_add(text.len()) <= 16384 { self.draft.push_str(&text); } },
                 Event::Key(k) if k.kind == KeyEventKind::Press => match (k.code, k.modifiers) {
+                    (KeyCode::Tab, KeyModifiers::NONE) if self.send_allowed && !self.pending_send && self.draft.starts_with('/') => { if let Some(command)=self.options.complete_command(&self.draft) { self.draft=command; } },
                     (KeyCode::Esc | KeyCode::Tab, _) => self.composer_focus = false,
                     (KeyCode::Char('g'), KeyModifiers::CONTROL) => self.check_receipt(),
                     (KeyCode::Char('x'), KeyModifiers::CONTROL) if self.pending_send => {
@@ -2135,7 +2136,6 @@ impl LocalView {
                         } else if self.delivery_mode == "dormant" { self.dormant_consent = true; }
                         else { let transport = self.delivery_mode.clone(); self.submit_draft(&transport); }
                     },
-                    (KeyCode::Tab, KeyModifiers::NONE) if self.send_allowed && !self.pending_send && self.draft.starts_with('/') => { if let Some(command)=self.options.complete_command(&self.draft) { self.draft=command; } },
                     (KeyCode::Backspace, KeyModifiers::NONE) if self.send_allowed && !self.pending_send => { self.draft.pop(); },
                     (KeyCode::Char(c), mods) if self.send_allowed && !self.pending_send && !c.is_control() && !mods.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) && self.draft.len() + c.len_utf8() <= 16384 => self.draft.push(c),
                     _ => {}

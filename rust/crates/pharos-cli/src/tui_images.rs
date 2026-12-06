@@ -24,6 +24,23 @@ pub(crate) enum Provider {
     Antigravity,
 }
 impl Provider {
+    pub(crate) fn from_name(name: &str) -> Option<Self> {
+        match name.to_ascii_lowercase().as_str() {
+            "codex" => Some(Self::Codex),
+            "claude" | "claude code" => Some(Self::Claude),
+            "dsh" | "deepseek" => Some(Self::Dsh),
+            "agy" | "antigravity" => Some(Self::Antigravity),
+            _ => None,
+        }
+    }
+    pub(crate) fn fallback(self) -> &'static str {
+        match self {
+            Self::Codex => "CX",
+            Self::Claude => "CL",
+            Self::Dsh => "DS",
+            Self::Antigravity => "AG",
+        }
+    }
     fn png(self) -> &'static [u8] {
         match self {
             Self::Codex => include_bytes!("../assets/providers/codex-color.png"),
@@ -79,7 +96,7 @@ impl TerminalImages {
             if self.providers.len() >= MAX_PLACEMENTS {
                 return false;
             }
-            let Some(image) = self.load(provider.png()) else {
+            let Some(image) = self.load_logo(provider.png()) else {
                 return false;
             };
             self.providers.insert(key.clone(), image);
@@ -87,6 +104,10 @@ impl TerminalImages {
         let state = self.providers.get_mut(&key).expect("inserted above");
         frame.render_stateful_widget(StatefulImage::new().resize(Resize::Fit(None)), area, state);
         true
+    }
+    fn load_logo(&self, bytes: &[u8]) -> Option<StatefulProtocol> {
+        let image = image::load_from_memory(bytes).ok()?.thumbnail(64, 64);
+        Some(self.picker.new_resize_protocol(image))
     }
     /// Only call with bytes that the application has already authorized; never fetch a URL here.
     pub(crate) fn load(&self, bytes: &[u8]) -> Option<StatefulProtocol> {
@@ -162,6 +183,8 @@ mod tests {
         assert!(images.load(&[]).is_none());
         assert!(images.load(b"not an image").is_none());
         assert!(images.load(&vec![0; MAX_BYTES + 1]).is_none());
+        assert!(Provider::from_name("Claude Code").is_some());
+        assert!(Provider::from_name("Gemini").is_none());
     }
 
     #[test]

@@ -1853,6 +1853,194 @@
         ],
         "type": "object"
       },
+      "NodeSessionConfig": {
+        "properties": {
+          "capabilities": {
+            "type": "object"
+          },
+          "inputConfig": {
+            "$ref": "#/components/schemas/NodeSessionInputConfig"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "models": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "modes": {
+            "items": {
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "value": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "value",
+                "name"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "nativeCommands": {
+            "items": {
+              "properties": {
+                "description": {
+                  "type": "string"
+                },
+                "inputHint": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "name",
+                "description"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "readonly": {
+            "type": "boolean"
+          },
+          "sessionId": {
+            "type": "string"
+          },
+          "supported": {
+            "type": "boolean"
+          },
+          "supportedFields": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "sessionId",
+          "supported",
+          "supportedFields",
+          "models",
+          "modes",
+          "capabilities",
+          "readonly"
+        ],
+        "type": "object"
+      },
+      "NodeSessionInputConfig": {
+        "properties": {
+          "approvalPolicy": {
+            "$ref": "#/components/schemas/NodeSessionInputField"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/NodeSessionInputField"
+          },
+          "model": {
+            "$ref": "#/components/schemas/NodeSessionInputField"
+          },
+          "models": {
+            "items": {
+              "properties": {
+                "defaultReasoningEffort": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "id": {
+                  "type": "string"
+                },
+                "reasoningEfforts": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "id",
+                "reasoningEfforts",
+                "defaultReasoningEffort"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "reasoningEffort": {
+            "$ref": "#/components/schemas/NodeSessionInputField"
+          },
+          "sandbox": {
+            "$ref": "#/components/schemas/NodeSessionInputField"
+          }
+        },
+        "required": [
+          "model",
+          "reasoningEffort",
+          "approvalPolicy",
+          "sandbox",
+          "mode",
+          "models"
+        ],
+        "type": "object"
+      },
+      "NodeSessionInputField": {
+        "properties": {
+          "current": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "options": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "pending": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "scope": {
+            "enum": [
+              "nextTurn"
+            ],
+            "type": "string"
+          },
+          "writable": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "current",
+          "pending",
+          "options",
+          "writable",
+          "reason",
+          "scope"
+        ],
+        "type": "object"
+      },
       "NodeUpdateStatus": {
         "additionalProperties": false,
         "properties": {
@@ -8732,34 +8920,11 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "properties": {
-                    "nativeCommands": {
-                      "items": {
-                        "properties": {
-                          "description": {
-                            "type": "string"
-                          },
-                          "inputHint": {
-                            "type": "string"
-                          },
-                          "name": {
-                            "type": "string"
-                          }
-                        },
-                        "required": [
-                          "name",
-                          "description"
-                        ],
-                        "type": "object"
-                      },
-                      "type": "array"
-                    }
-                  },
-                  "type": "object"
+                  "$ref": "#/components/schemas/NodeSessionConfig"
                 }
               }
             },
-            "description": "SessionConfigView; absent nativeCommands means the provider has not supplied a live command catalog."
+            "description": "SessionConfigView"
           },
           "404": {
             "description": "sessionNotFound"
@@ -8782,8 +8947,45 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "mode": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "model": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "reasoningEffort": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeSessionConfig"
+                }
+              }
+            },
             "description": "SessionConfigView"
           },
           "400": {
@@ -10132,7 +10334,6 @@
           "content": {
             "application/json": {
               "schema": {
-                "additionalProperties": false,
                 "properties": {
                   "requestId": {
                     "type": [
