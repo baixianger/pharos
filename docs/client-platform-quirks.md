@@ -4,9 +4,9 @@ summary: Pharos shares one CLI/Node core; platform quirks cover install ownershi
 
 # Client platform quirks
 
-**Quirks** means platform-specific behavior that the local client must accommodate: paths, permissions, processes, installation and startup. This file records those constraints; release support still requires native acceptance. One core and version line serves every platform ([ADR-0023 §9](adr/0023-desktop-client-and-local-first-data-routing.md#9-三平台发布与非阻断升级提示2026-12-03-已接受待实现)).
+**Quirks** means platform-specific behavior that the local client must accommodate: paths, permissions, processes, installation and startup. This file records those constraints; release support still requires native acceptance. Agent protocol and Session ownership quirks are maintained separately in [Session access quirks](providers/session-access-quirks.md). One core and version line serves every platform ([ADR-0023 §9](adr/0023-desktop-client-and-local-first-data-routing.md#9-三平台发布与非阻断升级提示2026-12-03-已接受待实现)).
 
-Last checked: 2026-12-04. Public local-client release: 2.0.2, Apple Silicon macOS only. Linux and native Windows delivery remain in progress.
+Installation status refreshed 2026-12-06: public local-client release 2.0.8, Apple Silicon macOS. Platform-specific acceptance rows retain their dated source boundaries; Linux and native Windows release acceptance remain open. See [installation and upgrade](node-installation.md) for current commands.
 
 ## Shared installation and upgrade behavior
 
@@ -14,7 +14,7 @@ Last checked: 2026-12-04. Public local-client release: 2.0.2, Apple Silicon macO
 | --- | --- |
 | Multiple installation channels can coexist on PATH | Record the installation owner and stable executable entry point. Upgrade Homebrew through Homebrew; standalone installs through their own updater. Reject ambiguous ownership. |
 | Package installation is not account authorization | Package managers install without opening a login flow. Explicit `pharos-node setup` handles user sign-in, Node enrollment and background startup. |
-| Background Node can be executing work | An update notice must preserve stdout, JSON and exit status and must not pause current work. Apply only after explicit consent; defer while Node holds its runtime lease. The updater is currently in the work branch, not public 2.0.2. |
+| Background Node can be executing work | An update notice must preserve stdout, JSON and exit status and must not pause current work. Apply only after explicit consent; defer while Node holds its runtime lease. Public 2.0.8 applies upgrades with `pharos update --apply`; source `2388e62c` makes bare `pharos update` confirm and apply, but is not yet published. |
 | Node data outlives an installed package | Preserve identity, policies, execution records and project files across upgrades and service removal. Never create a replacement identity merely because the package version changed. |
 | Login startup differs from boot without login | Default to the user's account. Unattended operation requires separate configuration and acceptance; do not silently switch to root or LocalSystem. |
 
@@ -26,7 +26,7 @@ Last checked: 2026-12-04. Public local-client release: 2.0.2, Apple Silicon macO
 | Application Support paths contain spaces | Quote all paths and encode LaunchAgent XML values. Shell and Homebrew setup use the same private data root. |
 | Changing XDG_CONFIG_HOME also changes Homebrew's trust/config namespace | Set it only on Pharos subprocesses, never globally around `brew`. Regression: `Tests/Deployment/test_node_service_environment.py`. |
 | Homebrew may require Formula trust | Trust only `baixianger/pharos/pharos` when required, not the entire tap; never disable the trust check. Actual Homebrew 7.0.16 acceptance passed. |
-| Homebrew service labels vary by version | Acceptance observed `sh.brew.pharos`; older versions use `homebrew.mxcl.pharos`. The helper checks both before allowing shell setup; the label regression fails on the previous helper and passes on the corrected helper. This correction is not yet in public 2.0.2. |
+| Homebrew service labels vary by version | Acceptance observed `sh.brew.pharos`; older versions use `homebrew.mxcl.pharos`. The helper checks both before allowing shell setup; the label regression fails on the previous helper and passes on the corrected helper. That regression was found after 2.0.2; use the current installer, not the historical 2.0.2 helper. |
 | LaunchAgents start in a user login domain | Shell setup uses `gui/<uid>`; Homebrew delegates to `brew services`. Background survival and forced reconnect passed; physical logout/login was not exercised. |
 | Publisher signature and Apple notarization are separate from Pharos login | Release Mach-O files require Developer ID Application and Apple Accepted notarization. Shell/JS helpers use package checksums. No `.pkg`/`.dmg` claim. |
 | GUI services do not inherit an interactive shell setup | Persist a usable service PATH. JavaScript quota readers need Node.js; provider CLIs need their own installed binaries and accounts. |

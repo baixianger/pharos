@@ -97,12 +97,45 @@ pub fn openapi_json_for_profile(profile: OpenApiAuthProfile) -> serde_json::Valu
     kanban_openapi::install(&mut doc, profile);
     node_directory_resolve_schema::install(&mut doc);
     node_receipt_schema::install(&mut doc);
+    complete_local_session_contracts(&mut doc);
     node_ios_priority_openapi::install(&mut doc);
     node_lan_schema::install(&mut doc);
     node_update_schema::install(&mut doc);
     session_creation_schema::install(&mut doc, false);
     finalize(&mut doc);
     doc
+}
+
+fn complete_local_session_contracts(doc: &mut serde_json::Value) {
+    use serde_json::json;
+    let paths = [
+        ("/api/v1/sessions/{sessionId}/delivery-options", "get"),
+        ("/api/v1/sessions/{sessionId}/history-page", "get"),
+        ("/api/v1/sessions/{sessionId}/queue/native", "post"),
+        ("/api/v1/sessions/{sessionId}/queue/native/requests/{requestId}", "get"),
+        ("/api/v1/sessions/{sessionId}/messages/live", "post"),
+    ];
+    doc["paths"][paths[1].0]["get"]["responses"]["200"]["content"]["application/json"]["schema"]["properties"]["turns"]["items"] = json!({"$ref":"#/components/schemas/NodeReceiptTurn"});
+    doc["paths"][paths[4].0]["post"]["responses"]["200"]["content"] = json!({"application/json":{"schema":{"$ref":"#/components/schemas/NodeReceiptTurn"}}});
+    // SendSessionMessageRequest accepts unknown fields, unlike NativeQueueRequest.
+    doc["paths"][paths[4].0]["post"]["requestBody"]["content"]["application/json"]["schema"].as_object_mut().unwrap().remove("additionalProperties");
+    for (path, method) in paths {
+        let op = &mut doc["paths"][path][method];
+        op["x-pharos-schema-status"] = json!("complete");
+        op["x-pharos-role"] = json!("node");
+        op["security"] = json!([{"PharosOwnerBearer":[]}]);
+        for status in ["400", "401", "403", "404", "409", "502", "503"] {
+            if op["responses"].get(status).is_none() {
+                op["responses"][status] = json!({"description":"Request failed"});
+            }
+            op["responses"][status]["content"] = json!({"application/json":{"schema":{"$ref":"#/components/schemas/NodeReceiptError"}},"text/plain":{"schema":{"type":"string"}}});
+        }
+        op["responses"]["401"] = json!({"description":"Owner authentication required","content":{"application/json":{"schema":{"type":"object","required":["error"],"properties":{"error":{"type":"object","required":["code","message"],"properties":{"code":{"const":"unauthorized"},"message":{"type":"string"}}}}}}}});
+        if method == "post" {
+            op["responses"]["422"] = json!({"description":"Invalid JSON request body","content":{"text/plain":{"schema":{"type":"string"}}}});
+            op["responses"]["415"] = json!({"description":"Unsupported request content type","content":{"text/plain":{"schema":{"type":"string"}}}});
+        }
+    }
 }
 
 /// Separate Server role document; does not claim Node or combined routes.
@@ -190,6 +223,47 @@ fn router_served_openapi_operations() -> Vec<(&'static str, &'static str, serde_
                     "400": {"description": "invalidRequest (including ambiguous native identity)"},
                     "404": {"description": "sessionNotFound"},
                     "502": {"description": "unsupportedOperation (native transcript reading unsupported) or backendUnreachable"}
+                }
+            }),
+        ),
+        (
+            "/api/v1/sessions/{sessionId}/delivery-options",
+            "get",
+            serde_json::json!({"operationId":"sessionDeliveryOptions","parameters":[{"name":"sessionId","in":"path","required":true,"schema":{"type":"string"}}],"responses":{"200":{"description":"Owner-scoped delivery options","content":{"application/json":{"schema":{"type":"object","required":["sessionId","provider","mode","reason"],"properties":{"sessionId":{"type":"string"},"provider":{"type":"string"},"mode":{"enum":["live","nativeQueue","readOnly"]},"reason":{"type":["string","null"]}}}}}},"404":{"description":"sessionNotFound"}}}),
+        ),
+        (
+            "/api/v1/sessions/{sessionId}/queue/native",
+            "post",
+            serde_json::json!({"operationId":"enqueueNativeSessionMessage","description":"At most one native queue/add per scoped requestId. queued means accepted, not completed; unknown must not be replayed.","parameters":[{"name":"sessionId","in":"path","required":true,"schema":{"type":"string"}}],"requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","additionalProperties":false,"required":["text","requestId"],"properties":{"text":{"type":"string","maxLength":65536},"requestId":{"type":"string","maxLength":128}}}}}},"responses":{"200":{"description":"NativeQueueReceipt: queued or unknown","content":{"application/json":{"schema":{"type":"object","required":["sessionId","requestId","state","submissionId"],"properties":{"sessionId":{"type":"string"},"requestId":{"type":"string"},"state":{"enum":["queued","unknown"]},"submissionId":{"type":["string","null"]}}}}}},"400":{"description":"invalidRequest"},"409":{"description":"idempotencyConflict"},"502":{"description":"unsupportedOperation"}}}),
+        ),
+        (
+            "/api/v1/sessions/{sessionId}/queue/native/requests/{requestId}",
+            "get",
+            serde_json::json!({"operationId":"getNativeSessionQueueReceipt","parameters":[{"name":"sessionId","in":"path","required":true,"schema":{"type":"string"}},{"name":"requestId","in":"path","required":true,"schema":{"type":"string"}}],"responses":{"200":{"description":"NativeQueueReceipt: queued or unknown","content":{"application/json":{"schema":{"type":"object","required":["sessionId","requestId","state","submissionId"],"properties":{"sessionId":{"type":"string"},"requestId":{"type":"string"},"state":{"enum":["queued","unknown"]},"submissionId":{"type":["string","null"]}}}}}},"404":{"description":"receipt not found"}}}),
+        ),
+        (
+            "/api/v1/sessions/{sessionId}/messages/live",
+            "post",
+            serde_json::json!({"operationId":"sendLiveSessionMessage", "description":"Owner-only: sends only while this process still owns a live session; never revives it.",
+                "parameters":[{"name":"sessionId","in":"path","required":true,"schema":{"type":"string"}}],
+                "requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","additionalProperties":false,"required":["text"],"properties":{"text":{"type":"string"},"requestId":{"type":["string","null"]}}}}}},
+                "responses":{"200":{"description":"CanonicalTurn"},"400":{"description":"invalidRequest"},"404":{"description":"sessionNotFound"},"422":{"description":"invalid request body"},"502":{"description":"unsupportedOperation"},"503":{"description":"notDispatched or maintenance"}}
+            }),
+        ),
+        (
+            "/api/v1/sessions/{sessionId}/history-page",
+            "get",
+            serde_json::json!({
+                "operationId": "sessionHistoryPage",
+                "parameters": [
+                    {"name":"sessionId","in":"path","required":true,"schema":{"type":"string"}},
+                    {"name":"cursor","in":"query","required":false,"schema":{"type":"string","maxLength":4096}},
+                    {"name":"limit","in":"query","required":false,"schema":{"type":"integer","minimum":1,"maximum":100,"default":30}}
+                ],
+                "responses": {
+                    "200": {"description":"Owner-local chronological history page; nextCursor reads older turns. Native Codex projects user and assistant text only; empty createdAt and turnNumber 0 mean unavailable.", "content":{"application/json":{"schema":{"type":"object","required":["turns","nextCursor","capabilities"],"properties":{"turns":{"type":"array","items":{"type":"object"}},"nextCursor":{"type":["string","null"]},"capabilities":{"type":"object","required":["readHistory","sendMessage"],"properties":{"readHistory":{"type":"boolean"},"sendMessage":{"type":"boolean"}}}}}}}},
+                    "400": {"description":"invalidRequest"}, "404": {"description":"sessionNotFound"},
+                    "502": {"description":"unsupportedOperation"}
                 }
             }),
         ),

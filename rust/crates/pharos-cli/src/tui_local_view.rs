@@ -5,7 +5,8 @@ use crate::tui_local_node::{LocalInventory, LocalNode, SessionRow};
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
 use ratatui::{
     layout::{Constraint, Layout, Position, Rect},
-    widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap},
+    style::Modifier,
+    widgets::{List, ListItem, ListState, Paragraph, Wrap},
 };
 use std::{sync::mpsc, thread};
 pub(crate) use tui_session_create::RemoteCreateAction;
@@ -41,12 +42,22 @@ enum LanReply {
 enum Command {
     Inventory(u64),
     Usage(u64, bool),
-    History(u64, String),
+    History(u64, String, Option<String>),
+    Send(u64, String, String, String, String),
+    DeliveryOptions(u64, String),
+    Receipt(u64, String),
+    Pending(u64),
+    Forget(u64, [String; 4]),
 }
 enum Reply {
     Inventory(u64, Result<LocalInventory, String>),
     Usage(u64, Result<(serde_json::Value, serde_json::Value), String>),
-    History(u64, Result<serde_json::Value, String>),
+    History(u64, Option<String>, Result<serde_json::Value, String>),
+    Send(u64, Result<serde_json::Value, (bool, String)>),
+    DeliveryOptions(u64, String, Result<serde_json::Value, String>),
+    Receipt(u64, Result<serde_json::Value, String>),
+    Pending(u64, Result<Option<serde_json::Value>, String>),
+    Forget(u64, Result<(), String>),
 }
 fn parse_lan_peers(v: serde_json::Value) -> Result<Vec<String>, String> {
     if v["source"] != "lan" {
@@ -87,8 +98,39 @@ fn session_icon(provider: &str) -> &'static str {
         "grokbot" => "✕", "opencode" => "□", _ => "·",
     }
 }
+fn truncate_line(value: &str, width: usize) -> String {
+    let value = single_line(value);
+    if ratatui::text::Span::raw(value.clone()).width() <= width { return value; }
+    if width == 0 { return String::new(); }
+    let mut out = String::new();
+    let mut used = 0;
+    for c in value.chars() {
+        let n = ratatui::text::Span::raw(c.to_string()).width();
+        if used + n > width - 1 { break; }
+        out.push(c); used += n;
+    }
+    out.push('…'); out
+}
+fn draft_lines(text: &str, width: usize) -> (Vec<String>, usize) {
+    let width = width.max(1);
+    let mut lines = vec![String::new()];
+    let mut column = 0;
+    for c in text.chars() {
+        if c == '\n' { lines.push(String::new()); column = 0; continue; }
+        let n = ratatui::text::Span::raw(c.to_string()).width();
+        if column + n > width || (column == width && n > 0) { lines.push(String::new()); column = 0; }
+        if n <= width { lines.last_mut().unwrap().push(c); column += n; }
+    }
+    if column == width { lines.push(String::new()); column = 0; }
+    (lines, column)
+}
+fn project_label(path: &str) -> &str {
+    let trimmed = path.trim_end_matches(['/', '\\']);
+    trimmed.rsplit(['/', '\\']).next().filter(|name| !name.is_empty()).unwrap_or(path)
+}
 fn session_label(row: &SessionRow, selected: bool, width: usize) -> String {
-    let prefix = format!("{} {} ", if selected { "›" } else { " " }, session_icon(&row.provider));
+    let provider = match row.provider.to_ascii_lowercase().as_str() { "codex" => "Codex", "claude" => "Claude", "gemini" | "gemini-cli" | "agy" | "antigravity" => "Gemini", "cursor" | "cursor-acp" => "Cursor", "dsh" => "DSH", "acp" => "ACP", "grokbot" => "Grok", "opencode" => "OpenCode", _ => "Agent" };
+    let prefix = format!("{} {} {} ", if selected { "›" } else { " " }, session_icon(&row.provider), provider);
     let prefix_width = ratatui::text::Span::raw(prefix.clone()).width();
     if prefix_width > width {
         let mut out = String::new();
@@ -127,6 +169,23 @@ fn visible_rows<'a>(rows: &'a [SessionRow], query: &str, recent: bool) -> Vec<&'
     let query = query.to_lowercase();
     rows.into_iter().filter(|r| query.is_empty() || format!("{} {} {}", r.title, r.project, r.provider).to_lowercase().contains(&query)).collect()
 }
+
+#[derive(Clone)]
+enum SessionItem<'a> { Project(String), Row(&'a SessionRow) }
+fn grouped_rows<'a>(rows: Vec<&'a SessionRow>, collapsed: &std::collections::HashSet<String>) -> Vec<SessionItem<'a>> {
+    let mut groups: Vec<(String, Vec<&SessionRow>)> = Vec::new();
+    for row in rows {
+        let name = if row.project.trim().is_empty() { "Other".to_string() } else { single_line(&row.project) };
+        if let Some((_, entries)) = groups.iter_mut().find(|(project, _)| *project == name) { entries.push(row); }
+        else { groups.push((name, vec![row])); }
+    }
+    let mut out = Vec::new();
+    for (name, rows) in groups {
+        out.push(SessionItem::Project(name.clone()));
+        if !collapsed.contains(&name) { out.extend(rows.into_iter().map(SessionItem::Row)); }
+    }
+    out
+}
 fn list_hit(area: Rect, offset: usize, position: Position, count: usize) -> Option<usize> {
     let inner = area.inner(ratatui::layout::Margin::new(1, 1));
     if !inner.contains(position) {
@@ -135,15 +194,21 @@ fn list_hit(area: Rect, offset: usize, position: Position, count: usize) -> Opti
     let index = offset.checked_add(usize::from(position.y - inner.y))?;
     (index < count).then_some(index)
 }
+fn prepend_history(mut older: Vec<serde_json::Value>, current: &mut Vec<serde_json::Value>) -> Vec<serde_json::Value> {
+    older.retain(|v| !current.iter().any(|old| old["turnId"] == v["turnId"]));
+    older.append(current);
+    older
+}
 fn history(value: &serde_json::Value) -> Result<String, String> {
     let turns = value.as_array().ok_or("Invalid Session history")?;
     let mut lines = Vec::new();
     for turn in turns {
-        if let Some(parts) = turn["parts"].as_array() {
+        if let Some(parts) = turn["parts"].as_array().filter(|parts| !parts.is_empty()) {
             for part in parts {
                 let kind = part["type"].as_str().unwrap_or("");
                 if let Some(text) = part["text"].as_str() {
-                    lines.push(format!("{}: {}", safe(kind), safe(text)));
+                    let role = match kind { "userText" => "You", "text" => "Agent", "reasoning" => "Thinking", _ => kind };
+                    lines.push(format!("{}: {}", safe(role), safe(text)));
                 } else if kind == "toolCall" {
                     lines.push(format!(
                         "Tool: {}",
@@ -191,7 +256,7 @@ mod tests {
     #[test]
     fn session_row_is_single_line_and_truncated_to_terminal_width() {
         let row = SessionRow { id:"x".into(), title:"中文标题 and an exceptionally long English title".into(), project:String::new(), provider:"codex".into(), updated_at:String::new() };
-        for width in [9usize, 26] {
+        for width in [14usize, 26] {
             let label = session_label(&row, true, width);
             assert!(ratatui::text::Span::raw(label.clone()).width() <= width);
             assert!(label.starts_with("› ◇ ") && label.ends_with('…'));
@@ -206,27 +271,44 @@ mod tests {
         }
         assert_eq!(session_icon("unrecognized"), "·");
     }
-    #[test]
-    fn machine_mouse_scroll_and_refresh_use_machine_state() {
+    fn test_view() -> (LocalView, mpsc::Receiver<Command>, mpsc::Sender<Reply>, mpsc::Sender<LanReply>) {
         let (work, commands) = mpsc::channel();
-        let (_, replies) = mpsc::channel();
+        let (reply_tx, replies) = mpsc::channel();
         let (lan_tx, lan_rx) = mpsc::channel();
-        let mut view = LocalView {
+        let view = LocalView {
             work,
             replies,
             inventory: None,
             local_machine_id: None,
+            local_machine_name: None,
             reopen_create: false,
             selected: 0,
+            collapsed_projects: std::collections::HashSet::new(),
             query: String::new(),
             searching: false,
             body: String::new(),
+            machine_usage: None,
             machine_body: (0..40).map(|i| format!("Line {i}\n")).collect(),
             generation: 0,
             scroll: 7,
             list: ListState::default(),
             rects: [Rect::default(); 3],
             history_rect: Rect::default(),
+            opened_session: None,
+            opened_title: String::new(),
+            history_turns: Vec::new(),
+            history_cursor: None,
+            history_loading: false,
+            history_bottom: 0,
+            send_allowed: false,
+            delivery_mode: "readOnly".into(),
+            composer_focus: false,
+            composer_rect: Rect::default(),
+            draft: String::new(),
+            pending_send: false,
+            pending_status: String::new(),
+            forget_scope: None,
+            forget_armed: false,
             refresh_rect: Rect::default(),
             machine_scroll: 0,
             machine: true,
@@ -245,6 +327,11 @@ mod tests {
             picker_rect: Rect::default(),
             picker_offset: 0,
             node_rect: Rect::default(),
+            machine_list_rect: Rect::default(),
+            machine_list: ListState::default(),
+            machine_cursor: 0,
+            machine_focus: true,
+            picker_selected: 0,
             remote_cursor: None,
             remote_loading: false,
             create: tui_session_create::SessionCreate::new(),
@@ -253,12 +340,108 @@ mod tests {
             load_more_rect: Rect::default(),
             action: None,
         };
+        (view, commands, reply_tx, lan_tx)
+    }
+    #[test]
+    fn composer_and_forget_confirmation_preserve_draft() {
+        let (mut view, commands, reply_tx, _) = test_view();
+        view.machine = false;
+        view.send_allowed = true;
+        view.handle(&Event::Key(crossterm::event::KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE)));
+        assert!(view.composer_focus && !view.help_shortcut_allowed());
+        view.handle(&Event::Key(crossterm::event::KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE)));
+        view.handle(&Event::Paste("/ draft".into()));
+        assert_eq!(view.draft, "?/ draft");
+        let mut visual = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        view.draft = "alpha\nbeta".into();
+        visual.draw(|f| view.draw(f, f.area())).unwrap();
+        let cells = visual.backend().buffer();
+        let row_text = |y: u16| (0..80).map(|x| cells[(x,y)].symbol()).collect::<String>();
+        assert!(row_text(view.composer_rect.y + 1).contains("alpha"));
+        assert!(row_text(view.composer_rect.y + 2).contains("beta"));
+        assert_eq!(visual.backend().cursor_position(), Position::new(view.composer_rect.x + 5, view.composer_rect.y + 2));
+        let (lines, col) = draft_lines("中a文", 3);
+        assert_eq!(lines, ["中a", "文"]); assert_eq!(col, 2);
+        view.draft = "?/ draft".into();
+        view.pending_send = true;
+        let forget = Event::Key(crossterm::event::KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL));
+        view.handle(&forget); assert!(commands.try_recv().is_err());
+        reply_tx.send(Reply::Receipt(view.generation, Ok(serde_json::json!({"receipt":{"state":"not_found"},"pending":{"machineId":"local","sessionId":"s","requestId":"r"}})))).unwrap();
+        view.update();
+        view.handle(&forget); assert!(commands.try_recv().is_err());
+        view.cancel_pending_forget();
+        view.handle(&forget); assert!(commands.try_recv().is_err());
+        view.handle(&forget);
+        assert!(matches!(commands.try_recv(), Ok(Command::Forget(_, scope)) if scope == ["local", "s", "r", "live"]));
+        assert_eq!(view.draft, "?/ draft");
+        view.pending_send = false;
+        view.handle(&Event::Key(crossterm::event::KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)));
+        assert!(!view.composer_focus && view.help_shortcut_allowed());
+        view.pick(0);
+        assert_eq!(view.draft, "?/ draft");
+        assert!(view.pending_status.contains("draft"));
+    }
+    #[test]
+    fn native_queue_options_are_independent_of_history_and_receipt_is_not_completion() {
+        let (mut view, _commands, replies, _) = test_view();
+        view.machine = false;
+        view.opened_session = Some("session-1".into());
+        view.generation = 4;
+        replies.send(Reply::History(4, None, Err("history unavailable".into()))).unwrap();
+        replies.send(Reply::DeliveryOptions(4, "session-1".into(), Ok(serde_json::json!({"sessionId":"session-1","provider":"codex","mode":"nativeQueue","reason":null})))).unwrap();
+        view.update();
+        assert!(view.send_allowed); assert_eq!(view.delivery_mode, "nativeQueue");
+        assert!(view.body.contains("History unavailable"));
+        replies.send(Reply::DeliveryOptions(3, "session-1".into(), Ok(serde_json::json!({"sessionId":"session-1","provider":"codex","mode":"live"})))).unwrap();
+        view.update(); assert_eq!(view.delivery_mode, "nativeQueue");
+        view.pending_send = true; view.draft = "queued text".into();
+        replies.send(Reply::Receipt(4, Ok(serde_json::json!({"receipt":{"state":"queued"},"pending":{"sessionId":"session-1","text":"queued text","transport":"nativeQueue"}})))).unwrap();
+        view.update(); assert!(!view.pending_send && view.draft.is_empty());
+        assert!(view.pending_status.contains("Queued")); assert!(!view.pending_status.contains("complete"));
+    }
+    #[test]
+    fn older_history_supports_scroll_and_click_without_duplicate_request() {
+        let (mut view, commands, _, _) = test_view();
+        view.machine = false;
+        view.opened_session = Some("session-1".into());
+        view.history_cursor = Some("older".into());
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        terminal.draw(|f| view.draw(f, f.area())).unwrap();
+        view.history_bottom = 0;
+        view.handle(&Event::Mouse(crossterm::event::MouseEvent { kind: MouseEventKind::ScrollUp, column: view.history_rect.x + 1, row: view.history_rect.y + 1, modifiers: KeyModifiers::NONE }));
+        assert!(matches!(commands.try_recv(), Ok(Command::History(_, ref id, Some(ref cursor))) if id == "session-1" && cursor == "older"));
+        view.handle(&Event::Mouse(crossterm::event::MouseEvent { kind: MouseEventKind::ScrollUp, column: view.history_rect.x + 1, row: view.history_rect.y + 1, modifiers: KeyModifiers::NONE }));
+        assert!(commands.try_recv().is_err());
+        view.history_loading = false;
+        view.handle(&Event::Mouse(crossterm::event::MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column: view.load_more_rect.x, row: view.load_more_rect.y, modifiers: KeyModifiers::NONE }));
+        assert!(matches!(commands.try_recv(), Ok(Command::History(_, _, Some(_)))));
+        view.history_loading = false;
+        view.history_cursor = None;
+        view.send_allowed = false;
+    }
+    #[test]
+    fn machine_mouse_scroll_and_refresh_use_machine_state() {
+        let (mut view, commands, _, lan_tx) = test_view();
         let backend = ratatui::backend::TestBackend::new(40, 8);
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
         terminal.draw(|f| view.draw(f, f.area())).unwrap();
+        view.handle(&Event::Key(crossterm::event::KeyEvent::new(KeyCode::Down, KeyModifiers::NONE)));
+        assert_eq!(view.machine_cursor, 1);
+        view.handle(&Event::Key(crossterm::event::KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE)));
+        assert!(!view.machine_focus);
+        view.handle(&Event::Key(crossterm::event::KeyEvent::new(KeyCode::Up, KeyModifiers::NONE)));
+        assert_eq!(view.machine_cursor, 1);
+        view.handle(&Event::Key(crossterm::event::KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE)));
+        view.handle(&Event::Key(crossterm::event::KeyEvent::new(KeyCode::Home, KeyModifiers::NONE)));
+        assert_eq!(view.machine_cursor, 0);
+        view.open_picker();
+        view.handle(&Event::Key(crossterm::event::KeyEvent::new(KeyCode::Down, KeyModifiers::NONE)));
+        assert_eq!(view.picker_selected, 1);
+        view.handle(&Event::Key(crossterm::event::KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)));
+        assert!(matches!(view.action.take(), Some(LocalAction::NeedCloud)));
         let event = Event::Mouse(crossterm::event::MouseEvent {
             kind: MouseEventKind::ScrollDown,
-            column: 2,
+            column: view.history_rect.x + 1,
             row: 4,
             modifiers: KeyModifiers::NONE,
         });
@@ -270,7 +453,10 @@ mod tests {
         view.handle(&Event::Key(crossterm::event::KeyEvent::new(KeyCode::Char('o'), KeyModifiers::NONE)));
         assert!(view.machine && !view.machine_sessions);
         while commands.try_recv().is_ok() {}
+        view.machine_usage = Some(vec![crate::tui_machine::UsageRow::Metric { label: "CPU".into(), ratio: 0.42, value: "42.0%".into() }]);
         terminal.draw(|f| view.draw(f, f.area())).unwrap();
+        let shown: String = terminal.backend().buffer().content().iter().map(|cell| cell.symbol()).collect();
+        assert!(shown.contains("42.0%"));
         let refresh = Event::Mouse(crossterm::event::MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),
             column: view.refresh_rect.x,
@@ -278,6 +464,7 @@ mod tests {
             modifiers: KeyModifiers::NONE,
         });
         view.handle(&refresh);
+        assert!(view.machine_usage.is_none());
         assert!(matches!(commands.try_recv(), Ok(Command::Usage(_, true))));
         view.set_route(MachineRoute::Server("node-a".into()));
         view.generation = 7;
@@ -398,6 +585,12 @@ mod tests {
         assert_eq!(single_line("a\nb\tc\u{202e}中"), "abc中");
     }
     #[test]
+    fn earlier_history_merges_in_order_without_duplicate_turns() {
+        let mut current = vec![serde_json::json!({"turnId":"2"}), serde_json::json!({"turnId":"3"})];
+        let merged = prepend_history(vec![serde_json::json!({"turnId":"1"}), serde_json::json!({"turnId":"2"})], &mut current);
+        assert_eq!(merged.iter().map(|v| v["turnId"].as_str().unwrap()).collect::<Vec<_>>(), ["1", "2", "3"]);
+    }
+    #[test]
     fn history_shows_only_reported_context_and_sanitizes_controls() {
         let turns = serde_json::json!([{"parts": [
             {"type":"userText", "text":"hello\u{1b}[2J"},
@@ -413,6 +606,36 @@ mod tests {
                 .unwrap()
                 .contains("Context:")
         );
+    }
+    #[test]
+    fn project_labels_use_basename_without_merging_paths() {
+        assert_eq!(project_label("/Users/pai/project/"), "project");
+        assert_eq!(project_label(r"C:\work\project\"), "project");
+        assert_eq!(project_label("Other"), "Other");
+        let rows = vec![
+            SessionRow { id: "1".into(), title: "A".into(), project: "/a/shared".into(), provider: "codex".into(), updated_at: String::new() },
+            SessionRow { id: "2".into(), title: "B".into(), project: "/b/shared".into(), provider: "codex".into(), updated_at: String::new() },
+        ];
+        let mut closed = std::collections::HashSet::new();
+        closed.insert("/a/shared".to_string());
+        let list = grouped_rows(rows.iter().collect(), &closed);
+        assert!(matches!(&list[0], SessionItem::Project(path) if path == "/a/shared"));
+        assert!(matches!(&list[1], SessionItem::Project(path) if path == "/b/shared"));
+        assert!(matches!(&list[2], SessionItem::Row(row) if row.id == "2"));
+    }
+    #[test]
+    fn grouped_projects_map_header_and_rows_when_collapsed() {
+        let rows = vec![SessionRow { id: "1".into(), title: "First".into(), project: "项目 A".into(), provider: "codex".into(), updated_at: String::new() }, SessionRow { id: "2".into(), title: "Second".into(), project: "项目 B".into(), provider: "claude".into(), updated_at: String::new() }];
+        let mut closed = std::collections::HashSet::new();
+        let list = grouped_rows(rows.iter().collect(), &closed);
+        assert!(matches!(&list[0], SessionItem::Project(name) if name == "项目 A"));
+        assert!(matches!(&list[1], SessionItem::Row(row) if row.id == "1"));
+        closed.insert("项目 A".into());
+        let list = grouped_rows(rows.iter().collect(), &closed);
+        assert!(matches!(&list[1], SessionItem::Project(name) if name == "项目 B"));
+        assert!(matches!(&list[2], SessionItem::Row(row) if row.id == "2"));
+        assert!(session_label(&rows[0], false, 24).contains("Codex"));
+        assert_eq!(truncate_line("项目 ABCDEFG", 7), "项目 A…");
     }
     #[test]
     fn list_hits_respect_borders_offsets_and_narrow_windows() {
@@ -467,17 +690,35 @@ pub(crate) struct LocalView {
     replies: mpsc::Receiver<Reply>,
     inventory: Option<LocalInventory>,
     local_machine_id: Option<String>,
+    local_machine_name: Option<String>,
     reopen_create: bool,
     selected: usize,
+    collapsed_projects: std::collections::HashSet<String>,
     query: String,
     searching: bool,
     body: String,
     machine_body: String,
+    machine_usage: Option<Vec<crate::tui_machine::UsageRow>>,
     generation: u64,
     scroll: u16,
     list: ListState,
     rects: [Rect; 3],
     history_rect: Rect,
+    opened_session: Option<String>,
+    opened_title: String,
+    history_turns: Vec<serde_json::Value>,
+    history_cursor: Option<String>,
+    history_loading: bool,
+    history_bottom: u16,
+    send_allowed: bool,
+    delivery_mode: String,
+    composer_focus: bool,
+    composer_rect: Rect,
+    draft: String,
+    pending_send: bool,
+    pending_status: String,
+    forget_scope: Option<[String; 4]>,
+    forget_armed: bool,
     refresh_rect: Rect,
     machine_scroll: u16,
     pub(crate) machine: bool,
@@ -496,6 +737,11 @@ pub(crate) struct LocalView {
     picker_rect: Rect,
     picker_offset: usize,
     node_rect: Rect,
+    machine_list_rect: Rect,
+    machine_list: ListState,
+    machine_cursor: usize,
+    machine_focus: bool,
+    picker_selected: usize,
     remote_cursor: Option<String>,
     remote_loading: bool,
     create: tui_session_create::SessionCreate,
@@ -552,9 +798,15 @@ impl LocalView {
                         let _ =
                             sender.send(Reply::Inventory(g, result.and_then(|n| n.inventory())));
                     }
-                    Command::History(g, id) => {
-                        let _ = sender.send(Reply::History(g, result.and_then(|n| n.history(&id))));
+                    Command::History(g, id, cursor) => {
+                        let page = result.and_then(|n| n.history_page(&id, cursor.as_deref()));
+                        let _ = sender.send(Reply::History(g, cursor, page));
                     }
+                    Command::Send(g, machine, id, text, transport) => { let response = result.map_err(|e| (false, e)).and_then(|n| n.send_once(&machine, &id, &text, &transport)); let _ = sender.send(Reply::Send(g, response)); }
+                    Command::DeliveryOptions(g, id) => { let response = result.and_then(|n| n.delivery_options(&id)); let _ = sender.send(Reply::DeliveryOptions(g, id, response)); }
+                    Command::Receipt(g, machine) => { let response = result.and_then(|n| n.pending_receipt(&machine)); let _ = sender.send(Reply::Receipt(g, response)); }
+                    Command::Pending(g) => { let response = result.and_then(|n| n.pending()); let _ = sender.send(Reply::Pending(g, response)); }
+                    Command::Forget(g, scope) => { let response = result.and_then(|n| n.forget_pending(&scope)); let _ = sender.send(Reply::Forget(g, response)); }
                     Command::Usage(g, refresh) => {
                         let _ = sender.send(Reply::Usage(
                             g,
@@ -570,17 +822,35 @@ impl LocalView {
             replies,
             inventory: None,
             local_machine_id: None,
+            local_machine_name: None,
             reopen_create: false,
             selected: 0,
+            collapsed_projects: std::collections::HashSet::new(),
             query: String::new(),
             searching: false,
             body: "Loading local Node…".into(),
             machine_body: "Loading local Machine…".into(),
+            machine_usage: None,
             generation: 0,
             scroll: 0,
             list: ListState::default(),
             rects: [Rect::default(); 3],
             history_rect: Rect::default(),
+            opened_session: None,
+            opened_title: String::new(),
+            history_turns: Vec::new(),
+            history_cursor: None,
+            history_loading: false,
+            history_bottom: 0,
+            send_allowed: false,
+            delivery_mode: "readOnly".into(),
+            composer_focus: false,
+            composer_rect: Rect::default(),
+            draft: String::new(),
+            pending_send: false,
+            pending_status: String::new(),
+            forget_scope: None,
+            forget_armed: false,
             refresh_rect: Rect::default(),
             machine_scroll: 0,
             machine: false,
@@ -599,6 +869,11 @@ impl LocalView {
             picker_rect: Rect::default(),
             picker_offset: 0,
             node_rect: Rect::default(),
+            machine_list_rect: Rect::default(),
+            machine_list: ListState::default(),
+            machine_cursor: 0,
+            machine_focus: true,
+            picker_selected: 0,
             remote_cursor: None,
             remote_loading: false,
             create: tui_session_create::SessionCreate::new(),
@@ -655,14 +930,18 @@ impl LocalView {
             .is_err()
         {
             match kind {
-                LanKind::Usage => self.machine_body = "LAN busy · retry".into(),
+                LanKind::Usage => { self.machine_usage = None; self.machine_body = "LAN busy · retry".into(); },
                 _ => self.body = "LAN busy · retry".into(),
             }
         }
     }
+    pub(crate) fn help_shortcut_allowed(&self) -> bool {
+        !self.picker && !self.searching && !self.create.visible && !self.composer_focus
+    }
     pub(crate) fn open_picker(&mut self) {
         self.picker = true;
         self.picker_offset = 0;
+        self.picker_selected = 0;
         self.discover_lan();
     }
     pub(crate) fn remote_inventory(
@@ -716,10 +995,15 @@ impl LocalView {
                     }
                     self.body = status.join("\n");
                     if let Some(id) = self.created_session.take() {
+                        self.query.clear();
+                        if let Some(row) = self.inventory.as_ref().and_then(|v| v.rows.iter().find(|row| row.id == id)) {
+                            let project = if row.project.trim().is_empty() { "Other".to_string() } else { single_line(&row.project) };
+                            self.collapsed_projects.remove(&project);
+                        }
                         if let Some(index) = self
                             .inventory
                             .as_ref()
-                            .and_then(|v| v.rows.iter().position(|row| row.id == id))
+                            .and_then(|v| grouped_rows(visible_rows(&v.rows, &self.query, !self.machine_sessions), &self.collapsed_projects).iter().position(|item| matches!(item, SessionItem::Row(row) if row.id == id)))
                         {
                             self.selected = index;
                             self.open_selected();
@@ -760,12 +1044,13 @@ impl LocalView {
             && self.remote.as_deref() == Some(node)
             && self.generation == g
         {
-            self.machine_body = match result {
-                Ok(v) => crate::tui_machine::usage_lines(node, &v)
-                    .map(|v| v.join("\n"))
-                    .unwrap_or_else(|e| safe(&e)),
-                Err(e) => format!("Usage unavailable: {}", safe(&e)),
-            };
+            self.set_usage(result.and_then(|v| crate::tui_machine::usage_rows(node, &v)), "Usage unavailable");
+        }
+    }
+    fn set_usage(&mut self, result: Result<Vec<crate::tui_machine::UsageRow>, String>, failure: &str) {
+        match result {
+            Ok(rows) => { self.machine_usage = Some(rows); self.machine_body.clear(); }
+            Err(error) => { self.machine_usage = None; self.machine_body = format!("{failure}: {}", safe(&error)); }
         }
     }
     fn open_create(&mut self) {
@@ -789,6 +1074,8 @@ impl LocalView {
         self.create.open(host, label, local, remote);
     }
     fn pick(&mut self, index: usize) {
+        if !self.draft.is_empty() || self.pending_send { self.pending_status = "Finish or inspect Session draft first".into(); return; }
+        self.picker_offset = 0;
         let server_start = 1 + self.lan_peers.len();
         if index >= server_start + self.nodes.len() {
             if !self.nodes_loaded && index == server_start + self.nodes.len() {
@@ -799,6 +1086,13 @@ impl LocalView {
         }
         self.picker = false;
         self.create.invalidate();
+        self.opened_session = None;
+        self.opened_title.clear();
+        self.history_turns.clear();
+        self.history_cursor = None;
+        self.send_allowed = false;
+        self.delivery_mode = "readOnly".into();
+        self.composer_focus = false;
         self.generation += 1;
         self.remote_cursor = None;
         self.remote_loading = false;
@@ -809,6 +1103,7 @@ impl LocalView {
         self.machine_scroll = 0;
         self.inventory = None;
         self.body = "Loading Sessions…".into();
+        self.machine_usage = None;
         self.machine_body = "Loading Machine…".into();
         if index == 0 {
             self.set_route(MachineRoute::Local);
@@ -847,6 +1142,7 @@ impl LocalView {
         self.machine_sessions = false;
         self.machine = true;
         self.generation += 1;
+        self.machine_usage = None;
         self.machine_body = "Loading Machine…".into();
         self.machine_scroll = 0;
         if let MachineRoute::Lan(id) = &self.route {
@@ -882,14 +1178,35 @@ impl LocalView {
             self.body = "Select a Session".into();
         }
     }
+    fn load_older(&mut self) {
+        if !self.history_loading && self.route == MachineRoute::Local {
+            if let (Some(id), Some(cursor)) = (self.opened_session.clone(), self.history_cursor.clone()) {
+                self.history_loading = true;
+                let _ = self.work.send(Command::History(self.generation, id, Some(cursor)));
+            }
+        }
+    }
     fn open_selected(&mut self) {
+        if !self.draft.is_empty() || self.pending_send { self.pending_status = "Finish or inspect Session draft first".into(); return; }
+        let project = self.inventory.as_ref().and_then(|v| match grouped_rows(visible_rows(&v.rows, &self.query, !self.machine_sessions), &self.collapsed_projects).get(self.selected) { Some(SessionItem::Project(name)) => Some(name.clone()), _ => None });
+        if let Some(name) = project {
+            if !self.collapsed_projects.remove(&name) { self.collapsed_projects.insert(name); }
+            return;
+        }
         if let Some(row) = self
             .inventory
             .as_ref()
-            .and_then(|v| visible_rows(&v.rows, &self.query, !self.machine_sessions).get(self.selected).copied())
+            .and_then(|v| match grouped_rows(visible_rows(&v.rows, &self.query, !self.machine_sessions), &self.collapsed_projects).get(self.selected) { Some(SessionItem::Row(row)) => Some(*row), _ => None })
         {
             self.generation += 1;
             self.remote_loading = false;
+            self.opened_session = Some(row.id.clone());
+            self.opened_title = format!("{} · {}", single_line(&row.title), single_line(&row.provider));
+            self.history_turns.clear();
+            self.history_cursor = None;
+            self.send_allowed = false;
+            self.delivery_mode = "readOnly".into();
+            self.history_loading = true;
             self.body = "Loading history…".into();
             if let MachineRoute::Lan(id) = &self.route {
                 self.lan_request(
@@ -907,7 +1224,10 @@ impl LocalView {
             } else {
                 let _ = self
                     .work
-                    .send(Command::History(self.generation, row.id.clone()));
+                    .send(Command::History(self.generation, row.id.clone(), None));
+                self.pending_send = true;
+                let _ = self.work.send(Command::Pending(self.generation));
+                let _ = self.work.send(Command::DeliveryOptions(self.generation, row.id.clone()));
             }
         }
     }
@@ -992,14 +1312,10 @@ impl LocalView {
                 LanReply::Usage(id, g, result)
                     if self.route == MachineRoute::Lan(id.clone()) && self.generation == g =>
                 {
-                    self.machine_body = result
-                        .and_then(|v| {
-                            if v["source"] != "lan" || v["serverNodeId"] != id {
-                                return Err("Invalid LAN identity".into());
-                            }
-                            crate::tui_machine::usage_lines(&id, &v).map(|v| v.join("\n"))
-                        })
-                        .unwrap_or_else(|e| format!("LAN usage unavailable: {}", safe(&e)));
+                    self.set_usage(result.and_then(|v| {
+                        if v["source"] != "lan" || v["serverNodeId"] != id { return Err("Invalid LAN identity".into()); }
+                        crate::tui_machine::usage_rows(&id, &v)
+                    }), "LAN usage unavailable");
                 }
                 LanReply::History(id, g, result)
                     if self.route == MachineRoute::Lan(id.clone()) && self.generation == g =>
@@ -1024,13 +1340,19 @@ impl LocalView {
                     }
                     .into();
                     self.local_machine_id = Some(v.machine_id.clone());
+                    self.local_machine_name = Some(v.machine_name.clone());
                     self.inventory = Some(v);
                     self.selected = 0;
                     if let Some(id) = self.created_session.take() {
+                        self.query.clear();
+                        if let Some(row) = self.inventory.as_ref().and_then(|v| v.rows.iter().find(|row| row.id == id)) {
+                            let project = if row.project.trim().is_empty() { "Other".to_string() } else { single_line(&row.project) };
+                            self.collapsed_projects.remove(&project);
+                        }
                         if let Some(index) = self
                             .inventory
                             .as_ref()
-                            .and_then(|v| v.rows.iter().position(|row| row.id == id))
+                            .and_then(|v| grouped_rows(visible_rows(&v.rows, &self.query, !self.machine_sessions), &self.collapsed_projects).iter().position(|item| matches!(item, SessionItem::Row(row) if row.id == id)))
                         {
                             self.selected = index;
                             self.open_selected();
@@ -1048,37 +1370,133 @@ impl LocalView {
                     if self.route == MachineRoute::Local && self.generation == g =>
                 {
                     let name = host["displayName"].as_str().unwrap_or("Local machine");
-                    self.machine_body = crate::tui_machine::usage_lines(name, &usage)
-                        .map(|v| v.join("\n"))
-                        .unwrap_or_else(|e| format!("Usage unavailable: {}", safe(&e)));
+                    self.set_usage(crate::tui_machine::usage_rows(name, &usage), "Usage unavailable");
                 }
                 Reply::Usage(g, Err(e))
                     if self.route == MachineRoute::Local && self.generation == g =>
                 {
+                    self.machine_usage = None;
                     self.machine_body = format!("Usage unavailable: {}", safe(&e))
                 }
-                Reply::History(g, Ok(v))
-                    if g == self.generation && self.route == MachineRoute::Local =>
-                {
-                    self.body = history(&v).unwrap_or_else(|e| e);
-                    self.scroll = 0;
+                Reply::Pending(g, result) if g == self.generation => {
+                    match result {
+                        Ok(Some(v)) => { self.pending_send = true; if self.draft.is_empty() && self.opened_session.as_deref() == v["sessionId"].as_str() { self.draft = v["text"].as_str().unwrap_or("").to_string(); } self.pending_status = format!("Pending Session {} · Ctrl-G", single_line(v["sessionId"].as_str().unwrap_or("—"))); }
+                        Ok(None) => { self.pending_send = false; }
+                        Err(e) => { self.pending_send = true; self.pending_status = safe(&e); }
+                    }
                 }
-                Reply::History(g, Err(e))
+                Reply::Send(g, result) if g == self.generation => {
+                    match result {
+                        Ok(_) => { self.pending_send = true; self.pending_status = "Checking receipt…".into(); if let Some(machine) = self.local_machine_id.clone() { let _ = self.work.send(Command::Receipt(self.generation, machine)); } }
+                        Err((true, e)) => { self.pending_send = true; self.pending_status = format!("Outcome unknown · checking receipt: {}", safe(&e)); if let Some(machine) = self.local_machine_id.clone() { let _ = self.work.send(Command::Receipt(self.generation, machine)); } }
+                        Err((false, e)) => { self.pending_send = false; self.pending_status = safe(&e); let _ = self.work.send(Command::Pending(self.generation)); }
+                    }
+                }
+                Reply::Forget(g, result) if g == self.generation => {
+                    self.forget_scope = None; self.forget_armed = false;
+                    match result { Ok(()) => { self.pending_send = false; self.pending_status = "Forgot pending · draft kept".into(); }, Err(e) => { self.pending_send = true; self.pending_status = safe(&e); } }
+                }
+                Reply::Receipt(g, result) if g == self.generation => {
+                    match result {
+                        Ok(v) if v["pending"]["transport"] == "nativeQueue" && v["receipt"]["state"] == "queued" => {
+                            self.pending_send = false; self.forget_scope = None; self.forget_armed = false;
+                            let same_target = self.opened_session.as_deref() == v["pending"]["sessionId"].as_str();
+                            if same_target && v["pending"]["text"].as_str() == Some(self.draft.as_str()) { self.draft.clear(); }
+                            self.pending_status = "Queued · awaiting execution".into();
+                        },
+                        Ok(v) if v["receipt"]["state"] == "terminal" && matches!(v["receipt"]["turn"]["status"].as_str(), Some("completed" | "failed" | "cancelled")) => {
+                            self.pending_send = false;
+                            let same_target = self.opened_session.as_deref() == v["pending"]["sessionId"].as_str();
+                            if same_target && v["pending"]["text"].as_str() == Some(self.draft.as_str()) { self.draft.clear(); }
+                            self.pending_status = if same_target { "Receipt complete" } else { "Other Session complete · draft preserved" }.into();
+                            if same_target { if let Some(id) = self.opened_session.clone() { self.history_loading = true; let _ = self.work.send(Command::History(self.generation, id, None)); } }
+                        },
+                        Ok(v) => {
+                            self.pending_send = true; self.forget_armed = false;
+                            self.forget_scope = match (v["pending"]["machineId"].as_str(), v["pending"]["sessionId"].as_str(), v["pending"]["requestId"].as_str()) { (Some(m), Some(s), Some(r)) => Some([m.into(), s.into(), r.into(), v["pending"].get("transport").and_then(serde_json::Value::as_str).unwrap_or("live").into()]), _ => None };
+                            self.pending_status = format!("{} · Ctrl-X twice to forget", single_line(v["receipt"]["state"].as_str().unwrap_or("unknown")));
+                        },
+                        Err(e) => { self.pending_send = true; self.forget_scope = None; self.forget_armed = false; self.pending_status = safe(&e); },
+                    }
+                }
+                Reply::DeliveryOptions(g, id, result) if g == self.generation && self.route == MachineRoute::Local && self.opened_session.as_deref() == Some(id.as_str()) => {
+                    self.send_allowed = false; self.delivery_mode = "readOnly".into();
+                    if let Ok(v) = result {
+                        if v["sessionId"] == id {
+                            match v["mode"].as_str() {
+                                Some("live") => { self.delivery_mode = "live".into(); self.send_allowed = true; },
+                                Some("nativeQueue") if v["provider"] == "codex" => { self.delivery_mode = "nativeQueue".into(); self.send_allowed = true; },
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                Reply::History(g, cursor, result)
                     if g == self.generation && self.route == MachineRoute::Local =>
                 {
-                    self.body = format!("History unavailable: {}", safe(&e));
-                    self.scroll = 0;
+                    self.history_loading = false;
+                    match result {
+                        Ok(v) => {
+                            let parsed: Result<pharos_api::SessionHistoryPage, _> = serde_json::from_value(v);
+                            match parsed {
+                                Ok(page) if page.capabilities.read_history => {
+                                    let mut older = serde_json::to_value(page.turns).ok().and_then(|v| v.as_array().cloned()).unwrap_or_default();
+                                    if cursor.is_some() { older = prepend_history(older, &mut self.history_turns); }
+                                    self.history_turns = older;
+                                    self.history_cursor = page.next_cursor;
+                                    self.body = history(&serde_json::Value::Array(self.history_turns.clone())).unwrap_or_else(|e| e);
+                                    if cursor.is_none() { self.scroll = 0; }
+                                }
+                                Ok(_) => { self.body = "History unavailable".into(); }
+                                Err(_) => { self.body = "Invalid history page".into(); }
+                            }
+                        }
+                        Err(e) => { self.body = format!("History unavailable: {}", safe(&e)); }
+                    }
                 }
                 _ => {}
             }
         }
     }
+    pub(crate) fn cancel_pending_forget(&mut self) { self.forget_armed = false; }
     pub(crate) fn handle(&mut self, event: &Event) {
+        if !matches!(event, Event::Key(k) if k.kind == KeyEventKind::Press && k.code == KeyCode::Char('x') && k.modifiers == KeyModifiers::CONTROL) { self.forget_armed = false; }
         if self.create.visible {
             self.create.handle(event);
             if self.create.take_choose_machine() {
                 self.reopen_create = true;
                 self.open_picker();
+            }
+            return;
+        }
+        if self.composer_focus && !self.machine && !self.picker && !self.searching {
+            match event {
+                Event::Paste(text) if self.send_allowed && !self.pending_send => { let text = text.replace("\r\n", "\n"); if !text.chars().any(|c| c.is_control() && c != '\n' && c != '\t') && self.draft.len().saturating_add(text.len()) <= 16384 { self.draft.push_str(&text); } },
+                Event::Key(k) if k.kind == KeyEventKind::Press => match (k.code, k.modifiers) {
+                    (KeyCode::Esc | KeyCode::Tab, _) => self.composer_focus = false,
+                    (KeyCode::Char('g'), KeyModifiers::CONTROL) => { self.forget_scope = None; if let Some(machine) = self.local_machine_id.clone() { let _ = self.work.send(Command::Receipt(self.generation, machine)); } },
+                    (KeyCode::Char('x'), KeyModifiers::CONTROL) if self.pending_send => {
+                        if let Some(scope) = self.forget_scope.clone() {
+                            if self.forget_armed { self.forget_armed = false; self.forget_scope = None; self.pending_status = "Forgetting pending…".into(); let _ = self.work.send(Command::Forget(self.generation, scope)); }
+                            else { self.forget_armed = true; self.pending_status = format!("Original may still run · Ctrl-X to forget {}", single_line(&scope[1])); }
+                        } else { self.pending_status = "Check receipt first · Ctrl-G".into(); }
+                    },
+                    (KeyCode::Enter, KeyModifiers::ALT) if self.send_allowed && !self.pending_send => { if self.draft.len() < 16384 { self.draft.push('\n'); } },
+                    (KeyCode::Enter, KeyModifiers::NONE) if self.send_allowed && !self.pending_send && !self.draft.trim().is_empty() && self.route == MachineRoute::Local => {
+                        if let (Some(machine), Some(id)) = (self.local_machine_id.clone(), self.opened_session.clone()) {
+                            if let Err(e) = crate::tui_local_node::validate_pending_size(&machine, &id, &self.draft, &self.delivery_mode) { self.pending_status = e; }
+                            else {
+                                self.pending_send = true; self.pending_status = "Sending…".into();
+                                let _ = self.work.send(Command::Send(self.generation, machine, id, self.draft.clone(), self.delivery_mode.clone()));
+                            }
+                        }
+                    },
+                    (KeyCode::Backspace, KeyModifiers::NONE) if self.send_allowed && !self.pending_send => { self.draft.pop(); },
+                    (KeyCode::Char(c), mods) if self.send_allowed && !self.pending_send && !c.is_control() && !mods.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) && self.draft.len() + c.len_utf8() <= 16384 => self.draft.push(c),
+                    _ => {}
+                },
+                Event::Mouse(mouse) if mouse.kind == MouseEventKind::Down(MouseButton::Left) && !self.composer_rect.contains(Position::new(mouse.column, mouse.row)) => self.composer_focus = false,
+                _ => {}
             }
             return;
         }
@@ -1090,19 +1508,25 @@ impl LocalView {
         } else {
             false
         };
-        let create_key = matches!(event, Event::Key(k) if k.kind == KeyEventKind::Press && k.code == KeyCode::Char('c') && !self.searching && !self.picker);
+        let create_key = matches!(event, Event::Key(k) if k.kind == KeyEventKind::Press && k.code == KeyCode::Char('c') && k.modifiers.is_empty() && !self.searching && !self.picker);
         if create_click || create_key {
             self.open_create();
             return;
         }
         if let Event::Mouse(mouse) = event {
             let pos = Position::new(mouse.column, mouse.row);
+            if !self.machine && !self.picker && mouse.kind == MouseEventKind::Down(MouseButton::Left) && self.composer_rect.contains(pos) { self.composer_focus = true; return; }
             if !self.picker && mouse.kind == MouseEventKind::Down(MouseButton::Left) && self.view_switch_rect.contains(pos) {
                 if self.machine { self.open_machine_sessions(); }
                 else if self.machine_sessions { self.select_machine(); }
                 else { self.action = Some(LocalAction::OpenMachineSessions); }
                 return;
             }
+            if self.machine && !self.picker && mouse.kind == MouseEventKind::Down(MouseButton::Left) {
+                let count = 1 + self.lan_peers.len() + self.nodes.len() + usize::from(!self.nodes_loaded);
+                if let Some(index) = list_hit(self.machine_list_rect, self.machine_list.offset(), pos, count) { self.machine_focus = true; self.machine_cursor = index; self.pick(index); return; }
+            }
+            if !self.machine && !self.picker && mouse.kind == MouseEventKind::Down(MouseButton::Left) && self.load_more_rect.contains(pos) && self.route == MachineRoute::Local && self.history_cursor.is_some() && self.pending_status.is_empty() { self.load_older(); return; }
             match mouse.kind {
                 MouseEventKind::Down(MouseButton::Left)
                     if !self.machine
@@ -1148,6 +1572,7 @@ impl LocalView {
                 MouseEventKind::Down(MouseButton::Left)
                     if self.machine && self.refresh_rect.contains(pos) =>
                 {
+                    self.machine_usage = None;
                     self.machine_body = "Refreshing Machine…".into();
                     if let MachineRoute::Lan(id) = &self.route {
                         self.generation += 1;
@@ -1174,7 +1599,7 @@ impl LocalView {
                     let n = self
                         .inventory
                         .as_ref()
-                        .map(|v| visible_rows(&v.rows, &self.query, !self.machine_sessions).len())
+                        .map(|v| grouped_rows(visible_rows(&v.rows, &self.query, !self.machine_sessions), &self.collapsed_projects).len())
                         .unwrap_or(0);
                     if let Some(index) = list_hit(self.rects[2], self.list.offset(), pos, n) {
                         self.searching = false;
@@ -1183,7 +1608,8 @@ impl LocalView {
                     }
                 }
                 MouseEventKind::ScrollUp if self.history_rect.contains(pos) => {
-                    self.scroll = self.scroll.saturating_add(3)
+                    if self.scroll >= self.history_bottom { self.load_older(); }
+                    else { self.scroll = self.scroll.saturating_add(3).min(self.history_bottom); }
                 }
                 MouseEventKind::ScrollDown if self.history_rect.contains(pos) => {
                     self.scroll = self.scroll.saturating_sub(3)
@@ -1195,7 +1621,7 @@ impl LocalView {
                     let n = self
                         .inventory
                         .as_ref()
-                        .map(|v| visible_rows(&v.rows, &self.query, !self.machine_sessions).len())
+                        .map(|v| grouped_rows(visible_rows(&v.rows, &self.query, !self.machine_sessions), &self.collapsed_projects).len())
                         .unwrap_or(0);
                     self.selected = self.selected.saturating_add(3).min(n.saturating_sub(1));
                 }
@@ -1208,12 +1634,21 @@ impl LocalView {
             return;
         }
         if self.picker {
+            let count = 1 + self.lan_peers.len() + self.nodes.len() + usize::from(!self.nodes_loaded);
             match k.code {
                 KeyCode::Esc => self.picker = false,
+                KeyCode::Up => self.picker_selected = self.picker_selected.saturating_sub(1),
+                KeyCode::Down => self.picker_selected = self.picker_selected.saturating_add(1).min(count.saturating_sub(1)),
+                KeyCode::Home => self.picker_selected = 0,
+                KeyCode::End => self.picker_selected = count.saturating_sub(1),
+                KeyCode::Enter => self.pick(self.picker_selected),
                 KeyCode::Char('0') => self.pick(0),
                 KeyCode::Char(c @ '1'..='9') => self.pick((c as u8 - b'0') as usize),
                 _ => {}
             };
+            let height = usize::from(self.picker_rect.height.saturating_sub(2)).max(1);
+            if self.picker_selected < self.picker_offset { self.picker_offset = self.picker_selected; }
+            if self.picker_selected >= self.picker_offset + height { self.picker_offset = self.picker_selected + 1 - height; }
             return;
         }
         if self.searching && !self.machine {
@@ -1234,6 +1669,27 @@ impl LocalView {
                 }
                 _ => {}
             }
+            return;
+        }
+        if !self.machine && k.code == KeyCode::Tab && k.modifiers.is_empty() { self.composer_focus = true; return; }
+        if !self.machine && k.modifiers == KeyModifiers::CONTROL && k.code == KeyCode::Char('g') { self.forget_scope = None; if let Some(machine) = self.local_machine_id.clone() { let _ = self.work.send(Command::Receipt(self.generation, machine)); } return; }
+        if k.modifiers == KeyModifiers::CONTROL && k.code == KeyCode::Char('n') { self.open_create(); return; }
+        if self.machine {
+            let count = 1 + self.lan_peers.len() + self.nodes.len() + usize::from(!self.nodes_loaded);
+            match k.code {
+                KeyCode::Tab if k.modifiers.is_empty() => { self.machine_focus = !self.machine_focus; return; },
+                KeyCode::Up if self.machine_focus => { self.machine_cursor = self.machine_cursor.saturating_sub(1); return; },
+                KeyCode::Down if self.machine_focus => { self.machine_cursor = self.machine_cursor.saturating_add(1).min(count.saturating_sub(1)); return; },
+                KeyCode::Home if self.machine_focus => { self.machine_cursor = 0; return; },
+                KeyCode::End if self.machine_focus => { self.machine_cursor = count.saturating_sub(1); return; },
+                KeyCode::Enter if self.machine_focus => { self.pick(self.machine_cursor); return; },
+                KeyCode::Up if !self.machine_focus => { self.machine_scroll = self.machine_scroll.saturating_sub(1); return; },
+                KeyCode::Down if !self.machine_focus => { self.machine_scroll = self.machine_scroll.saturating_add(1); return; },
+                _ => {}
+            }
+        }
+        if !self.machine && k.modifiers == KeyModifiers::CONTROL && k.code == KeyCode::Char('o') {
+            self.load_older();
             return;
         }
         match k.code {
@@ -1258,6 +1714,7 @@ impl LocalView {
             }
             KeyCode::Char('/') if !self.machine => self.searching = true,
             KeyCode::Char('r') if self.machine => {
+                self.machine_usage = None;
                 self.machine_body = "Refreshing local Machine…".into();
                 if let MachineRoute::Lan(id) = &self.route {
                     self.generation += 1;
@@ -1296,7 +1753,7 @@ impl LocalView {
                 let n = self
                     .inventory
                     .as_ref()
-                    .map(|v| visible_rows(&v.rows, &self.query, !self.machine_sessions).len())
+                    .map(|v| grouped_rows(visible_rows(&v.rows, &self.query, !self.machine_sessions), &self.collapsed_projects).len())
                     .unwrap_or(0);
                 self.selected = self.selected.saturating_add(1).min(n.saturating_sub(1));
             }
@@ -1314,6 +1771,28 @@ impl LocalView {
     }
     pub(crate) fn draw(&mut self, frame: &mut ratatui::Frame<'_>, area: Rect) {
         if self.machine {
+            let columns = Layout::horizontal([Constraint::Length(crate::tui_style::sidebar_width(area.width)), Constraint::Min(10)]).split(area);
+            self.machine_list_rect = columns[0];
+            let mut machines = vec![format!("Local {}", self.local_machine_name.as_deref().map(single_line).unwrap_or_default())];
+            machines.extend(self.lan_peers.iter().map(|id| format!("LAN {}", single_line(id))));
+            machines.extend(self.nodes.iter().map(|(_, name)| format!("Server {}", single_line(name))));
+            if !self.nodes_loaded { machines.push("Sign in to Server".into()); }
+            let selected_machine = match &self.route {
+                MachineRoute::Local => Some(0),
+                MachineRoute::Lan(id) => self.lan_peers.iter().position(|peer| peer == id).map(|i| i + 1),
+                MachineRoute::Server(id) => self.nodes.iter().position(|(node, _)| node == id).map(|i| i + 1 + self.lan_peers.len()),
+            };
+            let machines: Vec<_> = machines.into_iter().enumerate().map(|(i, name)| {
+                let selected = Some(i) == selected_machine;
+                let label = truncate_line(&format!("{} {}", if selected { "›" } else { " " }, name), usize::from(columns[0].width.saturating_sub(2)));
+                ListItem::new(label).style(if selected { crate::tui_style::accent().add_modifier(Modifier::REVERSED) } else { ratatui::style::Style::default() })
+            }).collect();
+            self.machine_cursor = self.machine_cursor.min(machines.len().saturating_sub(1));
+            self.machine_list.select(Some(self.machine_cursor));
+            let machine_count = machines.len();
+            frame.render_stateful_widget(List::new(machines).block(crate::tui_style::panel("Machines").border_style(if self.machine_focus { crate::tui_style::accent() } else { crate::tui_style::muted() })).highlight_style(crate::tui_style::accent().add_modifier(Modifier::REVERSED)), columns[0], &mut self.machine_list);
+            crate::tui_style::draw_scrollbar(frame, columns[0], machine_count, self.machine_list.offset(), usize::from(columns[0].height.saturating_sub(2)));
+            let area = columns[1];
             let parts = Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).split(area);
             let header = Layout::horizontal([
                 Constraint::Min(10),
@@ -1343,23 +1822,30 @@ impl LocalView {
                 self.node_rect,
             );
             frame.render_widget(Paragraph::new("Refresh (r)"), self.refresh_rect);
-            let p = Paragraph::new(self.machine_body.as_str())
-                .wrap(Wrap { trim: false })
-                .block(Block::default().borders(Borders::ALL).title(
-                    if self.route != MachineRoute::Local {
-                        "Remote Machine"
-                    } else {
-                        "Local Machine"
-                    },
-                ));
-            let lines = p
-                .line_count(parts[1].width.saturating_sub(2))
-                .saturating_sub(2);
-            let max = lines
-                .saturating_sub(parts[1].height.saturating_sub(2) as usize)
-                .min(u16::MAX as usize) as u16;
-            self.machine_scroll = self.machine_scroll.min(max);
-            frame.render_widget(p.scroll((self.machine_scroll, 0)), parts[1]);
+            let title = if self.route != MachineRoute::Local { "Remote Machine" } else { "Local Machine" };
+            frame.render_widget(crate::tui_style::panel(title), parts[1]);
+            let inner = parts[1].inner(ratatui::layout::Margin::new(1, 1));
+            if let Some(rows) = &self.machine_usage {
+                let viewport = usize::from(inner.height);
+                self.machine_scroll = self.machine_scroll.min(rows.len().saturating_sub(viewport).min(u16::MAX as usize) as u16);
+                crate::tui_style::draw_scrollbar(frame, parts[1], rows.len(), usize::from(self.machine_scroll), viewport);
+                for (offset, row) in rows.iter().skip(usize::from(self.machine_scroll)).take(viewport).enumerate() {
+                    let area = Rect::new(inner.x, inner.y + offset as u16, inner.width.saturating_sub(1), 1);
+                    match row {
+                        crate::tui_machine::UsageRow::Text(text) => frame.render_widget(Paragraph::new(truncate_line(text, usize::from(area.width))), area),
+                        crate::tui_machine::UsageRow::Metric { label, ratio, value } => {
+                            let label = truncate_line(&format!("{label} {value}"), usize::from(area.width));
+                            frame.render_widget(ratatui::widgets::Gauge::default().gauge_style(crate::tui_style::accent()).ratio(*ratio).label(label), area);
+                        }
+                    }
+                }
+            } else {
+                let p = Paragraph::new(self.machine_body.as_str()).wrap(Wrap { trim: false });
+                let max = p.line_count(inner.width).saturating_sub(usize::from(inner.height)).min(u16::MAX as usize) as u16;
+                self.machine_scroll = self.machine_scroll.min(max);
+                crate::tui_style::draw_scrollbar(frame, parts[1], max as usize + usize::from(inner.height), usize::from(self.machine_scroll), usize::from(inner.height));
+                frame.render_widget(p.scroll((self.machine_scroll, 0)), inner);
+            }
             if self.picker {
                 self.draw_picker(frame, area);
             }
@@ -1367,7 +1853,7 @@ impl LocalView {
             return;
         }
         let panes =
-            Layout::horizontal([Constraint::Percentage(35), Constraint::Min(10)]).split(area);
+            Layout::horizontal([Constraint::Length(crate::tui_style::sidebar_width(area.width)), Constraint::Min(10)]).split(area);
         let left = Layout::vertical([
             Constraint::Length(3),
             Constraint::Length(3),
@@ -1382,13 +1868,27 @@ impl LocalView {
             8.min(left[0].width),
             1,
         );
-        let history_parts = Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).split(panes[1]);
+        let (draft_rows, cursor_column) = draft_lines(&self.draft, usize::from(panes[1].width.saturating_sub(2)));
+        let max_composer = panes[1].height.saturating_sub(4).max(3);
+        let composer_height = (draft_rows.len().saturating_add(2).clamp(3, 8) as u16).min(max_composer);
+        let history_parts = Layout::vertical([Constraint::Length(1), Constraint::Min(1), Constraint::Length(composer_height)]).split(panes[1]);
+        self.composer_rect = history_parts[2];
+        let composer_title = if self.pending_send { "Pending · Ctrl-G" } else if self.send_allowed && self.route == MachineRoute::Local && self.delivery_mode == "nativeQueue" { "Native queue · Enter" } else if self.send_allowed && self.route == MachineRoute::Local { "Message · Enter" } else { "Read only" };
+        let visible_height = usize::from(self.composer_rect.height.saturating_sub(2));
+        let offset = draft_rows.len().saturating_sub(visible_height);
+        let composer = Paragraph::new(draft_rows.iter().skip(offset).cloned().collect::<Vec<_>>().join("\n")).block(crate::tui_style::panel(composer_title).border_style(if self.composer_focus { crate::tui_style::accent() } else { crate::tui_style::muted() }));
+        frame.render_widget(composer, self.composer_rect);
+        if self.composer_focus && visible_height > 0 && self.composer_rect.width > 2 {
+            frame.set_cursor_position(Position::new(self.composer_rect.x + 1 + cursor_column.min(usize::from(self.composer_rect.width.saturating_sub(3))) as u16, self.composer_rect.y + 1 + draft_rows.len().saturating_sub(1 + offset) as u16));
+        }
         let actions = Layout::horizontal([Constraint::Length(18), Constraint::Min(1)]).split(history_parts[0]);
         self.view_switch_rect = actions[0];
         self.load_more_rect = actions[1];
         self.history_rect = history_parts[1];
         frame.render_widget(Paragraph::new(if self.machine_sessions { "Overview (o)" } else { "All Sessions (a)" }), self.view_switch_rect);
-        if self.machine_sessions && self.remote_cursor.is_some() {
+        if !self.pending_status.is_empty() { frame.render_widget(Paragraph::new(self.pending_status.as_str()), self.load_more_rect); }
+        else if self.history_cursor.is_some() && self.route == MachineRoute::Local { frame.render_widget(Paragraph::new("Older · Ctrl-O"), self.load_more_rect); }
+        else if self.machine_sessions && self.remote_cursor.is_some() {
             frame.render_widget(Paragraph::new("Load more (m)"), self.load_more_rect);
         }
         let machine = self
@@ -1397,7 +1897,7 @@ impl LocalView {
             .map(|v| single_line(&v.machine_name))
             .unwrap_or_else(|| "Local Node".into());
         frame.render_widget(
-            Paragraph::new(machine).block(Block::default().borders(Borders::ALL).title(
+            Paragraph::new(machine).block(crate::tui_style::panel(
                 match self.route {
                     MachineRoute::Local => "Machine · local",
                     MachineRoute::Lan(_) => "Machine · LAN",
@@ -1409,7 +1909,7 @@ impl LocalView {
         frame.render_widget(Paragraph::new("[Create]"), self.create_rect);
         frame.render_widget(
             Paragraph::new(self.query.as_str()).block(
-                Block::default().borders(Borders::ALL).title(
+                crate::tui_style::panel(
                     match (self.searching, self.remote.is_some()) {
                         (true, true) => "Search loaded · Esc",
                         (false, true) => "Search loaded · /",
@@ -1423,35 +1923,39 @@ impl LocalView {
         let rows = self
             .inventory
             .as_ref()
-            .map(|v| visible_rows(&v.rows, &self.query, !self.machine_sessions))
+            .map(|v| grouped_rows(visible_rows(&v.rows, &self.query, !self.machine_sessions), &self.collapsed_projects))
             .unwrap_or_default();
         let items: Vec<_> = rows
             .iter()
             .enumerate()
             .map(|(i, r)| {
-                ListItem::new(session_label(r, i == self.selected, usize::from(left[2].width.saturating_sub(2))))
+                let item = match r { SessionItem::Row(row) => ListItem::new(session_label(row, i == self.selected, usize::from(left[2].width.saturating_sub(2)))), SessionItem::Project(name) => ListItem::new(truncate_line(&format!("{} {}", if self.collapsed_projects.contains(name) { "▸" } else { "▾" }, project_label(name)), usize::from(left[2].width.saturating_sub(2)))).style(crate::tui_style::accent()) };
+                if i == self.selected { item.style(crate::tui_style::accent().add_modifier(Modifier::REVERSED)) } else { item }
             })
             .collect();
         self.list.select(Some(self.selected));
         frame.render_stateful_widget(
-            List::new(items).block(Block::default().borders(Borders::ALL).title(if self.machine_sessions { "Sessions" } else { "Recent Sessions" })),
+            List::new(items).block(crate::tui_style::panel(if self.machine_sessions { "Sessions" } else { "Recent Sessions" })),
             left[2],
             &mut self.list,
         );
-        let detail_title = rows.get(self.selected).map(|row| format!("{} · {}", single_line(&row.title), single_line(&row.provider))).unwrap_or_else(|| "History".into());
+        crate::tui_style::draw_scrollbar(frame, left[2], rows.len(), self.list.offset(), usize::from(left[2].height.saturating_sub(2)));
+        let detail_title = if self.opened_title.is_empty() { "History".to_string() } else { self.opened_title.clone() };
         let p = Paragraph::new(self.body.as_str())
             .wrap(Wrap { trim: false })
-            .block(Block::default().borders(Borders::ALL).title(detail_title));
+            .block(crate::tui_style::panel(&detail_title));
         let count = p
             .line_count(self.history_rect.width.saturating_sub(2))
             .saturating_sub(2);
         let bottom = count
             .saturating_sub(self.history_rect.height.saturating_sub(2) as usize)
             .min(u16::MAX as usize) as u16;
+        self.history_bottom = bottom;
         frame.render_widget(
             p.scroll((bottom.saturating_sub(self.scroll), 0)),
             self.history_rect,
         );
+        crate::tui_style::draw_scrollbar(frame, self.history_rect, count, usize::from(bottom.saturating_sub(self.scroll)), usize::from(self.history_rect.height.saturating_sub(2)));
         if self.picker {
             self.draw_picker(frame, area);
         }
@@ -1491,10 +1995,12 @@ impl LocalView {
             List::new(
                 lines
                     .into_iter()
+                    .enumerate()
                     .skip(self.picker_offset)
+                    .map(|(i, line)| ListItem::new(line).style(if i == self.picker_selected { crate::tui_style::accent().add_modifier(Modifier::REVERSED) } else { ratatui::style::Style::default() }))
                     .collect::<Vec<_>>(),
             )
-            .block(Block::default().borders(Borders::ALL).title("Machine")),
+            .block(crate::tui_style::panel("Machine")),
             self.picker_rect,
         );
     }

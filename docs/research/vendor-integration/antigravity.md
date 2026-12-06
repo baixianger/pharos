@@ -4,6 +4,8 @@ summary: Vendor integration sources and machine quota wiring, rechecked 2026-11-
 
 # Google Antigravity (`agy`) integration for Pharos
 
+Session 读取、attach、恢复、发送及 T3 / Orca 对照统一维护在 [Session access quirks](../../providers/session-access-quirks.md)；本页旧日期的厂商资料不代表新版 TUI 已逐家验收。
+
 Researched 2026-11-28, sources: official Antigravity docs (hooks, customization discovery, subagents, ACP, resume, conversations, headless, statusline, `/context`, context-and-tokens); GitHub `google-antigravity/antigravity-cli` issues #1302, #1508, #1053, #640; `google/antigravity/hooks/README.md` in antigravity-sdk-python; local read-only `agy --help` / `agy acp --help` / `agy conversations list --help` (Pro install: `/opt/homebrew/bin/agy` **1.5.19**); existing Pharos docs and code listed in §Sources (ADR-0016 + vendor mapping, `docs/handoff.md` Phase 4, `examples/hooks/agy.status.hooks.json`, `pharos-adapter-agy`, CLI hook stdin parser, 2026-11-07 session validation). This note does **not** read or modify `~/.gemini` app state, configs, tmux sessions, or running services. No git commit or push.
 
 ## Summary

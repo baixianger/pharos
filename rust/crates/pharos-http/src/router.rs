@@ -41,6 +41,11 @@ pub fn node_router(state: NodeState) -> Router {
             get(get_session).delete(web_routes::delete_session_route),
         )
         .route("/api/v1/sessions/{id}/history", get(session_history))
+        .route("/api/v1/sessions/{id}/history-page", get(session_history_page))
+        .route("/api/v1/sessions/{id}/messages/live", post(send_live_session_message))
+        .route("/api/v1/sessions/{id}/delivery-options", get(session_delivery_options))
+        .route("/api/v1/sessions/{id}/queue/native", post(native_queue_submit))
+        .route("/api/v1/sessions/{id}/queue/native/requests/{request_id}", get(native_queue_receipt))
         .route(
             "/api/v1/sessions/{id}/messages",
             post(web_routes::send_session_message_node),
@@ -559,6 +564,40 @@ async fn session_history(
         .await
         .map_err(ApiError::from_capability_error)?;
     Ok(Json(serde_json::to_value(history).expect("serialize")))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HistoryPageQuery { cursor: Option<String>, limit: Option<usize> }
+
+async fn session_history_page(
+    State(state): State<NodeState>, Path(id): Path<String>, Query(query): Query<HistoryPageQuery>,
+) -> ApiResult<Json<pharos_api::SessionHistoryPage>> {
+    let page = state.sessions.history_page(&id, query.cursor.as_deref(), query.limit.unwrap_or(30))
+        .await.map_err(ApiError::from_capability_error)?;
+    Ok(Json(page))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct LiveMessageRequest { text: String, request_id: Option<String> }
+
+async fn send_live_session_message(
+    State(state): State<NodeState>, Path(id): Path<String>, Json(request): Json<LiveMessageRequest>,
+) -> ApiResult<Json<pharos_api::CanonicalTurn>> {
+    let request = pharos_api::SendSessionMessageRequest { text: request.text, request_id: request.request_id };
+    let turn = state.sessions.send_live_message(&id, request).await.map_err(ApiError::from_capability_error)?;
+    Ok(Json(turn))
+}
+
+async fn session_delivery_options(State(state):State<NodeState>, Path(id):Path<String>) -> ApiResult<Json<pharos_api::SessionDeliveryOptions>> {
+    Ok(Json(state.sessions.delivery_options(&id).await.map_err(ApiError::from_capability_error)?))
+}
+async fn native_queue_submit(State(state):State<NodeState>, Path(id):Path<String>, Json(request):Json<pharos_api::NativeQueueRequest>) -> ApiResult<Json<pharos_api::NativeQueueReceipt>> {
+    Ok(Json(state.sessions.native_queue_submit(&id,request).await.map_err(ApiError::from_capability_error)?))
+}
+async fn native_queue_receipt(State(state):State<NodeState>, Path((id,request)):Path<(String,String)>) -> ApiResult<Json<pharos_api::NativeQueueReceipt>> {
+    Ok(Json(state.sessions.native_queue_receipt(&id,&request).await.map_err(ApiError::from_capability_error)?))
 }
 
 async fn steer_session(

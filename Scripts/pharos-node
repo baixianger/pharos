@@ -81,6 +81,14 @@ node_health() {
 }
 start_daemon() {
   if [[ $platform == Darwin ]] && /usr/bin/nc -z 127.0.0.1 18790 >/dev/null 2>&1; then echo "Port 18790 is already in use" >&2; return 1; fi
+  # Older updaters and package managers start the new helper without preparing
+  # the store. The migration takes the lifecycle lease and retains its backup.
+  private_dir "$root/runtime"
+  local backup="$root/runtime/lifecycle-v4-backup-$(date +%s)-$$-$RANDOM.sqlite3"
+  if ! PHAROS_NO_UPDATE_CHECK=1 "$binary" node-store prepare-upgrade --db "$root/runtime/lifecycle.sqlite3" --backup "$backup" --confirm-stopped; then
+    echo "Node database preparation failed; Node was not started. Possible backup: $backup" >&2
+    return 1
+  fi
   XDG_CONFIG_HOME="$config_home" "$binary" serve --role node --disable-control --node-data-dir "$root/runtime" --owner-token-file "$token" --session-adapter auto &
   daemon_pid=$!
   local n

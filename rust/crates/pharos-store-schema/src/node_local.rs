@@ -5,6 +5,8 @@ use rusqlite::{Connection, TransactionBehavior};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
+const NATIVE_QUEUE_V5_DDL: &str = "CREATE TABLE native_session_bindings (session_id TEXT PRIMARY KEY NOT NULL, provider TEXT NOT NULL, native_id TEXT NOT NULL, home TEXT NOT NULL, source_path TEXT NOT NULL, cwd TEXT NOT NULL);\nCREATE TABLE native_queue_receipts (session_id TEXT NOT NULL, request_id TEXT NOT NULL, fingerprint TEXT NOT NULL, binding_hash TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('admitted','queued','unknown')), submission_id TEXT, PRIMARY KEY(session_id,request_id));";
+
 /// A cooperative lifetime lease for Node Lifecycle owners and offline migration.
 /// The parent directory must be trusted and private. Old binaries do not hold
 /// this lease, so an operator must independently stop them before migration.
@@ -54,6 +56,27 @@ pub fn migrate_lifecycle_v2(path: &Path, backup: &Path) -> Result<(), String> { 
 /// Explicit offline v3-to-v4 migration with retained backup.
 pub fn migrate_lifecycle_v3(path: &Path, backup: &Path) -> Result<(), String> { migrate_lifecycle(path, backup, 3) }
 
+/// Explicit offline v4-to-v5 migration with retained backup.
+pub fn migrate_lifecycle_v4(path: &Path, backup: &Path) -> Result<(), String> { migrate_lifecycle(path, backup, 4) }
+
+/// Called only after the old Node has stopped. Unknown or invalid stores fail closed.
+pub fn prepare_lifecycle_upgrade(path: &Path, backup: &Path) -> Result<&'static str, String> {
+    if !path.is_absolute() || !backup.is_absolute() || path == backup { return Err("distinct absolute paths required".into()); }
+    match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound => return Ok("absent"),
+        Ok(m) if m.file_type().is_file() => {},
+        _ => return Err("database unavailable".into()),
+    }
+    let db=Connection::open_with_flags(path,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|_|"database unavailable")?;
+    let version:i64=db.pragma_query_value(None,"user_version",|r|r.get(0)).map_err(|_|"database invalid")?;
+    drop(db);
+    match version {
+        4 => { migrate_lifecycle_v4(path,backup)?; Ok("migrated") },
+        5 => { let _lease=MigrationLease(lifecycle_lease(path,true)?); drop(open(path,NodeLocalKind::Lifecycle)?); Ok("current") },
+        _ => Err("unsupported lifecycle version".into()),
+    }
+}
+
 fn migrate_lifecycle(path: &Path, backup: &Path, old_version: i64) -> Result<(), String> {
     if !path.is_absolute() || !backup.is_absolute() || path == backup { return Err("distinct absolute paths required".into()); }
     let _lease = MigrationLease(lifecycle_lease(path, true)?);
@@ -74,7 +97,7 @@ fn migrate_lifecycle(path: &Path, backup: &Path, old_version: i64) -> Result<(),
     let mut db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE).map_err(|e| e.to_string())?;
     db.busy_timeout(std::time::Duration::from_secs(2)).map_err(|e| e.to_string())?;
     let expected_v1 = Connection::open_in_memory().map_err(|e| e.to_string())?;
-    expected_v1.execute_batch(match old_version { 1 => include_str!("node_lifecycle_v1.sql"), 2 => include_str!("node_lifecycle_v2.sql"), 3 => include_str!("node_lifecycle_v3.sql"), _ => return Err("unsupported source version".into()) }).map_err(|e| e.to_string())?;
+    expected_v1.execute_batch(match old_version { 1 => include_str!("node_lifecycle_v1.sql"), 2 => include_str!("node_lifecycle_v2.sql"), 3 => include_str!("node_lifecycle_v3.sql"), 4 => include_str!("node_lifecycle_v4.sql"), _ => return Err("unsupported source version".into()) }).map_err(|e| e.to_string())?;
     let valid = |db: &Connection| -> Result<bool, String> {
         let app: i64=db.pragma_query_value(None,"application_id",|r|r.get(0)).map_err(|e|e.to_string())?;
         let version: i64=db.pragma_query_value(None,"user_version",|r|r.get(0)).map_err(|e|e.to_string())?;
@@ -99,6 +122,7 @@ fn migrate_lifecycle(path: &Path, backup: &Path, old_version: i64) -> Result<(),
     let mut tables = vec!["session_lifecycle","discovered_sessions","session_metadata","session_queue","session_turn_history","sqlite_sequence"];
     if old_version >= 2 { tables.push("session_request_receipts"); }
     if old_version >= 3 { tables.push("session_interrupt_operations"); }
+    if old_version >= 4 { tables.push("claude_unsubmitted_sessions"); }
     for table in tables {
         let query=format!("SELECT EXISTS(SELECT * FROM main.{table} EXCEPT SELECT * FROM saved.{table}) OR EXISTS(SELECT * FROM saved.{table} EXCEPT SELECT * FROM main.{table})");
         let different:bool=tx.query_row(&query,[],|r|r.get(0)).map_err(|e|e.to_string())?;
@@ -106,7 +130,8 @@ fn migrate_lifecycle(path: &Path, backup: &Path, old_version: i64) -> Result<(),
     }
     if old_version == 1 { tx.execute_batch("CREATE TABLE session_request_receipts (session_id TEXT NOT NULL, request_id TEXT NOT NULL, fingerprint TEXT NOT NULL, state TEXT NOT NULL, turn_json TEXT, PRIMARY KEY(session_id, request_id));").map_err(|e|e.to_string())?; }
     if old_version < 3 { tx.execute_batch(INTERRUPT_V3_DDL).map_err(|e|e.to_string())?; }
-    tx.execute_batch("CREATE TABLE claude_unsubmitted_sessions (session_id TEXT PRIMARY KEY);").map_err(|e|e.to_string())?;
+    if old_version < 4 { tx.execute_batch("CREATE TABLE claude_unsubmitted_sessions (session_id TEXT PRIMARY KEY);").map_err(|e|e.to_string())?; }
+    tx.execute_batch(NATIVE_QUEUE_V5_DDL).map_err(|e|e.to_string())?;
     tx.pragma_update(None,"user_version",NodeLocalKind::Lifecycle.version()).map_err(|e|e.to_string())?;
     let expected_v2=Connection::open_in_memory().map_err(|e|e.to_string())?;
     expected_v2.execute_batch(NodeLocalKind::Lifecycle.ddl()).map_err(|e|e.to_string())?;
@@ -151,12 +176,12 @@ impl NodeLocalKind {
     }
     fn ddl(self) -> &'static str {
         match self {
-            Self::Lifecycle => include_str!("node_lifecycle_v4.sql"),
+            Self::Lifecycle => include_str!("node_lifecycle_v5.sql"),
             Self::Goals => include_str!("node_goals_v1.sql"),
         }
     }
     fn version(self) -> i64 {
-        match self { Self::Lifecycle => 4, Self::Goals => 1 }
+        match self { Self::Lifecycle => 5, Self::Goals => 1 }
     }
 }
 
@@ -456,6 +481,37 @@ mod interrupt_v3_migration_tests {
         let shared = lifecycle_lease(&path, false).expect("closed migration must release its lock even if a descriptor was inherited");
         drop(shared);
         drop(inherited);
+    }
+
+    #[test]
+    fn v4_migration_preserves_backup_and_creates_queue_tables() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lifecycle.sqlite");
+        let backup = dir.path().join("backup.sqlite");
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)] options.mode(0o600);
+        drop(options.open(&path).unwrap());
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(include_str!("node_lifecycle_v4.sql")).unwrap();
+        db.pragma_update(None,"application_id",NodeLocalKind::Lifecycle.application_id()).unwrap();
+        db.pragma_update(None,"user_version",4).unwrap();
+        db.execute("INSERT INTO claude_unsubmitted_sessions VALUES ('fixture')",[]).unwrap();
+        drop(db);
+        assert_eq!(prepare_lifecycle_upgrade(&dir.path().join("absent.sqlite"),&dir.path().join("absent-backup.sqlite")).unwrap(),"absent");
+        assert_eq!(prepare_lifecycle_upgrade(&path,&backup).unwrap(),"migrated");
+        let migrated = open(&path,NodeLocalKind::Lifecycle).unwrap();
+        assert_eq!(migrated.pragma_query_value(None,"user_version",|r|r.get::<_,i64>(0)).unwrap(),5);
+        assert_eq!(migrated.query_row("SELECT count(*) FROM claude_unsubmitted_sessions",[],|r|r.get::<_,i64>(0)).unwrap(),1);
+        assert_eq!(migrated.query_row("SELECT count(*) FROM native_queue_receipts",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+        let old_catalog = Connection::open_in_memory().unwrap();
+        old_catalog.execute_batch(include_str!("node_lifecycle_v4.sql")).unwrap();
+        assert_ne!(objects(&migrated).unwrap(),objects(&old_catalog).unwrap(), "v4 exact-catalog readers must reject v5");
+        let saved=Connection::open_with_flags(&backup,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        assert_eq!(saved.pragma_query_value(None,"user_version",|r|r.get::<_,i64>(0)).unwrap(),4);
+        assert_eq!(saved.query_row("SELECT count(*) FROM claude_unsubmitted_sessions",[],|r|r.get::<_,i64>(0)).unwrap(),1);
+        drop(saved); drop(migrated);
+        assert_eq!(prepare_lifecycle_upgrade(&path,&dir.path().join("unused.sqlite")).unwrap(),"current");
     }
 
     #[test]

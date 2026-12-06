@@ -1,3 +1,11 @@
+---
+summary: DeepSeek Harness uses a managed HTTP Host for Session history and prompts; native-discovery TUI support is tracked separately in Session access quirks.
+---
+
+# DeepSeek Harness integration
+
+Session 读取、attach、恢复、发送及 T3 / Orca 对照统一维护在 [Session access quirks](../../providers/session-access-quirks.md)；本页旧日期的厂商资料不代表新版 TUI 已逐家验收。
+
 Researched 2026-11-28, sources: Pharos `docs/adr/0016-agent-status-via-hooks.md`, `docs/adr/0016-vendor-hook-status-mapping.md`, `docs/adr/0017-super-agent.md`, `docs/2026-11-16_http-agent-server-design.md`, `docs/2026-11-07_dsh-session-validation.md`, `docs/providers/SUPPORT-AUDIT.md`, `docs/handoff.md`, `internal/research/2026-11-22_dsh-superagent-ticket-handoff.md`, `internal/research/2026-11-22_dsh-team-task-handoff.md`, `internal/research/2026-11-22_dsh-github-source.md`, `rust/crates/pharos-adapter-dsh` (especially `transport.rs`, `host.rs`, `history.rs`, `surface_ingest.rs`, `mux.rs`, surface fixtures), `integrations/dsh-plugin-pharos`; official `deepseek-ai/deepseek-harness` master `4b399c39a6d1479cd84ca591b4d7c88e24d38a96` (pushed 2026-11-22 09:50 Europe/Copenhagen; tagged in-tree as 0.2.3-alpha.2), docs `agent-lifecycle.md`, `docs/user/develop/framework/events.md`, `packages/llm/token-meter/README.md`, `packages/client/ui-subagent/README.md`, `packages/session/session-persistence-jsonl/README.md`, discussions #9665 / #6219 / #10447; read-only `~/.dsh/sessions` layout (names and sizes only) on Xiang’s MacBook Pro and Mac mini; `DeepSeek Harness.app` Info.plist version only (0.2.2-rc.5 on both machines). This note does not replace those earlier documents; it registers how the six Channel/status/context/sub-agent questions map onto them.
 
 This research did not launch `DeepSeek Harness.app` or `desktop-host` `cli.js`, did not contact the shared dsh Host on :3080 or its token / `ipc.sock` / `workspace.json`, did not read `~/.dsh` credential files or `~/.gemini`, did not use ports 8787 or 18791, did not touch tmux `pharos` / `aisdkagents`, and did not commit or push.

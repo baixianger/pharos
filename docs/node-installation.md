@@ -46,12 +46,14 @@ Older 2.0.4 clients check upgrades with `pharos update --check`. Their updater c
 
 Version 2.0.8 provides managed-service handoff on macOS. Real shell launchd and Homebrew upgrades verified the running executable, unchanged identity and service configuration, and authenticated Server heartbeat. Shell installation failure after stopping restored the original service; a subsequent retry succeeded. Once both the installed CLI and Node support this protocol, the routine entry is:
 
+When a newer Node first starts with a version 4 lifecycle database, its service helper prepares version 5 before starting the daemon. It retains a separate version 4 backup in the Node runtime directory. An active old Node or a failed migration prevents startup; inspect `node.log` and preserve the database and backup before recovery. Older binaries cannot read the migrated store, so rollback requires restoring its matching backup while the Node is stopped.
+
 ```sh
 pharos update --check
-pharos update --apply
+pharos update
 ```
 
-`--apply` asks for confirmation. It uses the installation receipt to keep the original channel and paths: Homebrew upgrades the original Formula; a shell installation updates its original root and command links. The installer records `installRoot` and `binDir`; older shell receipts are accepted only when their original links can be proved. Unknown ownership, a foreign service or ambiguous locations are refused. `--apply --yes` is for approval already obtained. `--to X.Y.Z` explicitly selects a newer immutable version, including a release being validated before latest promotion; it does not permit downgrades.
+In the next client revision, `pharos update` asks for confirmation and installs; `--check` only checks availability. Installed 2.0.8 still needs `pharos update --apply` for its first upgrade. The updater uses the installation receipt to keep the original channel and paths: Homebrew upgrades the original Formula; a shell installation updates its original root and command links. The installer records `installRoot` and `binDir`; older shell receipts are accepted only when their original links can be proved. Unknown ownership, a foreign service or ambiguous locations are refused. `--yes` is for approval already obtained. `--to X.Y.Z` explicitly selects a newer immutable version, including a release being validated before latest promotion; it does not permit downgrades.
 
 The updater downloads and verifies before stopping a service. A shared task lease and exclusive update lease fence new work; any active or unresolved managed task defers automatic handoff. A supported owner status response alone is not an idle guarantee. After acquiring the exclusive lease, the updater rechecks durable turn/request/queue state and unacknowledged owner-operation receipts, stops only its verified service, waits for the host daemon lease, applies the prepared package, and verifies the installed version/checksum/channel/location. It then restores the previously running service and checks the same identity, credentials and authenticated Server heartbeat. A previously stopped Node stays stopped. Failed installation attempts restore the previously running service when possible and report recovery failure explicitly.
 

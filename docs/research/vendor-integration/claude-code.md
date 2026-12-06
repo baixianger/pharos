@@ -4,6 +4,8 @@ summary: Vendor integration sources and machine quota wiring, rechecked 2026-11-
 
 # Claude Code (Anthropic CLI) — Pharos vendor integration research
 
+Session 读取、attach、恢复、发送及 T3 / Orca 对照统一维护在 [Session access quirks](../../providers/session-access-quirks.md)；本页旧日期的厂商资料不代表新版 TUI 已逐家验收。
+
 - **Date:** 2026-11-28
 - **Vendor slug:** `claude-code`
 - **Vendor / product:** Claude Code (Anthropic CLI; also Desktop / IDE / cloud sessions)

@@ -23,6 +23,7 @@ mod tui_local_node;
 mod tui_local_view;
 mod tui_machine;
 mod tui_remote;
+mod tui_style;
 mod update_commands;
 mod update_service;
 
@@ -141,7 +142,7 @@ fn print_usage() {
     eprintln!(
         "pharos --version (-V): installed release version; development builds use the component version"
     );
-    eprintln!("pharos update [--check | --apply [--yes]] [--to VERSION]: approved installation-owned update; restores a verified idle Node service");
+    eprintln!("pharos update [--check | --yes] [--to VERSION]: upgrade with confirmation; restores a verified idle Node service");
     #[cfg(feature = "daemon")]
     eprintln!(
         "pharos serve [--role combined|node] [--addr 127.0.0.1:18790] [--data-dir PATH | --node-data-dir PATH] [--session-adapter PROVIDER] [--owner-token-file PATH] [--disable-control]"
@@ -172,7 +173,7 @@ fn print_usage() {
     );
     #[cfg(feature = "daemon")]
     eprintln!(
-        "pharos node-store migrate-lifecycle|migrate-lifecycle-v2|migrate-lifecycle-v3|migrate-approvals|migrate-questions --db ABSOLUTE --backup NEW_ABSOLUTE --confirm-stopped"
+        "pharos node-store migrate-lifecycle|migrate-lifecycle-v2|migrate-lifecycle-v3|migrate-lifecycle-v4|migrate-approvals|migrate-questions --db ABSOLUTE --backup NEW_ABSOLUTE --confirm-stopped"
     );
     eprintln!(
         "pharos channel create|list|get|read|send|reply|join|leave --channel ID\npharos thread create|list --channel ID\npharos thread recent|read-all|summary|get|read|send|reply|join|leave --channel ID --thread ID\nUse private --owner-token-file / --token-file; join saves --token-out without printing it.\nLegacy grokbot serve is retired; Grokbot uses the same scoped chat reply commands."

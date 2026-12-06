@@ -51,6 +51,36 @@ pub(super) fn bounded(mut command: Command, timeout: Duration) -> Result<std::pr
     stderr.take(32_769).read_to_end(&mut err).map_err(|_| "Cannot read service result")?;
     Ok(std::process::Output { status, stdout: out, stderr: err })
 }
+
+/// Called only after the verified service has stopped and the host lease is held.
+/// A failed or interrupted migration may already have committed: preserve its
+/// backup and do not infer database compatibility from an error response.
+pub(super) fn prepare_store(binary: &Path, home: &Path) -> Result<(), String> {
+    let runtime = home.join("runtime");
+    pharos_platform::verify_private_dir(&runtime).map_err(|_| "Node runtime directory unavailable")?;
+    let db = runtime.join("lifecycle.sqlite3");
+    let backup = runtime.join(format!("lifecycle-v4-backup-{}.sqlite3", uuid::Uuid::new_v4()));
+    let mut command = Command::new(binary);
+    command.args(["node-store", "prepare-upgrade", "--db"]).arg(&db)
+        .arg("--backup").arg(&backup).arg("--confirm-stopped")
+        .env("PHAROS_NO_UPDATE_CHECK", "1");
+    let context = || format!("Node database preparation was not verified; possible backup: {}", backup.display());
+    let output = bounded(command, Duration::from_secs(120)).map_err(|_| context())?;
+    if !output.status.success() { return Err(context()); }
+    let value: Value = serde_json::from_slice(&output.stdout).map_err(|_| context())?;
+    if !valid_store_report(&value, &backup) { return Err(context()); }
+    Ok(())
+}
+
+fn valid_store_report(value: &Value, backup: &Path) -> bool {
+    if value["version"] != 5 { return false; }
+    match (value["status"].as_str(), value["migrated"].as_bool()) {
+        (Some("current"), Some(false)) => value["backup"].is_null(),
+        (Some("migrated"), Some(true)) => value["backup"].as_str().is_some_and(|p| Path::new(p) == backup),
+        // A running managed Node must already have its lifecycle store.
+        _ => false,
+    }
+}
 impl Handoff {
     pub fn inspect(state: &Installed) -> Result<Self, String> {
         if !cfg!(target_os = "macos") || !matches!(state.manager, Manager::Shell | Manager::Homebrew) {
@@ -171,6 +201,15 @@ fn journal_idle(root: &Path) -> Result<(), String> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    #[test]
+    fn upgrade_accepts_only_matching_current_or_migrated_store_report() {
+        let backup = Path::new("/private/node/lifecycle-backup.sqlite3");
+        assert!(valid_store_report(&serde_json::json!({"version":5,"status":"current","migrated":false,"backup":null}), backup));
+        assert!(valid_store_report(&serde_json::json!({"version":5,"status":"migrated","migrated":true,"backup":"/private/node/lifecycle-backup.sqlite3"}), backup));
+        for value in [serde_json::json!({"version":5,"status":"absent","migrated":false,"backup":null}), serde_json::json!({"version":4,"status":"current","migrated":false,"backup":null}), serde_json::json!({"version":5,"status":"migrated","migrated":true,"backup":"/other"}), serde_json::json!({"version":5,"status":"current","migrated":true,"backup":null})] {
+            assert!(!valid_store_report(&value, backup));
+        }
+    }
     #[test]
     fn update_service_journal_probe_never_acknowledges_unfinished_work() {
         let dir = tempfile::tempdir().unwrap();

@@ -975,3 +975,5 @@ mod tests {
 pub use pharos_store_schema::node_local::migrate_lifecycle_v1 as migrate_node_lifecycle_v1;
 pub use pharos_store_schema::node_local::migrate_lifecycle_v2 as migrate_node_lifecycle_v2;
 pub use pharos_store_schema::node_local::migrate_lifecycle_v3 as migrate_node_lifecycle_v3;
+pub use pharos_store_schema::node_local::migrate_lifecycle_v4 as migrate_node_lifecycle_v4;
+pub use pharos_store_schema::node_local::prepare_lifecycle_upgrade as prepare_node_lifecycle_upgrade;

@@ -294,11 +294,23 @@ pub trait SessionService: Send + Sync {
 
     async fn list_history(&self, session_id: &str) -> Result<Vec<CanonicalTurn>, PharosApiError>;
 
+    async fn history_page(&self, _session_id: &str, _cursor: Option<&str>, _limit: usize) -> Result<pharos_api::SessionHistoryPage, PharosApiError> {
+        Err(unsupported_operation("history", "paged history is unavailable"))
+    }
+
+    async fn delivery_options(&self, _session_id: &str) -> Result<pharos_api::SessionDeliveryOptions, PharosApiError> { Err(unsupported_operation("queue", "delivery options unavailable")) }
+    async fn native_queue_submit(&self, _session_id: &str, _request: pharos_api::NativeQueueRequest) -> Result<pharos_api::NativeQueueReceipt, PharosApiError> { Err(unsupported_operation("queue", "native queue unavailable")) }
+    async fn native_queue_receipt(&self, _session_id: &str, _request_id: &str) -> Result<pharos_api::NativeQueueReceipt, PharosApiError> { Err(unsupported_operation("queue", "native queue unavailable")) }
+
     async fn send_message(
         &self,
         session_id: &str,
         request: SendSessionMessageRequest,
     ) -> Result<CanonicalTurn, PharosApiError>;
+
+    async fn send_live_message(&self, _session_id: &str, _request: SendSessionMessageRequest) -> Result<CanonicalTurn, PharosApiError> {
+        Err(unsupported_operation("send", "live-only sending is unavailable"))
+    }
 
     async fn steer(
         &self,

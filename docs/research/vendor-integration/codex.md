@@ -1,6 +1,22 @@
 ---
-summary: Vendor integration sources and machine quota wiring, rechecked 2026-11-30.
+summary: Codex integration notes with versioned history and existing-daemon queue limits; queue reliability rechecked against official 0.174 source on 2026-12-06.
 ---
+
+Session 读取、attach、恢复、发送及 T3 / Orca 对照统一维护在 [Session access quirks](../../providers/session-access-quirks.md)；本页旧日期的厂商资料不代表新版 TUI 已逐家验收。
+
+## Read-only history — 2026-12-05
+
+The [current app-server reference](https://learn.chatgpt.com/docs/app-server) documents `thread/turns/list` as a cursor-paginated history read that does not resume a thread. `itemsView: "full"` requests full items; a cursor is needed to retrieve older pages. `thread/read` also does not resume or subscribe, but loading full history through `includeTurns` is deprecated for paginated threads. The local CLI reports 0.174.0; this documents the vendor contract rather than a live acceptance test of that version.
+
+Pharos's existing Codex reply-correlation fallback requests only a recent page and does not expose a history cursor. Discovery's source path and native ID alone do not prove which Codex home owns a thread. Do not treat that fallback as complete discovered history or use resume merely to display it.
+
+## Native queue reliability — 2026-12-06
+
+Official `rust-v0.174.0` source (`2d42293d1d32079068f1e4ed8aa70fdbf146ec01`) confirms that every enqueue allocates a fresh submission ID, including calls with the same `clientUserMessageId` ([queue store](https://github.com/openai/codex/blob/2d42293d1d32079068f1e4ed8aa70fdbf146ec01/codex-rs/state/src/runtime/queued_items.rs#L79-L105), [service](https://github.com/openai/codex/blob/2d42293d1d32079068f1e4ed8aa70fdbf146ec01/codex-rs/ext/queue/src/service.rs#L275-L292)). That ID correlates messages; it does not make enqueue idempotent. Persist a Pharos request claim before the single RPC, and keep a lost response or crash as unknown without automatic resubmission. An enqueue receipt proves queued, not consumed; absence from queue/list does not prove execution.
+
+Only connect to an already-running daemon in the verified Codex home. `codex app-server proxy` relays WebSocket bytes, requiring HTTP upgrade and masked frames; it is not JSONL. Do not automatically start a daemon, resume a thread, or acquire a second writer to make an external-session send work. A successful queue/list can include persisted unloaded threads, so it alone is insufficient to advertise live delivery. Keep prompts in RPC input, not CLI `--message` arguments.
+
+The Pharos Channel/Thread wake ledger currently uses `SessionService::send_message`; its existing `stored` / `consumed` / `uncertain` records do not establish native queue integration. The native queue request ledger and TUI are under implementation, not released or accepted as a real two-client delivery path. See [the maintained reliability boundary](../../providers/session-access-quirks.md#channel--thread-与-codex-原生队列的可靠性边界). The older recommendations below are constrained by this section; `--resume` is not an automatic fallback for another client's active session.
 
 Researched 2026-11-28, sources:
 
@@ -25,7 +41,7 @@ The current [OpenAI skill documentation](https://learn.chatgpt.com/docs/build-sk
 | 1. Status hooks | Command hooks on stdin JSON (`session_id`, `hook_event_name`, …). Events map cleanly to the five ADR-0016 states. | Step 1 done: wrapper, stdin parse, event map, example `~/.codex/hooks.json` template. Live E2E has seen all five states. | Install **user-global** hooks once; user must **trust** them in `/hooks`. Do not enable project hooks by default. Do not map `SubagentStart`/`Stop` onto the parent. | S (install + trust UX) |
 | 2. Session / thread IDs | CLI session id, app-server `thread.id`, and rollout id share one UUID space. `thread.sessionId` is the live tree root (forks keep the root). Resume/attach via `codex resume`, `codex exec resume`, or `thread/resume`. | Adapter stores `session_id ↔ vendor thread.id`, resumes with `thread/resume`, starts turns with `turn/start`. Node translates `(vendor, vendorSessionId)` → `pharos_session_id`. | Always persist **both** `thread.id` and `thread.sessionId`. Bind hook `session_id` (parent id, even on subagent hooks) to that table; drop unbound updates. | S (already mostly done) |
 | 3. Context % | Live: `thread/tokenUsage/updated`. Disk: rollout `event_msg` / `token_count` with `last_token_usage` + `model_context_window`. | Adapter already ingests the notification into `ContextUsageSection`. | **Bug:** ingest uses `total.totalTokens` (lifetime sum). Use **`last.totalTokens / modelContextWindow`**. If the window is missing, show “unknown”. Do not treat account `usedPercent` as context fill. | S |
-| 4. Push into a running session | Idle/owned: `turn/start`. Active owned: `turn/steer`. Foreign TUI/desktop/daemon: `codex queue --thread <id> --message …` (`thread/queue/add`, `--resume` to wake). `thread/inject_items` does **not** start a user turn. | Adapter `send_prompt`: Queue waits until idle then `turn/start`; Steer uses `turn/steer` when a turn is active. | For sessions Pharos does not already own, use the local app-server daemon + `thread/queue/add` (or `codex queue`). Do not wait-and-`turn/start` against a live TUI. | M |
+| 4. Push into a running session | Idle/owned: `turn/start`. Active owned: `turn/steer`. Foreign live session: existing same-home daemon + `thread/queue/add`, subject to the 0.174 reliability boundary above. `thread/inject_items` does **not** start a user turn. | Adapter `send_prompt`: Queue waits until idle then `turn/start`; Steer uses `turn/steer` when a turn is active. | External native queue remains separate from the adapter's Queue mode and the Channel/Thread ledger. No automatic daemon start/resume or unknown-result retry. | M |
 | 5. Sub-agents | Yes. `spawn_agent` (also matches hook tool name `Agent`) creates a **child thread**. Hooks: `SubagentStart` / `SubagentStop`. `agent_id` = child thread id; hook `session_id` stays the **parent**. Built-ins: `default`, `worker`, `explorer`. Custom agents in `~/.codex/agents/` or `.codex/agents/`. | Status CLI correctly **skips** `SubagentStart`/`Stop` so they do not rewrite the parent. Surface ingest already maps `subAgentActivity` / `spawnAgent` under the parent (`parent_id`, `child_session_id`). | Wire child threads as nested tasks: status/context/transcript keyed by `agent_id`. Optional later: hook those two events to upsert child status, not parent status. Do not auto-approve child tool calls. | M |
 | 6. Limits / path | Hook **trust** blocks zero-touch. `features.hooks` is stable and on by default. Desktop and CLI share app-server + the same hook sources. Approvals and sandbox are inherited; they must not be bypassed. | ADR-0016: status is display-only. Fail-open hook wrapper. Example hooks are not installed in the repo project file (currently empty `{"hooks":{}}`). Local CLI here is **0.172.0**; adapter comments still say 0.167. | Recommended path below. Never use `--dangerously-bypass-hook-trust` outside isolated fixtures. Never let status hooks approve tools. | — |
 
@@ -229,9 +245,9 @@ Pick the path from who already owns the live thread:
 | --- | --- | --- |
 | Thread is idle and Pharos already has an app-server subscription (Node-owned session) | `turn/start` with `{ threadId, input: [{ "type": "text", "text": "…" }] }` | — |
 | Thread has an in-flight turn that Pharos started | `turn/steer` with `expectedTurnId` + input. Official: no new `turn/started`. Adapter already implements this as `PromptMode::Steer`. | A second `turn/start` (adapter comments: known race, empty rollout / immediate failed turn). Adapter Queue mode waits up to 45s for idle first. |
-| User has the session open in TUI, desktop, or the shared daemon, and Pharos is not the sole client | `codex queue --thread <id> --message "…"` or app-server `thread/queue/add` (`threadId`, `input`, required `clientUserMessageId`). Use `--resume` / daemon attach if the thread is not loaded. | `thread/start` (would create a new thread). Blind `turn/start` from a second process. |
+| User has the session open in TUI, desktop, or the shared daemon, and Pharos is not the sole client | Verify the existing same-home daemon, native identity and loaded thread, then `thread/queue/add` (`threadId`, `input`, `clientUserMessageId`) with a durable one-submit claim. Unsupported or unavailable stays read-only. | `thread/start`, blind `turn/start`, automatic daemon start/resume, or retrying enqueue after a lost response. |
 | Need to plant hidden model context, not a user message | `thread/inject_items` | Using inject as a “send to chat” API — it does not start a turn |
-| Session only exists as a rollout on disk | `thread/resume` or `codex resume` / `codex exec resume`, then `turn/start` | Assuming hook `session_id` alone means the process is alive |
+| Session only exists as a rollout on disk | Explicit adoption/resume after source/native identity and sole-writer eligibility are established; use original identity and CWD. This is separate from queue delivery. | Assuming hook `session_id` alone proves a live or unowned thread; silently resuming to read history or enable queue. |
 
 `codex debug app-server send-message-v2` exists for development; product code should use the documented RPCs or `codex queue`.
 
@@ -312,7 +328,7 @@ Control from Pharos, if ever needed and only with the same approval rules: `turn
 
 1. **Status (now):** keep the existing `pharos hook -- session status` path. Install the checked-in Codex example into `~/.codex/hooks.json` when the user is ready, then complete one `/hooks` trust. Extend the template later with `SubagentStart`/`SubagentStop` only as child sensors (still skipped for parent state).
 2. **Context % (now, small fix):** change ingest to `last.totalTokens / modelContextWindow`; attach the ratio to the status payload; render a Claude-like ring on the session / Agent detail pane. Fallback: latest rollout `token_count` when no live subscription exists.
-3. **Push (next):** keep `turn/start` + `turn/steer` for Node-owned app-server sessions. Add a “foreign live session” path: attach to the local app-server daemon and `thread/queue/add` (or shell out to `codex queue`) so Channel messages land in a session the user already has open.
+3. **Push (next):** keep `turn/start` + `turn/steer` for Node-owned app-server sessions. Add an existing-daemon-only `thread/queue/add` path with durable one-submit claims, honest queued/unknown states and no automatic retry. Channel/Thread routing and consumption correlation require their own acceptance; native queue support in a Session input box does not close that work.
 4. **Sub-agents (next):** nest `SubagentTask` in the web session detail (id, type, status, transcript link, own context %). Optional hook-driven upsert keyed by `agent_id`. Do not auto-create Channel-level agents for every spawn.
 5. **Desktop:** treat it as another app-server client on the same threads and hook sources, not a third integration. Prefer daemon attach over driving the GUI.
 
@@ -322,7 +338,7 @@ Control from Pharos, if ever needed and only with the same approval rules: `turn
 | --- | --- | --- |
 | Global hook install + documented `/hooks` trust | S | Mostly operational; code already exists |
 | Context % fix + status payload + UI ring | S | One ingest bugfix plus API/UI |
-| Daemon attach + `thread/queue/add` for foreign sessions | M | Need 0.172 probe, capability fallback, no second writer |
+| Existing daemon + `thread/queue/add` for foreign sessions | M | 0.174 source rechecked; durable receipt, live identity/capability probe and real two-client acceptance needed; no second writer or automatic resend |
 | Subagent nesting in session detail | M | Ingest already has the fields; web + Node binding work |
 | Managed/system hook zero-trust-friction path | L / later | Admin-only; not needed for personal Node |
 

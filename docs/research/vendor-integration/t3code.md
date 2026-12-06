@@ -1,4 +1,24 @@
+---
+summary: Use T3 Code as a functional reference for provider identity, capability-gated ACP access, single-writer ownership and authenticated transcript routing; its GUI stack is not a TUI dependency.
+---
+
 # T3 Code (pingdotgg/t3code) — headless session reference
+
+Session 读取、attach、恢复、发送及 T3 / Orca 对照统一维护在 [Session access quirks](../../providers/session-access-quirks.md)；本页旧日期的厂商资料不代表新版 TUI 已逐家验收。
+
+## Session access reference — 2026-12-06
+
+Current source inspected at `7d1122630c5b51c93545e9148fba67d10a8d4769`. T3 Code and Orca are functional references for provider access, historical Session identity and local/direct/relay routing. Their GUI stack is not a Pharos TUI dependency or a terminal layout template. The older runtime review below remains dated separately.
+
+- `AgentSessionImporter.ts` binds an imported Session to its provider instance, native ID or path, and working directory. Import writes a T3 projection; it does not prove a read-only attachment to an already-running vendor CLI. Pharos must keep the original provider identity and source when opening a discovered Session.
+- `AcpSessionRuntime.ts` probes advertised capabilities and separates loading or resuming an existing Session from creating one and sending a prompt. ACP load may start an Agent and replay history. Reading history must not silently load, resume or create a writer.
+- `CodexAdapterV2.ts` handles active-writer conflicts. A discovered transcript does not grant control over its originating runtime; an unknown external writer must not be taken over.
+- `threadHistoryPaging.ts` bounds projected history by turns, items and encoded bytes. Earlier-history requests are explicit. This does not establish that the initial provider import is incremental.
+- `threadTranscriptHttp.ts` uses a common transcript request with environment-specific connection and authorization inputs, including relay signing. A common view does not make local and relay permissions interchangeable.
+
+Pharos keeps one Session view while the selected machine determines its authenticated route. The owner-local paged native Codex reader and live-only managed composer are under implementation; Server/LAN paging and external-native sending are separate capabilities. No fallback may turn unsupported history into a new empty Session.
+
+Source files and SHA-256 receipts are retained in `internal/evidence/tui-reference-20261205/`, including the `session-access/` review. No upstream code was executed or copied into production.
 
 Researched **2026-11-28**. T3 Code is **not** a coding-agent vendor; it is an open host that **owns provider processes** (Codex app-server, Claude CLI, Cursor, OpenCode, ACP agents, …) and exposes them to web/desktop/mobile clients. Use it as a **reference architecture** for Pharos Node’s ephemeral/headless runner ([ADR-0019](../../adr/0019-ephemeral-headless-members.md)), not as a dependency.
 

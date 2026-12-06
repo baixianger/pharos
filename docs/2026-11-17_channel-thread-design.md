@@ -59,6 +59,12 @@ The human owner remains an implicit administrator of the personal application. A
 - Hook reports carry verified Session identity and exact conversation attribution. Sequence is monotonic **per actual Session**, across all its conversations. Duplicate/stale callbacks cannot regress state; revoked bindings cannot publish state. `Stop` means a turn ended, not that the Agent process died. Hooks are not silently installed by this feature.
 - SuperAgent remains an ordinary bound Agent receiving durable objectives. Channel configuration manages the space and can explicitly target a child; Thread objectives stay scoped there. There is no second scheduler and no invented server-side task completion.
 
+### Codex native queue boundary (2026-12-06)
+
+The current Channel/Thread wake ledger records delivery through `SessionService::send_message`; it does not yet route through Codex's external native queue. `stored` means provider accepted, while `consumed` requires an explicit reply/ack. An uncertain result must not be replayed automatically.
+
+Codex 0.174 allocates a fresh submission ID on every enqueue, including repeated `clientUserMessageId` values. Any native queue integration must claim the scoped request durably before a single enqueue, preserve unknown outcomes across restart, and distinguish queued from processed. Neither successful queue/list nor a disappeared queue item proves consumption. Source identity, existing-daemon-only access and binding-epoch correlation remain required; real two-client disconnect/crash recovery is still unverified. Keep the versioned facts and acceptance gaps in [Session access quirks](providers/session-access-quirks.md#channel--thread-与-codex-原生队列的可靠性边界).
+
 ## Shared core and persistence
 
 Rename the first-party `pharos-thread` crate to **`pharos-chat`**, with `SqliteChatStore`, `ChatError`, `ConversationRef`, Channel/Thread entities and one delivery engine. Channel/Thread HTTP handlers are thin scope adapters; do not duplicate binding, hook, wake, authentication or reconciliation state machines.
