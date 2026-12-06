@@ -1196,6 +1196,18 @@ mod tests {
         assert_eq!(status, 200);
         assert!(!list["superagents"].as_array().unwrap().is_empty());
         let desk = format!("{prefix}/channels/{}/superagent", work.channel);
+        // A private cancelled run may be read only by its original owner. The
+        // terminal event closes without starting or repeating a model call.
+        let stream_url = format!("{desk}/runs/{}/stream", probe.run_id);
+        assert_eq!(client.get(&stream_url).header("host", "pharos.constpi.com").send().await.unwrap().status(), 401);
+        assert_eq!(client.get(&stream_url).header("host", "pharos.constpi.com").header("cookie", &bob).send().await.unwrap().status(), 404);
+        let stream = client.get(&stream_url).header("host", "pharos.constpi.com").header("cookie", &alice).send().await.unwrap();
+        assert_eq!(stream.status(), 200);
+        assert_eq!(stream.headers()["content-type"], "text/event-stream");
+        let events = tokio::time::timeout(std::time::Duration::from_secs(3), stream.text()).await.unwrap().unwrap();
+        assert!(events.contains("event: terminal"));
+        assert!(!events.contains("event: partial"));
+
         let metadata = client
             .get(&desk)
             .header("host", "pharos.constpi.com")

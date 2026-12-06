@@ -27,7 +27,7 @@ hex = "0.4"
 measured-init-fixture = ["identity"]
 default = []
 local-invitation-test = ["identity"]
-superagent = ["dep:rig-core", "dep:rig-reqwest", "dep:serde_json", "dep:tokio"]
+superagent = ["dep:rig-core", "dep:rig-reqwest", "dep:serde_json", "dep:tokio", "dep:futures-util"]
 superagent-test = ["superagent", "rig-core/test-utils", "dep:tracing", "dep:tracing-subscriber"]
 identity = ["dep:aes-gcm", "dep:zeroize", "dep:axum", "dep:better-auth", "dep:better-auth-seaorm", "dep:serde", "dep:serde_json", "dep:tokio", "dep:url"]
 
@@ -104,3 +104,7 @@ required-features = ["identity"]
 [[example]]
 name = "pg_node_init"
 required-features = ["identity"]
+
+[dependencies.futures-util]
+workspace = true
+optional = true

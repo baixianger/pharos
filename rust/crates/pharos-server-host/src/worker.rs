@@ -147,6 +147,7 @@ pub(crate) struct TestModel(pub Box<dyn ModelPort + Send>);
 #[cfg(test)]
 impl ModelPort for TestModel {
     fn set_run(&mut self, run_id: &str) -> Result<(), String> { self.0.set_run(run_id) }
+    fn set_text_sink(&mut self, sink: Option<pharos_server::superagent::TextSink>) { self.0.set_text_sink(sink); }
     fn turn(&mut self, scope: &pharos_server::superagent::Scope, history: &[String]) -> Result<pharos_server::superagent::Turn, String> { self.0.turn(scope, history) }
     fn take_usage(&mut self) -> Option<pharos_server::superagent::ModelUsage> { self.0.take_usage() }
     fn set_approved_skills(&mut self, skills: &[String]) -> Result<(), String> { self.0.set_approved_skills(skills) }
@@ -1476,6 +1477,7 @@ pub(crate) async fn start(
                 last_usage: None,
                 approved_skills: Vec::new(),
                 summary_mode: false,
+                text_sink: None,
                 model_keys: Some(model_keys.clone()),
                 #[cfg(test)]
                 endpoint: None,
@@ -1494,6 +1496,7 @@ struct SessionModel {
     last_usage: Option<pharos_server::superagent::ModelUsage>,
     approved_skills: Vec<String>,
     summary_mode: bool,
+    text_sink: Option<pharos_server::superagent::TextSink>,
     /// Per-tenant key storage and plan limits (ADR-0012). `None` keeps the
     /// pre-existing behaviour: the operator's `model_secret`, no metering.
     model_keys: Option<Arc<ModelKeysAccess>>,
@@ -1591,6 +1594,7 @@ impl ModelKeysAccess {
     }
 }
 impl ModelPort for SessionModel {
+    fn set_text_sink(&mut self, sink: Option<pharos_server::superagent::TextSink>) { self.text_sink = sink; }
     fn set_run(&mut self, run: &str) -> Result<(), String> {
         self.last_usage = None;
         self.approved_skills.clear();
@@ -1656,7 +1660,7 @@ impl ModelPort for SessionModel {
             inner.instructions.push_str("\n\nApproved channel skills:\n");
             inner.instructions.push_str(&self.approved_skills.join("\n\n"));
         }
-        let (turn, mut usage) = inner.turn_with_cancel(history, Some(self.cancelled.clone()))?;
+        let (turn, mut usage) = inner.turn_with_text_sink(history, Some(self.cancelled.clone()), if self.summary_mode { None } else { self.text_sink.clone() })?;
         if !self.summary_mode && self.binding.model_ref == "opencode-go" && override_endpoint.is_none() {
             usage.context_window = pharos_server::superagent::configured_model::opencode_go_context_window(&self.binding.model);
             usage.context_window_source = usage.context_window.map(|_| "opencodeGoPublicCatalog".to_owned());
@@ -1719,6 +1723,7 @@ impl RealModelBudget {
                     last_usage: None,
                     approved_skills: Vec::new(),
                 summary_mode: false,
+                text_sink: None,
                     model_keys: None,
                     endpoint: None,
                 }),
@@ -1736,6 +1741,7 @@ struct BudgetedRealModel {
 }
 #[cfg(test)]
 impl ModelPort for BudgetedRealModel {
+    fn set_text_sink(&mut self, sink: Option<pharos_server::superagent::TextSink>) { self.inner.set_text_sink(sink); }
     fn set_run(&mut self, run: &str) -> Result<(), String> {
         use std::sync::atomic::Ordering;
         self.admitted_run = false;
@@ -1848,10 +1854,16 @@ impl Drop for WorkerLifetime {
     }
 }
 struct GuardedModel<M> {
+    live_text: pharos_server::superagent_surface::LiveText,
     inner: M,
     cancelled: Arc<std::sync::atomic::AtomicBool>,
 }
+impl<M> Drop for GuardedModel<M> {
+    fn drop(&mut self) { self.live_text.end(); }
+}
 impl<M: ModelPort> ModelPort for GuardedModel<M> {
+    fn begin_private_stream(&mut self, run: &str) { self.inner.set_text_sink(Some(self.live_text.begin(run))); }
+    fn end_private_stream(&mut self) { self.inner.set_text_sink(None); self.live_text.end(); }
     fn set_run(&mut self, run: &str) -> Result<(), String> {
         self.inner.set_run(run)
     }
@@ -2097,6 +2109,7 @@ where
                     }
                     let iteration = (|| {
                         let mut model = GuardedModel {
+                            live_text: health.live_text.clone(),
                             inner: factory(&b, task_cancelled.clone())?,
                             cancelled: task_cancelled,
                         };
@@ -2203,6 +2216,59 @@ mod runtime_tests {
             ]))
         }
     }
+    #[test]
+    #[ignore = "explicit live provider call using registry-injected credential"]
+    fn live_provider_streams_text_for_dedicated_synthetic_turn() {
+        assert!(std::env::var_os("OPENCODE_API_KEY").is_some());
+        let binding = WorkerBinding {
+            tenant: "synthetic-stream-tenant".into(), channel: "synthetic-stream-channel".into(), principal: "synthetic".into(), member_instance: "synthetic".into(), agent: "synthetic".into(), model_ref: "opencode-go".into(), model: "glm-5.3-flash".into(), instructions: "Answer the request directly. Do not call tools.".into(), max_steps: 1, max_tools: 0, budget_ms: 60000, human_input_allow_members: false, human_input_max_wait_seconds: 60,
+            agent_secret: SecretRef::Environment { name: "OPENCODE_API_KEY".into() }, model_secret: SecretRef::Environment { name: "OPENCODE_API_KEY".into() },
+        };
+        let chunks = Arc::new(std::sync::Mutex::new(Vec::<String>::new())); let captured = chunks.clone();
+        let mut model = SessionModel { binding, cancelled: Arc::new(std::sync::atomic::AtomicBool::new(false)), session: None, last_usage: None, approved_skills: Vec::new(), summary_mode: false, text_sink: Some(Arc::new(move |text| captured.lock().unwrap().push(text.to_owned()))), model_keys: None, endpoint: None };
+        model.set_run(&format!("synthetic-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos())).unwrap();
+        let scope = Scope { tenant:"synthetic-stream-tenant".into(), channel:"synthetic-stream-channel".into(), principal:"synthetic".into(), member_instance:"synthetic".into(), model_ref:"opencode-go".into(), agent:"synthetic".into() };
+        let turn = model.turn(&scope, &[superagent::rig_adapter::user_message("Write a friendly 120-word story about a boat crossing a calm sea. Do not use any tools.").unwrap()]).unwrap();
+        assert!(turn.calls.is_empty());
+        let final_text = superagent::rig_adapter::visible_text(&turn.message).unwrap();
+        let values = chunks.lock().unwrap();
+        assert!(values.len() >= 2, "provider did not expose multiple fragments");
+        assert_eq!(values.concat(), final_text);
+        println!("provider_stream_chunks={} answer_bytes={} final_matches=true", values.len(), final_text.len());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn streaming_model_delivers_real_text_fragments() {
+        let router = axum::Router::new().route("/v1/chat/completions", axum::routing::post(|axum::Json(body): axum::Json<serde_json::Value>| async move {
+            assert_eq!(body["stream"], true);
+            let events = concat!(
+                "data: {\"id\":\"synthetic\",\"object\":\"chat.completion.chunk\",\"model\":\"synthetic\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"hello\"},\"finish_reason\":null}]}\n\n",
+                "data: {\"id\":\"synthetic\",\"object\":\"chat.completion.chunk\",\"model\":\"synthetic\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\" world\"},\"finish_reason\":null}]}\n\n",
+                "data: {\"id\":\"synthetic\",\"object\":\"chat.completion.chunk\",\"model\":\"synthetic\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+                "data: [DONE]\n\n"
+            );
+            ([(axum::http::header::CONTENT_TYPE, "text/event-stream")], events)
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let dir = tempfile::tempdir().unwrap(); let key = dir.path().join("synthetic-key");
+        std::fs::write(&key, "synthetic-key").unwrap();
+        std::fs::set_permissions(&key, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+        let binding: WorkerBinding = serde_json::from_value(serde_json::json!({"tenant":"fixture","channel":"channel","principal":"principal","memberInstance":"member","agent":"agent","modelRef":"openai","model":"synthetic","instructions":"synthetic","maxSteps":3,"maxTools":0,"budgetMs":30000,"agentSecret":{"kind":"file","path":key},"modelSecret":{"kind":"file","path":key}})).unwrap();
+        let observed = Arc::new(std::sync::Mutex::new(Vec::<String>::new())); let captured = observed.clone();
+        let endpoint = format!("http://{address}/v1");
+        tokio::task::spawn_blocking(move || {
+            let mut model = SessionModel { binding, cancelled: Arc::new(std::sync::atomic::AtomicBool::new(false)), session: None, last_usage: None, approved_skills: Vec::new(), summary_mode: false, text_sink: Some(Arc::new(move |text| captured.lock().unwrap().push(text.to_owned()))), model_keys: None, endpoint: Some(endpoint) };
+            model.set_run("run-one").unwrap();
+            let scope = Scope { tenant:"fixture".into(), channel:"channel".into(), principal:"principal".into(), member_instance:"member".into(), model_ref:"openai".into(), agent:"agent".into() };
+            let turn = model.turn(&scope, &[superagent::rig_adapter::user_message("synthetic").unwrap()]).unwrap();
+            assert_eq!(superagent::rig_adapter::visible_text(&turn.message).unwrap(), "hello world");
+        }).await.unwrap();
+        assert_eq!(&*observed.lock().unwrap(), &["hello", " world"]);
+        server.abort();
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn go_session_header_is_run_stable_and_isolated() {
         use std::sync::Mutex;
@@ -2243,6 +2309,7 @@ mod runtime_tests {
                 last_usage: None,
                 approved_skills: Vec::new(),
                 summary_mode: false,
+                text_sink: None,
                 model_keys: None,
                 endpoint: Some(endpoint.clone()),
             };
@@ -3660,6 +3727,7 @@ mod runtime_tests {
                 last_usage: None,
                 approved_skills: Vec::new(),
                 summary_mode: false,
+                text_sink: None,
                 model_keys: None,
                 endpoint: Some(endpoint),
             };
@@ -3673,6 +3741,7 @@ mod runtime_tests {
                 last_usage: None,
                 approved_skills: Vec::new(),
                 summary_mode: false,
+                text_sink: None,
                 model_keys: None,
                 endpoint: None,
             };

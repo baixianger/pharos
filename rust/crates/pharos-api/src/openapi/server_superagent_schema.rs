@@ -154,6 +154,13 @@ pub(super) fn install(doc: &mut Value) {
             reference("ServerSuperAgentRun"),
         ),
         (
+            format!("{prefix}/runs/{{runId}}/stream"),
+            "get",
+            "streamServerSuperAgentRun",
+            "200",
+            json!({"type":"string"}),
+        ),
+        (
             format!("{prefix}/runs/{{runId}}/cancel"),
             "post",
             "cancelServerSuperAgentRun",
@@ -175,6 +182,7 @@ pub(super) fn install(doc: &mut Value) {
             "sendServerSuperAgentMessage"
             | "listServerSuperAgentMessages"
             | "getServerSuperAgentRun"
+            | "streamServerSuperAgentRun"
             | "cancelServerSuperAgentRun"
             | "getServerSuperAgentRequest" => &["400", "401", "403", "404", "409", "503"],
             _ => &["400", "401", "403", "404", "503"],
@@ -218,6 +226,12 @@ pub(super) fn install(doc: &mut Value) {
             op["description"] = json!(
                 "User cookie session only; Authorization headers are rejected. Current Channel membership required. Returns only this owner's private direct messages in ascending ID order; do not log content. Default mode returns nextCursor; latest mode returns previousCursor. A full page supplies its boundary cursor, otherwise it is null. Unknown query keys are rejected."
             );
+        }
+        if id == "streamServerSuperAgentRun" {
+            op["security"] = json!([{"ServerSessionCookie":[]},{"ServerSecureSessionCookie":[]},{"ServerUserBearer":[]}]);
+            op["parameters"] = json!([{"name":"runId","in":"path","required":true,"schema":{"type":"string"}}]);
+            op["description"] = json!("Owner-scoped ephemeral SSE stream. partial events carry {runId,turn,text} for the current uncommitted text snapshot; reset clears it; terminal requires resynchronization from the existing run and messages endpoints. Disconnect never restarts model work. Tool arguments and reasoning are not streamed.");
+            op["responses"]["200"]["content"] = json!({"text/event-stream":{"schema":{"type":"string"}}});
         }
         if id == "getServerSuperAgentRun" {
             op["parameters"] =
