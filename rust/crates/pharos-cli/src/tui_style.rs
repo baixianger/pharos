@@ -134,6 +134,20 @@ pub(crate) fn user() -> Style {
         .add_modifier(Modifier::BOLD)
 }
 
+/// Semantic code colours reuse the currently selected TUI palette.
+pub(crate) fn syntax(token: u8) -> Style {
+    match token {
+        1 => accent(),
+        2 => code(),
+        3 => reasoning(),
+        4 => muted(),
+        5 => user(),
+        6 => error(),
+        _ => Style::default(),
+    }
+    .remove_modifier(Modifier::BOLD)
+}
+
 pub(crate) fn surface() -> Style {
     COLORS.with(|colors| {
         let c = colors.get();

@@ -313,6 +313,96 @@ impl Transcript {
         }
     }
 }
+// Parse only bounded fenced blocks. The grammar and semantic theme are loaded
+// once; the actual colours come from the active Pharos palette on every draw.
+fn code_lines(source: &str, language: &str, budget: &mut usize) -> Vec<Line<'static>> {
+    use std::{str::FromStr, sync::OnceLock};
+    use syntect::{
+        easy::HighlightLines,
+        highlighting::{Color, ScopeSelectors, StyleModifier, Theme, ThemeItem},
+        parsing::SyntaxSet,
+    };
+    static SYNTAX: OnceLock<SyntaxSet> = OnceLock::new();
+    static THEME: OnceLock<Theme> = OnceLock::new();
+    let fallback = || {
+        source
+            .lines()
+            .map(|line| Line::styled(line.to_owned(), crate::tui_style::code()))
+            .collect()
+    };
+    if source.len() > 32_768
+        || source.len() > *budget
+        || source.lines().any(|line| line.len() > 4_096)
+    {
+        return fallback();
+    }
+    let syntax_set = SYNTAX.get_or_init(SyntaxSet::load_defaults_newlines);
+    let token = language
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .next()
+        .unwrap_or("");
+    let Some(syntax) = syntax_set.find_syntax_by_token(token) else {
+        return fallback();
+    };
+    *budget -= source.len();
+    let theme = THEME.get_or_init(|| {
+        let mut theme = Theme::default();
+        theme.settings.foreground = Some(Color {
+            r: 0,
+            g: 0,
+            b: 0,
+            a: 255,
+        });
+        for (selector, code) in [
+            ("keyword, storage", 1),
+            ("string", 2),
+            ("constant, variable.language", 3),
+            ("comment", 4),
+            ("entity.name, support.function", 5),
+            ("invalid", 6),
+        ] {
+            theme.scopes.push(ThemeItem {
+                scope: ScopeSelectors::from_str(selector).expect("static syntax selector"),
+                style: StyleModifier {
+                    foreground: Some(Color {
+                        r: code,
+                        g: 0,
+                        b: 0,
+                        a: 255,
+                    }),
+                    ..StyleModifier::default()
+                },
+            });
+        }
+        theme
+    });
+    let mut highlighter = HighlightLines::new(syntax, theme);
+    let mut lines = Vec::new();
+    for line in source.split_inclusive('\n') {
+        let Ok(regions) = highlighter.highlight_line(line, syntax_set) else {
+            return fallback();
+        };
+        let spans = regions
+            .into_iter()
+            .filter_map(|(style, text)| {
+                let text = text
+                    .strip_suffix('\n')
+                    .unwrap_or(text)
+                    .strip_suffix('\r')
+                    .unwrap_or(text.strip_suffix('\n').unwrap_or(text));
+                (!text.is_empty()).then(|| {
+                    Span::styled(
+                        text.to_owned(),
+                        crate::tui_style::syntax(style.foreground.r),
+                    )
+                })
+            })
+            .collect::<Vec<_>>();
+        lines.push(Line::from(spans));
+    }
+    lines
+}
+
 /// Parse once into styled terminal lines; links remain visible, never executable.
 fn markdown(s: &str) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
@@ -321,6 +411,9 @@ fn markdown(s: &str) -> Vec<Line<'static>> {
     let mut italic = 0usize;
     let mut strike = 0usize;
     let mut code = false;
+    let mut code_buffer = String::new();
+    let mut code_language = String::new();
+    let mut highlight_budget = 131_072;
     let mut heading = false;
     let mut lists: Vec<Option<u64>> = Vec::new();
     let mut links = Vec::new();
@@ -366,6 +459,8 @@ fn markdown(s: &str) -> Vec<Line<'static>> {
                     CodeBlockKind::Fenced(lang) => clean(&lang),
                     CodeBlockKind::Indented => String::new(),
                 };
+                code_language = language.clone();
+                code_buffer.clear();
                 lines.push(Line::styled(
                     if language.is_empty() {
                         "Code".into()
@@ -377,7 +472,12 @@ fn markdown(s: &str) -> Vec<Line<'static>> {
             }
             Event::End(TagEnd::CodeBlock) => {
                 code = false;
-                flush(&mut lines, &mut spans);
+                lines.extend(code_lines(
+                    &code_buffer,
+                    &code_language,
+                    &mut highlight_budget,
+                ));
+                code_buffer.clear();
                 gap(&mut lines);
             }
             Event::Start(Tag::List(start)) => {
@@ -438,6 +538,10 @@ fn markdown(s: &str) -> Vec<Line<'static>> {
             }
             Event::Code(t) => spans.push(Span::styled(clean(&t), crate::tui_style::code())),
             Event::Text(t) | Event::Html(t) | Event::InlineHtml(t) => {
+                if code {
+                    code_buffer.push_str(&clean(&t));
+                    continue;
+                }
                 let mut style = if code {
                     crate::tui_style::code()
                 } else {
@@ -493,11 +597,6 @@ mod tests {
         assert!(plain.contains("docs (https://example.com/a)"), "{plain}");
         assert!(plain.contains("<details>raw</details>"), "{plain}");
         assert!(plain.contains("--- old\n+++ new\n+added"), "{plain}");
-        assert!(
-            text.iter()
-                .flat_map(|l| &l.spans)
-                .any(|s| s.content == "+added" && s.style == crate::tui_style::code())
-        );
     }
     #[test]
     fn fold_hit_tracks_wrap_and_resize() {
@@ -586,6 +685,30 @@ mod tests {
         assert!(visible.contains("You"));
     }
     #[test]
+    fn code_highlighting_uses_palette_and_falls_back_without_losing_text() {
+        let source = "fn main() { let x = 42; }\n";
+        crate::tui_style::configure(Some("mocha")).unwrap();
+        let dark = code_lines(source, "rust", &mut 1000);
+        assert!(
+            dark[0].spans.len() > 1,
+            "Rust should have multiple syntax regions"
+        );
+        let text = dark[0]
+            .spans
+            .iter()
+            .map(|s| s.content.as_ref())
+            .collect::<String>();
+        assert_eq!(text, source.trim_end());
+        crate::tui_style::configure(Some("latte")).unwrap();
+        let light = code_lines(source, "rust", &mut 1000);
+        assert_ne!(dark[0].spans[0].style, light[0].spans[0].style);
+        let unknown = code_lines(source, "not-a-real-language", &mut 1000);
+        assert_eq!(unknown[0].spans[0].content, source.trim_end());
+        let bounded = code_lines(source, "rust", &mut 2);
+        assert_eq!(bounded[0].spans[0].content, source.trim_end());
+        crate::tui_style::configure(Some("mocha")).unwrap();
+    }
+    #[test]
     fn coding_stream_preserves_order_and_real_tool_details() {
         let t = Transcript::from_turns(&json!([{"turnId":"one","parts":[
             {"type":"userText","text":"Fix this"},
@@ -624,8 +747,22 @@ mod tests {
         .unwrap();
         let completed = Transcript::from_turns(&json!([{"turnId":"one","parts":[{"type":"text","text":"```rust\nlet value = 42;\n```"}]}])).unwrap();
         let state = TranscriptState::default();
-        assert!(format!("{:?}", partial.render(&state, 20).text).contains("let value ="));
-        assert!(format!("{:?}", completed.render(&state, 20).text).contains("let value = 42;"));
+        let plain = |t: &Transcript| {
+            t.render(&state, 20)
+                .text
+                .lines
+                .iter()
+                .map(|line| {
+                    line.spans
+                        .iter()
+                        .map(|span| span.content.as_ref())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        assert!(plain(&partial).contains("let value ="));
+        assert!(plain(&completed).contains("let value = 42;"));
     }
     #[test]
     fn toggle_all_is_reversible() {
