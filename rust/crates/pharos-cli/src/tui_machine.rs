@@ -300,7 +300,11 @@ const PROVIDER_GAP: u16 = 2;
 const PROVIDER_PADDING: u16 = 2;
 
 fn provider_columns(width: u16) -> usize {
-    if width >= PROVIDER_WIDTH * 2 + PROVIDER_GAP { 2 } else { 1 }
+    if width >= PROVIDER_WIDTH * 2 + PROVIDER_GAP {
+        2
+    } else {
+        1
+    }
 }
 fn provider_title(name: &str) -> String {
     let lower = name.to_ascii_lowercase();
@@ -373,31 +377,7 @@ fn groups(rows: &[UsageRow]) -> MachineGroups<'_> {
 }
 
 fn reset_label(raw: &str) -> String {
-    let raw = raw.trim();
-    // RFC 3339's -00:00 means the local offset is unknown, not UTC.
-    if !raw.ends_with("-00:00") {
-        if let Ok(date) =
-            time::OffsetDateTime::parse(raw, &time::format_description::well_known::Rfc3339)
-        {
-            let offset = date.offset().whole_seconds();
-            let zone = if offset == 0 {
-                "UTC".to_owned()
-            } else {
-                let sign = if offset < 0 { '-' } else { '+' };
-                let minutes = offset.unsigned_abs() / 60;
-                format!("UTC{sign}{:02}:{:02}", minutes / 60, minutes % 60)
-            };
-            return format!(
-                "Resets {:04}-{:02}-{:02} {:02}:{:02}\n{zone}",
-                date.year(),
-                date.month() as u8,
-                date.day(),
-                date.hour(),
-                date.minute()
-            );
-        }
-    }
-    format!("Resets {raw}")
+    format!("Resets {}", crate::tui_status::reset_time(Some(raw)))
 }
 
 fn quota_parts(row: &UsageRow) -> (String, String, Option<f64>, Option<String>) {
@@ -451,13 +431,12 @@ fn provider_rows(windows: &[&UsageRow], width: u16) -> u16 {
             .iter()
             .map(|r| {
                 let (_, _, _, reset) = quota_parts(r);
-                2u16
-                    .saturating_add(
-                        reset
-                            .as_deref()
-                            .map(|s| wrapped_rows(s, inner))
-                            .unwrap_or(0),
-                    )
+                2u16.saturating_add(
+                    reset
+                        .as_deref()
+                        .map(|s| wrapped_rows(s, inner))
+                        .unwrap_or(0),
+                )
             })
             .fold(0u16, u16::saturating_add),
     )
@@ -475,15 +454,45 @@ fn detail_text(rows: &[UsageRow]) -> String {
 
 // A single machine-level signal, derived only from observed status fields.
 fn summary_status(groups: &MachineGroups<'_>) -> Option<&'static str> {
-    if groups.metadata.iter().any(|line| line.starts_with("Machine: ") && line.ends_with(" · unreachable")) { return Some("Unavailable"); }
-    let states = groups.metadata.iter().filter_map(|line| {
-        ["Observation: ", "Source observation: ", "Hardware: ", "Hardware source: ", "Transport: "]
-            .iter().find_map(|prefix| line.strip_prefix(prefix)).and_then(|v| v.split(" · ").next())
-    }).chain(groups.providers.iter().flat_map(|(heading,_)| heading.split(" · ").skip(1).take(2)));
+    if groups
+        .metadata
+        .iter()
+        .any(|line| line.starts_with("Machine: ") && line.ends_with(" · unreachable"))
+    {
+        return Some("Unavailable");
+    }
+    let states = groups
+        .metadata
+        .iter()
+        .filter_map(|line| {
+            [
+                "Observation: ",
+                "Source observation: ",
+                "Hardware: ",
+                "Hardware source: ",
+                "Transport: ",
+            ]
+            .iter()
+            .find_map(|prefix| line.strip_prefix(prefix))
+            .and_then(|v| v.split(" · ").next())
+        })
+        .chain(
+            groups
+                .providers
+                .iter()
+                .flat_map(|(heading, _)| heading.split(" · ").skip(1).take(2)),
+        );
     let statuses: Vec<&str> = states.collect();
-    if statuses.iter().any(|s| s.eq_ignore_ascii_case("stale")) { Some("Stale") }
-    else if statuses.iter().any(|s| s.eq_ignore_ascii_case("unavailable") || s.eq_ignore_ascii_case("unknown")) { Some("Unavailable") }
-    else { None }
+    if statuses.iter().any(|s| s.eq_ignore_ascii_case("stale")) {
+        Some("Stale")
+    } else if statuses
+        .iter()
+        .any(|s| s.eq_ignore_ascii_case("unavailable") || s.eq_ignore_ascii_case("unknown"))
+    {
+        Some("Unavailable")
+    } else {
+        None
+    }
 }
 
 /// Total rendered rows for the current width, used to clamp the owning view's scroll.
@@ -556,7 +565,17 @@ pub(crate) fn draw_usage(
     let g = groups(rows);
     let mut y = 0u16;
     if let Some(line) = summary_status(&g) {
-        Paragraph::new(line)
+        let updated = g.metadata.iter().find_map(|line| {
+            line.strip_prefix("Observation: ")
+                .and_then(|v| v.rsplit(" · ").next())
+        });
+        let relative = crate::tui_status::relative_time(updated);
+        let display = if relative == "—" {
+            line.to_string()
+        } else {
+            format!("{line} · {relative}")
+        };
+        Paragraph::new(display)
             .style(crate::tui_style::muted())
             .render(Rect::new(0, y, area.width, 1), &mut buf);
         y = y.saturating_add(1);
@@ -622,7 +641,9 @@ pub(crate) fn draw_usage(
                 Paragraph::new(label)
                     .render(Rect::new(x + PROVIDER_PADDING, cy, inner, 1), &mut buf);
                 cy += 1;
-                let value_width = ratatui::text::Span::raw(status.clone()).width().min(u16::MAX as usize) as u16;
+                let value_width = ratatui::text::Span::raw(status.clone())
+                    .width()
+                    .min(u16::MAX as usize) as u16;
                 if let Some(ratio) = ratio {
                     let bar_width = inner.saturating_sub(value_width.saturating_add(1)).min(12);
                     let (filled, empty) = quota_bar(ratio, bar_width);
@@ -630,11 +651,15 @@ pub(crate) fn draw_usage(
                         ratatui::text::Span::styled(filled, crate::tui_style::accent()),
                         ratatui::text::Span::styled(empty, crate::tui_style::muted()),
                     ];
-                    if bar_width > 0 { spans.push(ratatui::text::Span::raw(" ")); }
+                    if bar_width > 0 {
+                        spans.push(ratatui::text::Span::raw(" "));
+                    }
                     spans.push(ratatui::text::Span::raw(status));
-                    Paragraph::new(ratatui::text::Line::from(spans)).render(Rect::new(x + PROVIDER_PADDING, cy, inner, 1), &mut buf);
+                    Paragraph::new(ratatui::text::Line::from(spans))
+                        .render(Rect::new(x + PROVIDER_PADDING, cy, inner, 1), &mut buf);
                 } else {
-                    Paragraph::new(status).render(Rect::new(x + PROVIDER_PADDING, cy, inner, 1), &mut buf);
+                    Paragraph::new(status)
+                        .render(Rect::new(x + PROVIDER_PADDING, cy, inner, 1), &mut buf);
                 }
                 cy += 1;
                 if let Some(reset) = reset {
@@ -751,31 +776,26 @@ mod layout_tests {
             (label.as_str(), status.as_str(), ratio),
             ("Weekly", "125.0% used", Some(1.0))
         );
-        assert_eq!(reset.as_deref(), Some("Resets 2026-01-08 12:30\nUTC"));
+        assert!(reset.as_deref().unwrap().starts_with("Resets "));
+        assert!(!reset.as_deref().unwrap().contains("2026-01-08T"));
         assert!(wrapped_rows(reset.as_deref().unwrap(), 10) > 1);
         let unknown = UsageRow::Text("  Weekly: — · resets invalid".into());
         let (_, status, ratio, reset) = quota_parts(&unknown);
         assert_eq!(status, "—");
         assert!(ratio.is_none());
-        assert_eq!(reset.as_deref(), Some("Resets invalid"));
+        assert_eq!(reset.as_deref(), Some("Resets —"));
         let unlimited = UsageRow::Text("  Weekly: unlimited".into());
         assert_eq!(quota_parts(&unlimited).1, "unlimited");
     }
     #[test]
-    fn reset_keeps_offset_on_its_own_line_and_raw_in_details() {
+    fn reset_is_localized_without_losing_raw_details() {
         let input = "2026-12-06T18:20:30+01:00";
-        let label = reset_label(input);
-        assert_eq!(label, "Resets 2026-12-06 18:20\nUTC+01:00");
-        assert_eq!(wrapped_rows(&label, 24), 2);
         assert_eq!(
-            reset_label("2026-12-06T18:20:30Z"),
-            "Resets 2026-12-06 18:20\nUTC"
+            reset_label(input),
+            format!("Resets {}", crate::tui_status::reset_time(Some(input)))
         );
-        assert_eq!(
-            reset_label("2026-12-06T18:20:30-00:00"),
-            "Resets 2026-12-06T18:20:30-00:00"
-        );
-        assert_eq!(reset_label("invalid reset"), "Resets invalid reset");
+        assert_eq!(reset_label("2026-12-06T18:20:30-00:00"), "Resets —");
+        assert_eq!(reset_label("invalid reset"), "Resets —");
         let row = UsageRow::Text(format!("Week: — · resets {input}"));
         assert!(detail_text(&[row]).contains(input));
     }
@@ -890,33 +910,76 @@ mod layout_tests {
     }
     #[test]
     fn providers_use_at_most_two_columns_and_keep_bars_with_values() {
-        let mut rows=Vec::new();
+        let mut rows = Vec::new();
         for name in ["Codex", "Claude Code", "DSH", "agy"] {
-            rows.push(UsageRow::Text(format!("Provider: {name} · connected · fresh")));
-            rows.push(UsageRow::Metric { label:"Weekly:".into(),ratio:0.5,value:"50.0%".into() });
+            rows.push(UsageRow::Text(format!(
+                "Provider: {name} · connected · fresh"
+            )));
+            rows.push(UsageRow::Metric {
+                label: "Weekly:".into(),
+                ratio: 0.5,
+                value: "50.0%".into(),
+            });
         }
-        for width in [80,120,158] {
-            assert_eq!(provider_columns(width),2);
-            let mut terminal=Terminal::new(TestBackend::new(width,40)).unwrap();
-            terminal.draw(|f|{draw_usage(f,f.area(),&rows,0,false);}).unwrap();
-            let buffer=terminal.backend().buffer();
-            let lines=(0..40).map(|y| (0..width).map(|x|buffer[(x,y)].symbol()).collect::<String>()).collect::<Vec<_>>();
-            let a=lines.iter().position(|l|l.contains("Codex")).unwrap();
-            assert!(lines[a].contains("Claude Code"));assert!(!lines[a].contains("DSH"));
-            let b=lines.iter().position(|l|l.contains("Antigravity")).unwrap();assert!(b>a && lines[b].contains("DSH"));
-            let quota=lines.iter().filter(|l|l.contains("50.0% used")).collect::<Vec<_>>();
-            assert_eq!(quota.len(),2);for line in quota {assert_eq!(line.matches("50.0% used").count(),2);assert!(line.matches('⣿').count()>=2);}
+        for width in [80, 120, 158] {
+            assert_eq!(provider_columns(width), 2);
+            let mut terminal = Terminal::new(TestBackend::new(width, 40)).unwrap();
+            terminal
+                .draw(|f| {
+                    draw_usage(f, f.area(), &rows, 0, false);
+                })
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            let lines = (0..40)
+                .map(|y| {
+                    (0..width)
+                        .map(|x| buffer[(x, y)].symbol())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>();
+            let a = lines.iter().position(|l| l.contains("Codex")).unwrap();
+            assert!(lines[a].contains("Claude Code"));
+            assert!(!lines[a].contains("DSH"));
+            let b = lines
+                .iter()
+                .position(|l| l.contains("Antigravity"))
+                .unwrap();
+            assert!(b > a && lines[b].contains("DSH"));
+            let quota = lines
+                .iter()
+                .filter(|l| l.contains("50.0% used"))
+                .collect::<Vec<_>>();
+            assert_eq!(quota.len(), 2);
+            for line in quota {
+                assert_eq!(line.matches("50.0% used").count(), 2);
+                assert!(line.matches('⣿').count() >= 2);
+            }
         }
-        assert_eq!(provider_columns(50),1);
-        let mut terminal=Terminal::new(TestBackend::new(25,60)).unwrap();terminal.draw(|f|{draw_usage(f,f.area(),&rows,0,false);}).unwrap();
-        let lines=(0..60).map(|y| (0..25).map(|x|terminal.backend().buffer()[(x,y)].symbol()).collect::<String>()).collect::<Vec<_>>();
-        assert_eq!(lines.iter().filter(|l|l.contains("50.0% used")).count(),4);
-        assert!(lines.iter().all(|l| !l.contains("Codex") || !l.contains("Claude")));
+        assert_eq!(provider_columns(50), 1);
+        let mut terminal = Terminal::new(TestBackend::new(25, 60)).unwrap();
+        terminal
+            .draw(|f| {
+                draw_usage(f, f.area(), &rows, 0, false);
+            })
+            .unwrap();
+        let lines = (0..60)
+            .map(|y| {
+                (0..25)
+                    .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(lines.iter().filter(|l| l.contains("50.0% used")).count(), 4);
+        assert!(
+            lines
+                .iter()
+                .all(|l| !l.contains("Codex") || !l.contains("Claude"))
+        );
     }
 
     #[test]
     fn dashboard_condenses_status_but_details_retain_observations() {
-        let rows=vec![
+        let rows = vec![
             UsageRow::Text("Machine: private-id · reachable".into()),
             UsageRow::Text("Observation: stale · server_mirror · 2026-01-01".into()),
             UsageRow::Text("Transport: stale".into()),
@@ -924,16 +987,36 @@ mod layout_tests {
             UsageRow::Text("CPU —".into()),
             UsageRow::Text("Provider: Codex · connected · fresh · local · now".into()),
         ];
-        for details in [false,true] {
-            let height=usage_height(&rows,80,details);let mut terminal=Terminal::new(TestBackend::new(80,height as u16)).unwrap();
-            let mut returned=0;terminal.draw(|f| returned=draw_usage(f,f.area(),&rows,0,details)).unwrap();assert_eq!(returned,height);
-            let lines=(0..height as u16).map(|y| (0..80).map(|x|terminal.backend().buffer()[(x,y)].symbol()).collect::<String>()).collect::<Vec<_>>();
-            assert_eq!(lines[0].trim(),"Stale");assert!(lines.iter().any(|l|l.contains("CPU")));assert!(lines.iter().any(|l|l.contains("Codex")));
-            let screen=lines.join("\n");
-            for fact in ["private-id","server_mirror","Transport:","Hardware:"] {assert_eq!(screen.contains(fact),details,"{fact}");}
+        for details in [false, true] {
+            let height = usage_height(&rows, 80, details);
+            let mut terminal = Terminal::new(TestBackend::new(80, height as u16)).unwrap();
+            let mut returned = 0;
+            terminal
+                .draw(|f| returned = draw_usage(f, f.area(), &rows, 0, details))
+                .unwrap();
+            assert_eq!(returned, height);
+            let lines = (0..height as u16)
+                .map(|y| {
+                    (0..80)
+                        .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(lines[0].trim(), "Stale");
+            assert!(lines.iter().any(|l| l.contains("CPU")));
+            assert!(lines.iter().any(|l| l.contains("Codex")));
+            let screen = lines.join("\n");
+            for fact in ["private-id", "server_mirror", "Transport:", "Hardware:"] {
+                assert_eq!(screen.contains(fact), details, "{fact}");
+            }
         }
-        let fresh=vec![UsageRow::Text("Machine: id · reachable".into()),UsageRow::Text("Observation: fresh · node · now".into())];assert_eq!(summary_status(&groups(&fresh)),None);
-        let absent=vec![UsageRow::Text("Machine: id · unreachable".into())];assert_eq!(summary_status(&groups(&absent)),Some("Unavailable"));
+        let fresh = vec![
+            UsageRow::Text("Machine: id · reachable".into()),
+            UsageRow::Text("Observation: fresh · node · now".into()),
+        ];
+        assert_eq!(summary_status(&groups(&fresh)), None);
+        let absent = vec![UsageRow::Text("Machine: id · unreachable".into())];
+        assert_eq!(summary_status(&groups(&absent)), Some("Unavailable"));
     }
 
     #[test]
