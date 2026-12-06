@@ -341,7 +341,7 @@ impl AdapterSessionService {
                 ));
             }
         }
-        let mut not_dispatched = bound.and_then(|_| request.request_id.as_deref()).map(|id| NotDispatchedGuard {
+        let mut not_dispatched = (bound.is_some() || native_command).then_some(request.request_id.as_deref()).flatten().map(|id| NotDispatchedGuard {
             store: &self.lifecycle, session: session_id, request: id, armed: true,
         });
         let _active_request = if let Some(request_id) = request.request_id.as_ref() {
@@ -386,16 +386,20 @@ impl AdapterSessionService {
         // Expose the active state before dispatch: some providers wait for the
         // turn to start inside send_prompt. Other clients must not see Idle
         // while that request is already in progress.
-        {
+        let previous_status = {
             let mut sessions = self
                 .sessions
                 .lock()
                 .map_err(|_| SessionError::new("sessions lock"))?;
             if let Some(rec) = sessions.get_mut(session_id) {
+                let previous = rec.summary.status.clone();
                 rec.summary.status = SessionActivityStatus::Working;
                 emit_session_updated(self.events.as_ref(), rec.summary.clone());
+                Some(previous)
+            } else {
+                None
             }
-        }
+        };
         let mut adapter_sid = self.resolve_adapter_session_id(session_id);
         // This is durable even for requests without an id. After this point a
         // crash cannot prove that the provider never received the prompt.
@@ -406,13 +410,14 @@ impl AdapterSessionService {
         // A failed or interrupted submission can have reached the provider even
         // when no durable receipt was written (for example, an unkeyed send).
         let mut update_outcome = ClientUpdateOutcome { latch: &self.client_update_uncertain, completed: false };
-        if let Some(guard) = not_dispatched.as_mut() { guard.armed = false; }
         let send_result = {
             let mut adapter = self.adapter.lock();
             let name = request.text.strip_prefix('/').and_then(|s| s.split_whitespace().next()).unwrap_or("");
             if native_command && !adapter.native_commands(&adapter_sid).is_some_and(|commands| commands.iter().any(|c| c.name == name)) {
                 Err(pharos_agent_session::AdapterError::new("command is not available in this native session").with_code("unsupportedOperation").with_pre_send(true))
             } else {
+                // From this point a panic or ambiguous adapter error must remain unknown.
+                if let Some(guard) = not_dispatched.as_mut() { guard.armed = false; }
                 if native_command {
                     adapter.send_native_command(&adapter_sid, &request.text, PromptMode::Queue)
                 } else {
@@ -420,6 +425,23 @@ impl AdapterSessionService {
                 }
             }
         };
+        if native_command && send_result.as_ref().is_err_and(|err| err.is_pre_send()) {
+            // A provider adapter may reject at its final catalog check, before
+            // writing anything. Only a durable receipt clears the update latch.
+            if let Some(guard) = not_dispatched.as_mut() {
+                guard.armed = false;
+                if guard.store.mark_session_not_dispatched(guard.session, guard.request).is_ok() {
+                    update_outcome.completed = true;
+                }
+            }
+            if let Some(status) = previous_status
+                && let Ok(mut sessions) = self.sessions.lock()
+                && let Some(rec) = sessions.get_mut(session_id)
+            {
+                rec.summary.status = status;
+                emit_session_updated(self.events.as_ref(), rec.summary.clone());
+            }
+        }
         let started = match send_result {
             Ok(started) => started,
             Err(err) if !require_live && err.is_pre_send() && self.supports_resume_for_session(session_id) => {
@@ -462,7 +484,8 @@ impl AdapterSessionService {
                 }
             }
             Err(err) => {
-                if let Ok(mut sessions) = self.sessions.lock()
+                if !(native_command && err.is_pre_send())
+                    && let Ok(mut sessions) = self.sessions.lock()
                     && let Some(rec) = sessions.get_mut(session_id)
                 {
                     rec.summary.status = SessionActivityStatus::Unknown;
@@ -4731,6 +4754,55 @@ mod tests {
         service.sessions.lock().unwrap().get_mut(&id).unwrap().summary.status = SessionActivityStatus::Stopped;
         assert!(service.send_native_command(&id, request("/compact", Some("stopped"))).is_err());
         assert_eq!(sends.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn native_command_pre_send_rejection_is_durably_not_dispatched() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct ChangingCatalog { inner: FakeAdapter, reads: AtomicUsize, sends: Arc<AtomicUsize>, mode: usize }
+        impl SessionAdapter for ChangingCatalog {
+            fn kind(&self) -> pharos_protocol::AdapterKind { self.inner.kind() }
+            fn manifest(&self) -> pharos_api::AdapterManifest { self.inner.manifest() }
+            fn start_session(&mut self, r: StartSessionRequest) -> Result<pharos_agent_session::StartedSession, AdapterError> { self.inner.start_session(r) }
+            fn native_commands(&self, _: &str) -> Option<Vec<pharos_protocol::session_config::NativeSessionCommand>> {
+                let read = self.reads.fetch_add(1, Ordering::SeqCst);
+                Some(if self.mode == 0 && read > 0 { vec![] } else { vec![pharos_protocol::session_config::NativeSessionCommand { name: "compact".into(), description: String::new(), input_hint: None }] })
+            }
+            fn send_prompt(&mut self, s: &str, p: &str, m: PromptMode) -> Result<pharos_agent_session::StartedTurn, AdapterError> { self.inner.send_prompt(s,p,m) }
+            fn send_native_command(&mut self, _: &str, _: &str, _: PromptMode) -> Result<pharos_agent_session::StartedTurn, AdapterError> {
+                self.sends.fetch_add(1, Ordering::SeqCst);
+                Err(AdapterError::new("fixture failure").with_pre_send(self.mode == 1))
+            }
+            fn wait_turn(&mut self, s: &str, t: &str, d: Duration) -> Result<pharos_agent_session::TurnOutcome, AdapterError> { self.inner.wait_turn(s,t,d) }
+            fn read_turns(&mut self, s: &str) -> Result<Vec<pharos_agent_session::TurnOutcome>, AdapterError> { self.inner.read_turns(s) }
+            fn interrupt(&mut self, s: &str) -> Result<pharos_agent_session::InterruptOutcome, AdapterError> { self.inner.interrupt(s) }
+            fn close(&mut self) {}
+        }
+        for mode in 0..3 {
+            let dir = tempdir().unwrap();
+            let store = Arc::new(LifecycleStore::open_node_path(&dir.path().join("node.sqlite")).unwrap());
+            let sends = Arc::new(AtomicUsize::new(0));
+            let service = AdapterSessionService::new(Box::new(ChangingCatalog { inner: FakeAdapter::new("commands"), reads: AtomicUsize::new(0), sends: sends.clone(), mode }),
+                pharos_goals::open_goals_db(dir.path()).unwrap(), Arc::new(RecordingEventSink::new()), "owner", "codex").with_lifecycle_store(store.clone());
+            let id = service.start_session("/tmp/ws", None).unwrap().session_id;
+            let before = service.sessions.lock().unwrap().get(&id).unwrap().summary.status.clone();
+            let req = SendSessionMessageRequest { text: "/compact".into(), request_id: Some("req".into()) };
+            assert!(service.send_native_command(&id, req.clone()).is_err());
+            let state = service.request_receipt(&id, "req").unwrap().unwrap().0;
+            if mode < 2 {
+                assert_eq!(state, "not_dispatched");
+                assert_eq!(store.client_update_blockers().unwrap(), 0);
+                assert!(!service.client_update_uncertain.load(Ordering::Acquire));
+                assert_eq!(service.sessions.lock().unwrap().get(&id).unwrap().summary.status, before);
+            } else {
+                assert_eq!(state, "uncertain");
+                assert!(service.client_update_uncertain.load(Ordering::Acquire));
+                assert!(store.client_update_blockers().unwrap() > 0);
+            }
+            assert_eq!(sends.load(Ordering::SeqCst), if mode == 0 { 0 } else { 1 });
+            assert!(service.send_native_command(&id, req).is_err());
+            assert_eq!(sends.load(Ordering::SeqCst), if mode == 0 { 0 } else { 1 });
+        }
     }
 
 }

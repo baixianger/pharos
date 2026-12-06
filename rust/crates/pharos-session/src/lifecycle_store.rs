@@ -2571,6 +2571,31 @@ mod tests {
     }
 
     #[test]
+    fn native_command_alias_claims_conflict_with_live_and_queue_both_directions() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("node.sqlite");
+        let store = LifecycleStore::open_node_path(&path).unwrap();
+        store.bind_native_session(&NativeSessionBinding {session_id:"managed".into(), provider:"codex".into(), native_id:"native".into(), home:"/home".into(), source_path:"/home/sessions/source".into(), cwd:"/work".into()}).unwrap();
+        store.conn.lock().unwrap().execute("INSERT INTO discovered_sessions(agent,machine_id,native_id,title,updated_at,source_path) VALUES ('codex','local','native','','','/home/sessions/source')", []).unwrap();
+        let discovered = "discovered:codex:local:native";
+        // Both live prompt and native command use this admission function;
+        // distinct fingerprints model different submitted text.
+        assert!(store.admit_session_request(discovered, "cmd-first", "command").unwrap());
+        assert!(matches!(store.admit_session_request("managed", "cmd-first", "prompt"), Err(SessionError::IdempotencyConflict(_))));
+        assert!(matches!(store.claim_native_queue("managed", "cmd-first", "prompt", "binding"), Err(SessionError::IdempotencyConflict(_))));
+        assert!(store.admit_session_request("managed", "live-first", "prompt").unwrap());
+        assert!(matches!(store.admit_session_request(discovered, "live-first", "command"), Err(SessionError::IdempotencyConflict(_))));
+        assert!(store.claim_native_queue("managed", "queue-first", "prompt", "binding").unwrap());
+        assert!(matches!(store.admit_session_request(discovered, "queue-first", "command"), Err(SessionError::IdempotencyConflict(_))));
+        assert!(store.admit_session_request(discovered, "different-id", "command").unwrap());
+        assert!(store.admit_session_request("unrelated", "cmd-first", "command").unwrap());
+        drop(store);
+        let reopened = LifecycleStore::open_node_path(&path).unwrap();
+        assert!(matches!(reopened.admit_session_request("native", "queue-first", "command"), Err(SessionError::IdempotencyConflict(_))));
+        assert!(!reopened.admit_session_request(discovered, "cmd-first", "command").unwrap());
+    }
+
+    #[test]
     fn cross_path_claim_process_worker() {
         let Ok(dir) = std::env::var("PHAROS_CLAIM_RACE_DIR") else { return };
         let kind = std::env::var("PHAROS_CLAIM_RACE_KIND").unwrap();
@@ -2583,8 +2608,9 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         let session = std::env::var("PHAROS_CLAIM_RACE_ALIAS").unwrap_or_else(|_| "s".into());
-        let session = if session == "aliases" { if kind == "live" { "native" } else { "managed" } } else { "s" };
-        let result = if kind == "live" { store.admit_session_request(session, "r", "f") }
+        let command_pair = std::env::var("PHAROS_CLAIM_RACE_COMMAND_PAIR").as_deref() == Ok("yes");
+        let session = if session == "aliases" { if kind == "command" || (kind == "live" && !command_pair) { "native" } else { "managed" } } else { "s" };
+        let result = if kind == "live" || kind == "command" { store.admit_session_request(session, "r", if kind == "command" { "command" } else { "f" }) }
             else { store.claim_native_queue(session, "r", "f", "b") };
         let outcome = match result { Ok(true) => "claimed", Err(SessionError::IdempotencyConflict(_)) => "conflict", _ => "unexpected" };
         std::fs::write(dir.join(format!("result-{kind}")), outcome).unwrap();
@@ -2592,11 +2618,13 @@ mod tests {
 
     #[test]
     fn cross_path_claim_race_is_atomic_across_processes() {
-        claim_race(false);
-        claim_race(true);
+        claim_race(false, "live", "queue");
+        claim_race(true, "live", "queue");
+        claim_race(true, "command", "queue");
+        claim_race(true, "command", "live");
     }
 
-    fn claim_race(aliases: bool) {
+    fn claim_race(aliases: bool, first: &str, second: &str) {
         let dir = tempfile::tempdir().unwrap();
         let store = LifecycleStore::open_node_path(&dir.path().join("node.sqlite")).unwrap();
         if aliases {
@@ -2610,16 +2638,17 @@ mod tests {
             .args(["--exact", "lifecycle_store::tests::cross_path_claim_process_worker", "--nocapture"])
             .env("PHAROS_CLAIM_RACE_DIR", dir.path()).env("PHAROS_CLAIM_RACE_KIND", kind)
             .env("PHAROS_CLAIM_RACE_ALIAS", if aliases { "aliases" } else { "same" })
+            .env("PHAROS_CLAIM_RACE_COMMAND_PAIR", if first == "command" { "yes" } else { "no" })
             .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
-        let mut a = spawn("live"); let mut b = spawn("queue");
+        let mut a = spawn(first); let mut b = spawn(second);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while !(dir.path().join("ready-live").exists() && dir.path().join("ready-queue").exists()) {
+        while !(dir.path().join(format!("ready-{first}")).exists() && dir.path().join(format!("ready-{second}")).exists()) {
             if std::time::Instant::now() >= deadline { let _=a.kill(); let _=b.kill(); panic!("race workers failed to become ready"); }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         std::fs::write(dir.path().join("go"), "").unwrap();
         assert!(a.wait().unwrap().success()); assert!(b.wait().unwrap().success());
-        let mut results = [std::fs::read_to_string(dir.path().join("result-live")).unwrap(), std::fs::read_to_string(dir.path().join("result-queue")).unwrap()];
+        let mut results = [std::fs::read_to_string(dir.path().join(format!("result-{first}"))).unwrap(), std::fs::read_to_string(dir.path().join(format!("result-{second}"))).unwrap()];
         results.sort();
         assert_eq!(results, ["claimed", "conflict"]);
     }
