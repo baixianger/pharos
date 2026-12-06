@@ -97,12 +97,45 @@ pub fn openapi_json_for_profile(profile: OpenApiAuthProfile) -> serde_json::Valu
     kanban_openapi::install(&mut doc, profile);
     node_directory_resolve_schema::install(&mut doc);
     node_receipt_schema::install(&mut doc);
+    complete_local_session_contracts(&mut doc);
     node_ios_priority_openapi::install(&mut doc);
     node_lan_schema::install(&mut doc);
     node_update_schema::install(&mut doc);
     session_creation_schema::install(&mut doc, false);
     finalize(&mut doc);
     doc
+}
+
+fn complete_local_session_contracts(doc: &mut serde_json::Value) {
+    use serde_json::json;
+    let paths = [
+        ("/api/v1/sessions/{sessionId}/delivery-options", "get"),
+        ("/api/v1/sessions/{sessionId}/history-page", "get"),
+        ("/api/v1/sessions/{sessionId}/queue/native", "post"),
+        ("/api/v1/sessions/{sessionId}/queue/native/requests/{requestId}", "get"),
+        ("/api/v1/sessions/{sessionId}/messages/live", "post"),
+    ];
+    doc["paths"][paths[1].0]["get"]["responses"]["200"]["content"]["application/json"]["schema"]["properties"]["turns"]["items"] = json!({"$ref":"#/components/schemas/NodeReceiptTurn"});
+    doc["paths"][paths[4].0]["post"]["responses"]["200"]["content"] = json!({"application/json":{"schema":{"$ref":"#/components/schemas/NodeReceiptTurn"}}});
+    // SendSessionMessageRequest accepts unknown fields, unlike NativeQueueRequest.
+    doc["paths"][paths[4].0]["post"]["requestBody"]["content"]["application/json"]["schema"].as_object_mut().unwrap().remove("additionalProperties");
+    for (path, method) in paths {
+        let op = &mut doc["paths"][path][method];
+        op["x-pharos-schema-status"] = json!("complete");
+        op["x-pharos-role"] = json!("node");
+        op["security"] = json!([{"PharosOwnerBearer":[]}]);
+        for status in ["400", "401", "403", "404", "409", "502", "503"] {
+            if op["responses"].get(status).is_none() {
+                op["responses"][status] = json!({"description":"Request failed"});
+            }
+            op["responses"][status]["content"] = json!({"application/json":{"schema":{"$ref":"#/components/schemas/NodeReceiptError"}},"text/plain":{"schema":{"type":"string"}}});
+        }
+        op["responses"]["401"] = json!({"description":"Owner authentication required","content":{"application/json":{"schema":{"type":"object","required":["error"],"properties":{"error":{"type":"object","required":["code","message"],"properties":{"code":{"const":"unauthorized"},"message":{"type":"string"}}}}}}}});
+        if method == "post" {
+            op["responses"]["422"] = json!({"description":"Invalid JSON request body","content":{"text/plain":{"schema":{"type":"string"}}}});
+            op["responses"]["415"] = json!({"description":"Unsupported request content type","content":{"text/plain":{"schema":{"type":"string"}}}});
+        }
+    }
 }
 
 /// Separate Server role document; does not claim Node or combined routes.
