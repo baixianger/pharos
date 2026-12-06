@@ -6,7 +6,7 @@ summary: 对照 T3 Code、Orca 与 Pharos 的各 Agent Session 接入方式，�
 
 最后核查：2026-12-06。这里的 quirks 是 **Agent 协议和会话生命周期的特殊限制**。安装路径、系统服务和文件权限见 [Client platform quirks](../client-platform-quirks.md)。逐厂商资料见 [vendor integration index](../research/vendor-integration/README.md)。
 
-macOS 客户端 2.0.9 已发布本机历史分页、Session 输入框及 native queue 请求账本与 TUI 接线；实际原生队列消费和双客户端场景仍需验收。本文是现有实现与参考项目的对照，不是所有厂商已经通过验收的功能承诺。
+macOS 客户端 2.0.10 已发布本机历史分页、Session 输入框及 native queue 接线；用户已在本机确认延迟队列送达，跨平台消费、完成状态对账和其他双客户端场景仍需验收。本文是现有实现与参考项目的对照，不是所有厂商已经通过验收的功能承诺。
 
 ## 四种操作分别判断
 
@@ -26,7 +26,7 @@ macOS 客户端 2.0.9 已发布本机历史分页、Session 输入框及 native 
 | Agent | T3 Code | Orca | Pharos 当前接线与缺口 |
 | --- | --- | --- | --- |
 | **Codex** | 原生 app-server；扫描/导入时保留 provider instance、native ID、CWD；恢复与 `turn/start` 分开。明确处理 active-writer 冲突。已审 Codex adapter 未见 `thread/queue/add` 调用；其中 queued-turn ACK 不等于原生 queue。 | 读取原生 rollout；校验身份、来源和 lineage。structured runtime 用 `turn/start` / `turn/steer`，另有 host 会话所有权检查与恢复条件。已审路径不能证明接管任意外部活跃 CLI，亦不能证明使用原生 queue。 | managed 历史读本地存储；discovered Codex 新增只读 `thread/read` + `thread/turns/list`，核对 home/native ID/source。外部同 home 现存 daemon 的 loaded Session 新增 `/delivery-options` 与 `/queue/native` 源码；用户已在本机确认两条延迟队列消息送达；跨平台与执行完成状态对账仍未验收。Node 持有的 live Session 走 `/messages/live`。 |
-| **Claude Code** | Claude Agent SDK，使用 `getSessionMessages` 读取历史并保留原生 resume ID；另有 Claude ACP 定义。SDK 运行时自己的 prompt queue 不是任意外部 Claude 终端的通用投递入口。 | Claude Agent SDK + Claude Code 子进程，由 Orca 或其 terminal daemon 管理；历史 adoption 与恢复单独检查。不能把它描述成直接写别人的终端。 | 现有 adapter 持有 `claude --print` 的 stdio stream-json/control 通道；按 vendor session ID 恢复会启动对应进程。2026-12-06 开发中：本机 discovered Claude 历史可只读投影主链 user/assistant 文本，不启动或恢复 provider；尚未发布或做真实 Node/API/TUI 验收，未持有会话仍不可发送。工具/思考不显示，分支/compact 使用下述限制。 |
+| **Claude Code** | Claude Agent SDK，使用 `getSessionMessages` 读取历史并保留原生 resume ID；另有 Claude ACP 定义。SDK 运行时自己的 prompt queue 不是任意外部 Claude 终端的通用投递入口。 | Claude Agent SDK + Claude Code 子进程，由 Orca 或其 terminal daemon 管理；历史 adoption 与恢复单独检查。不能把它描述成直接写别人的终端。 | 现有 adapter 持有 `claude --print` 的 stdio stream-json/control 通道；按 vendor session ID 恢复会启动对应进程。2026-12-06 开发中：本机 discovered Claude 历史可只读投影主链 user/assistant 文本，不启动或恢复 provider；独立本机 Node HTTP 已对专用会话验收，尚未发布或做 TUI 交互验收，未持有会话仍不可发送。工具/思考不显示，分支/compact 使用下述限制。 |
 | **DeepSeek Harness / DSH** | 已检查 tree 未发现对应专用 provider；**未核实**，不据此断言所有配置或版本都不支持。 | 明确列为历史 adoption 候选，扫描 DSH 原生日志并选择 canonical generation；运行路径列为 ACP。厂商版本是否实际成功加载/发送仍需单独验收。 | 现有 adapter 连接 Pharos 管理的独立 HTTP Host，读 `session/page`，发 `session/prompt`，映射 queue/steer。native HTTP 分页能力尚未接到新 TUI 的 discovered 历史入口；不能因此说 DSH 没有历史 API。managed 共用入口已有代码，本轮未逐家实机验收。 |
 | **Antigravity / AGY** | 有专用 `AntigravityAdapterV2`，底层用 ACP。区分 load 重放历史与 resume，并按广告能力选择；运行中的 prompt 可能 steer。 | 自身 CLI 历史可作为 adoption 候选，接入后使用 `agy acp`；IDE 来源另有开关，未持有的记录可能只作 reference。不是所有 App/IDE 记录都能当 CLI 会话继续。 | 现有 Node-owned ACP adapter 用 `session/load`，不支持该方法时尝试 `session/resume`，发送走 `session/prompt`。这是加载/运行路径，不能拿来做无副作用的只读历史。外部 discovered AGY 尚未接入新分页 TUI；managed 共用入口已有代码，本轮未逐家实机验收。 |
 

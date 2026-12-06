@@ -4,7 +4,7 @@ summary: The Rust TUI reads its local Node without cloud login; same-account LAN
 
 # Terminal client
 
-Status: macOS Apple Silicon client 2.0.9 includes the TUI and owner-local Session features described below. Start with `pharos tui`; the default Server is `https://pharos.constpi.com`.
+Status: macOS Apple Silicon client 2.0.10 includes the TUI and owner-local Session features described below. Start with `pharos tui`; the default Server is `https://pharos.constpi.com`.
 
 Four top tabs provide Super Agent, Channel, Session and Machine views. Session opens on the local machine with its 20 most recently updated loaded Sessions. Machine → Sessions provides the full list and explicit remote pagination. Sidebar titles occupy one terminal line, truncate to the available columns with an ellipsis, and carry an Agent glyph; selection retains the original title and provider in the detail view. Super Agent and Channel provide conversation and operations controls; Machine shows observed quota and resource data.
 
@@ -55,11 +55,11 @@ F1 or the Help control opens context-specific shortcuts. `?` also opens help whi
 
 Discovery, readable history and an attached runtime are separate capabilities. Orca has a [native Codex history reader](https://github.com/stablyai/orca/blob/ec066459a04d0826e1d6b78cd2f1c9e918fe862a/src/main/native-chat/transcript-history/codex/codex-local-history.ts); T3 Code has a [bounded history page policy](https://github.com/pingdotgg/t3code/blob/7d1122630c5b51c93545e9148fba67d10a8d4769/apps/server/src/orchestration-v2/threadHistoryPaging.ts). Version 2.0.9 adds a read-only native Codex text-history page, verified against the discovered provider ID and canonical source path. It neither resumes the external CLI nor enables sending to it. Native tool/reasoning events are not included in this initial text projection. Managed Sessions advertise sending only when this Node still owns a live runtime; the composer uses a live-only write route that cannot revive a stopped or external Session. A history failure must not be presented as evidence that the Agent is disconnected, and browsing must not resume or take over that Agent.
 
-## Unreleased terminal presentation revision
+## Terminal presentation (2.0.10)
 
 Large lists, conversation history and Machine sections use theme background surfaces and whitespace instead of enclosing borders. Provider blocks use a second surface with fixed padding and gaps. Inputs, pickers and modal windows retain their necessary outline. The content inset remains one cell, preserving existing mouse and scrolling geometry.
 
-The current source adds a single Settings control in the top navigation (F4). The modal previews the official Catppuccin Mocha, Latte, Frappé and Macchiato palettes, Nord and terminal colors. Save persists the choice in the private user TUI configuration; Cancel restores the prior palette. An explicit `--theme` overrides the saved value at startup. The modal consumes background input, and authorization remains a separate confirmation bound to a concrete action.
+Version 2.0.10 adds a single Settings control in the top navigation (F4). The modal previews the official Catppuccin Mocha, Latte, Frappé and Macchiato palettes, Nord and terminal colors. Save persists the choice in the private user TUI configuration; Cancel restores the prior palette. An explicit `--theme` overrides the saved value at startup. The modal consumes background input, and authorization remains a separate confirmation bound to a concrete action. The supplied Catppuccin rainbow logo uses Macchiato; Latte provides the corresponding light palette. Both use their official flavor colors, not one shared set inverted by Pharos. Selection is manual; OS or time-based automatic switching is not implemented. See the [official palette](https://catppuccin.com/palette/).
 
 Session, Super Agent, Channel and Thread use one Rust transcript renderer. Markdown headings, emphasis, links, lists and fenced code receive terminal styling. Code fences retain a language label; this revision does not implement language-aware syntax highlighting. Actual structured reasoning and tool events are collapsed until clicked or expanded with F3. Tool input/output/diffs stay literal. APIs that supply body text alone do not gain invented tool or reasoning events. Native Codex currently supplies its initial text projection only.
 
@@ -75,7 +75,7 @@ The implementation adapts behaviors rather than copying source: [Codex Markdown]
 
 [mdfried](https://github.com/benjajaja/mdfried) is a graphics/Markdown reference, not a dependency or copied source; its image paths depend on terminal graphics support. [tui-input 0.15.5](https://docs.rs/tui-input/0.15.5/tui_input/) is an input-editing reference under evaluation, not an installed multiline composer. [Chabeau](https://github.com/permacommons/chabeau) informs conversation spacing, input and modal interaction for Super Agent/Channel; no source or runtime is imported. Tokio is an async runtime reference, not a requirement to rewrite the existing workers. Small provider logos and real profile images still require a separately verified terminal/font capability and a readable fallback. Neither reference proves graphics support in Apple's Terminal.app.
 
-## Owner-local Session history and input (next revision)
+## Owner-local Session history and input
 
 Provider-specific access and T3 / Orca comparisons are maintained in [Session access quirks](providers/session-access-quirks.md).
 
@@ -88,6 +88,14 @@ Local sends use `POST /api/v1/sessions/{id}/messages/live`, which checks current
 Native queue sends use `POST /api/v1/sessions/{id}/queue/native` and query `GET /api/v1/sessions/{id}/queue/native/requests/{requestId}`. Pending state includes the transport kind; older saved pending records remain `live`. A verified `queued` receipt clears only that request's pending/draft and displays “Queued · awaiting execution”, not completion. An unknown or missing receipt stays pending and is never automatically reposted. Codex does not deduplicate repeated client message IDs. The user confirmed delayed TUI delivery into the already-owned Codex thread on this Mac. This covers that local scenario, not arbitrary client versions or platforms. The route does not handle Channel/Thread wakes, and uses [lifecycle v5 migration](deployment/server-refactor.md#current-regression-coverage).
 
 These routes are Node owner APIs, not new Server or LAN forwarding contracts. Upgrade the Node together with the TUI; 2.0.9 provides these owner-local routes. Native Codex currently projects user and assistant text; tools, reasoning, timestamps and global turn indexes are not provided by this initial projection. Unknown timestamps/indexes use the existing empty-string/zero sentinels. Unsupported providers remain explicit errors.
+
+## Development follow-up (not in 2.0.10)
+
+Enqueued messages retain private text and receipts, grouped by Node and Session. The transcript shows the most recent ten records with elapsed time since submission and execution marked unknown. Ctrl-B expands the full text and request/submission IDs; Ctrl-G queries the most recent receipt. Queue disappearance is not completion. Saving the queued record precedes clearing the pending request; ambiguous results never trigger automatic resend. Previously cleared messages cannot be reconstructed, and directory enumeration still grows with the number of saved receipts.
+
+Local discovered Claude history has a read-only text projection through the existing history-page contract. A real dedicated test transcript was discovered by Magpie and read through an isolated Node HTTP listener: eight source-matched texts and four pages matched the complete page; sending remained disabled. This is not TUI interaction acceptance or a released capability. The source/native ID/workspace must match; reads are capped at 32 MiB, 1 MiB per line and 100000 entries. Source changes trigger bounded full rescans, not incremental reads. Tool/reasoning and SDK parallel-tool reconstruction remain outside this projection; the TUI labels the text-only scope. Team histories and unverifiable sources are rejected. See [provider limitations](providers/session-access-quirks.md#claude-本机历史投影2026-12-06开发中).
+
+Codex resume no longer reconnects and replays within one failed adapter call, and a missing/mismatched returned thread ID cannot establish an owner mapping. This is safety hardening, not automatic dormant-session recovery: source-bound adoption, a durable unknown-outcome fence, and explicit reconciliation across later calls/restarts remain open.
 
 ## Running the terminal client
 
