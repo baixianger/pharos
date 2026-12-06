@@ -363,6 +363,24 @@ mod tests {
         assert!(matches!(commands.try_recv(),Ok(Command::Send(_,_,_,_,ref mode)) if mode == "dormant"));
     }
     #[test]
+    fn slash_tab_completes_and_plain_tab_unfocuses() {
+        let (mut view, commands, _, _) = test_view();
+        view.machine=false; view.route=MachineRoute::Local; view.send_allowed=true; view.composer_focus=true;
+        view.options.config=serde_json::json!({"nativeCommands":[{"name":"clear"}]});
+        view.draft="/cle".into();
+        let tab=Event::Key(crossterm::event::KeyEvent::new(KeyCode::Tab,KeyModifiers::NONE));
+        view.handle(&tab); assert_eq!(view.draft,"/clear "); assert!(view.composer_focus);
+        view.draft="normal".into(); view.handle(&tab); assert!(!view.composer_focus); assert_eq!(view.draft,"normal");
+        assert!(commands.try_recv().is_err());
+    }
+    #[test]
+    fn command_not_dispatched_unlocks_and_keeps_draft() {
+        let (mut view, _, replies, _) = test_view();
+        view.generation=3; view.pending_send=true; view.draft="/clear".into();
+        replies.send(Reply::Receipt(3,Ok(serde_json::json!({"receipt":{"state":"not_dispatched"},"pending":{"transport":"nativeCommand","text":"/clear"}})))).unwrap();
+        view.update(); assert!(!view.pending_send); assert_eq!(view.draft,"/clear");
+    }
+    #[test]
     fn unknown_slash_never_falls_back_to_message() {
         let (mut view, commands, _, _) = test_view();
         view.machine=false; view.route=MachineRoute::Local; view.local_machine_id=Some("m".into());
@@ -1948,7 +1966,7 @@ impl LocalView {
                 }
                 Reply::Receipt(g, result) if g == self.generation => {
                     match result {
-                        Ok(v) if v["receipt"]["state"] == "not_dispatched" && matches!(v["pending"]["transport"].as_str(), Some("live" | "dormant")) => {
+                        Ok(v) if v["receipt"]["state"] == "not_dispatched" && matches!(v["pending"]["transport"].as_str(), Some("live" | "dormant" | "nativeCommand")) => {
                             self.pending_send = false; self.forget_scope = None; self.forget_armed = false;
                             self.pending_status = "Not sent · draft kept".into();
                         },

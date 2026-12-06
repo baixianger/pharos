@@ -149,7 +149,7 @@ impl LocalNode {
         };
         if receipt["sessionId"] != session || receipt["requestId"] != id { return Err("Receipt identity mismatch".into()); }
         let confirmed = match transport { "live" | "dormant" | "nativeCommand" => receipt["state"] == "terminal" && matches!(receipt["turn"]["status"].as_str(), Some("completed" | "failed" | "cancelled")), "nativeQueue" => receipt["state"] == "queued", _ => false };
-        let not_dispatched = matches!(transport, "live" | "dormant") && receipt["state"] == "not_dispatched";
+        let not_dispatched = matches!(transport, "live" | "dormant" | "nativeCommand") && receipt["state"] == "not_dispatched";
         if confirmed || not_dispatched {
             if transport == "nativeQueue" { self.save_queued(&pending, &receipt)?; }
             let path = self.pending_path()?;
@@ -361,6 +361,45 @@ mod tests {
         node.save_queued(&pending,&receipt).unwrap();node.save_queued(&pending,&receipt).unwrap();
         let scope=hex::encode(Sha256::digest(b"m\0s"));let path=root.join("tui-queued").join(scope).join(format!("{request}.json"));let mut f=pharos_platform::open_private_file(&path).unwrap();let mut bytes=String::new();f.read_to_string(&mut bytes).unwrap();let saved:Value=serde_json::from_str(&bytes).unwrap();
         assert_eq!(saved["pending"]["text"],"中文 🐈");assert_eq!(saved["receipt"]["submissionId"],"sub-1");assert!(!node.pending_path().unwrap().exists());
+    }
+    #[test]
+    fn native_command_not_dispatched_clears_pending_unknown_does_not() {
+        use std::{io::{BufRead, BufReader}, net::TcpListener, thread};
+        let dir = tempfile::tempdir().unwrap();
+        let private = dir.path().join("node");
+        pharos_platform::create_private_dir(&private).unwrap();
+        let token = private.join("owner-token");
+        pharos_platform::create_private_file(&token).unwrap().write_all(b"test-only-token").unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            for i in 0..4 {
+                let (stream, _) = listener.accept().unwrap();
+                stream.set_read_timeout(Some(std::time::Duration::from_secs(3))).unwrap();
+                let mut reader = BufReader::new(stream);
+                let mut first=String::new(); reader.read_line(&mut first).unwrap();
+                loop { let mut line=String::new(); reader.read_line(&mut line).unwrap(); if line=="\r\n" { break; } }
+                let response=if i%2==0 {
+                    assert!(first.starts_with("GET /api/v1/hosts/local ")); json!({"hostId":"machine-1"})
+                } else {
+                    assert!(first.starts_with("GET /api/v1/sessions/session-1/requests/request-1 "));
+                    json!({"sessionId":"session-1","requestId":"request-1","state":if i==1 {"unknown"} else {"not_dispatched"}})
+                };
+                let bytes=serde_json::to_vec(&response).unwrap();
+                write!(reader.get_mut(),"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",bytes.len()).unwrap();
+                reader.get_mut().write_all(&bytes).unwrap();
+            }
+        });
+        let node=LocalNode {options:HashMap::from([("--base-url".into(),format!("http://{addr}")),("--owner-token-file".into(),token.to_string_lossy().to_string())])};
+        let value=json!({"machineId":"machine-1","sessionId":"session-1","requestId":"request-1","text":"/command","transport":"nativeCommand","createdAtMs":123});
+        pharos_platform::create_private_file(&node.pending_path().unwrap()).unwrap().write_all(&serde_json::to_vec(&value).unwrap()).unwrap();
+        assert_eq!(node.pending_receipt("machine-1").unwrap()["receipt"]["state"],"unknown");
+        assert_eq!(node.pending().unwrap().unwrap()["text"],"/command");
+        let resolved=node.pending_receipt("machine-1").unwrap();
+        assert_eq!(resolved["receipt"]["state"],"not_dispatched");
+        assert_eq!(resolved["pending"]["text"],"/command");
+        assert!(node.pending().unwrap().is_none());
+        server.join().unwrap();
     }
     #[test]
     fn lost_send_response_keeps_private_pending_and_receipt_completes_once() {
