@@ -2270,6 +2270,9 @@ impl LocalView {
         let detail_title = if self.history_refresh_failed { format!("{detail_title} · Refresh failed") } else { detail_title };
         let transcript = crate::tui_conversation::Transcript::from_turn_rows(&self.history_turns).ok().map(|t| t.render(&self.transcript_state, self.history_rect.width.saturating_sub(2)));
         let mut text = if !self.body.is_empty() { ratatui::text::Text::from(self.body.clone()) } else { transcript.map(|r| r.text).unwrap_or_default() };
+        if self.route == MachineRoute::Local && self.body.is_empty() && self.opened_session.as_deref().is_some_and(|id| id.starts_with("discovered:claude:local:")) {
+            text.lines.insert(0, ratatui::text::Line::styled("Text history · tool details unavailable", crate::tui_style::muted()));
+        }
         if self.queued_total>0 { text.lines.push(ratatui::text::Line::raw(format!("Queue records: {} shown / {} saved · Ctrl-B details · Ctrl-G receipt",self.queued_records.len(),self.queued_total))); }
         for row in &self.queued_records {
             let pending=&row["pending"]; let receipt=&row["receipt"];
