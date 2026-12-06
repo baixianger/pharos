@@ -127,8 +127,11 @@ fn project_label(path: &str) -> &str {
     let trimmed = path.trim_end_matches(['/', '\\']);
     trimmed.rsplit(['/', '\\']).next().filter(|name| !name.is_empty()).unwrap_or(path)
 }
+fn provider_label(provider: &str) -> &'static str {
+    match provider.to_ascii_lowercase().as_str() { "codex" => "Codex", "claude" | "claude code" => "Claude", "gemini" | "gemini-cli" => "Gemini", "agy" | "antigravity" => "Antigravity", "cursor" | "cursor-acp" => "Cursor", "dsh" | "deepseek" => "DSH", "acp" => "ACP", "grokbot" => "Grok", "opencode" => "OpenCode", _ => "Agent" }
+}
 fn session_label(row: &SessionRow, selected: bool, width: usize) -> String {
-    let provider = match row.provider.to_ascii_lowercase().as_str() { "codex" => "Codex", "claude" => "Claude", "gemini" | "gemini-cli" | "agy" | "antigravity" => "Gemini", "cursor" | "cursor-acp" => "Cursor", "dsh" => "DSH", "acp" => "ACP", "grokbot" => "Grok", "opencode" => "OpenCode", _ => "Agent" };
+    let provider = provider_label(&row.provider);
     let prefix = format!("{} {} {} ", if selected { "›" } else { " " }, session_icon(&row.provider), provider);
     let prefix_width = ratatui::text::Span::raw(prefix.clone()).width();
     if prefix_width > width {
@@ -158,7 +161,9 @@ fn session_label(row: &SessionRow, selected: bool, width: usize) -> String {
 }
 fn session_logo_label(row: &SessionRow, selected: bool, width: usize, logo: bool) -> String {
     if !logo { return session_label(row, selected, width); }
-    truncate_line(&format!("{}   {}", if selected { "›" } else { " " }, single_line(&row.title)), width)
+    // Portable cell images are too small to identify a provider reliably in one row.
+    // Keep the readable provider name until a verified native image can replace it.
+    truncate_line(&format!("{}   {} {}", if selected { "›" } else { " " }, provider_label(&row.provider), single_line(&row.title)), width)
 }
 fn visible_rows<'a>(rows: &'a [SessionRow], query: &str, recent: bool) -> Vec<&'a SessionRow> {
     let mut rows: Vec<_> = rows.iter().collect();
@@ -401,7 +406,7 @@ mod tests {
         let slots=view.visible_provider_slots();assert_eq!(slots.len(),1);assert_eq!(slots[0].0,"codex");
         assert!(view.rects[2].contains(Position::new(slots[0].1.x,slots[0].1.y)));
         let visible:String=term.backend().buffer().content().iter().map(|c|c.symbol()).collect();
-        assert!(visible.contains("Claude"));
+        assert!(visible.contains("Claude") && visible.contains("Codex"));
         view.options.open=true;assert!(view.visible_provider_slots().is_empty());
     }
     fn test_view() -> (LocalView, mpsc::Receiver<Command>, mpsc::Sender<Reply>, mpsc::Sender<LanReply>) {

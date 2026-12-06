@@ -11,7 +11,7 @@ pub(crate) fn navigation(frame: &mut ratatui::Frame<'_>, area: Rect, selected: u
     let mut rects = [Rect::default(); 5];
     // Reserve room for Help and Mouse when the terminal is wide enough.
     let stacked = area.width < 100 && area.height >= 2;
-    let right_width = if stacked { area.width.min(23) } else { area.width.min(23) };
+    let right_width = area.width.min(25);
     let end = if stacked { area.right() } else { area.right().saturating_sub(right_width) };
     for (i, label) in labels.iter().enumerate() {
         let width = ((label.len() + 2) as u16).min(end.saturating_sub(x));
@@ -42,10 +42,11 @@ mod tests {
     use super::*;
     #[test]
     fn navigation_keeps_controls_separate_and_titles_visible() {
-        for width in [80, 120, 158] {
+        for width in [80, 100, 120, 158] {
+          for mouse_on in [true, false] {
             let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 24)).unwrap();
             terminal.draw(|frame| {
-                let (tabs, help, mouse, settings) = navigation(frame, Rect::new(0, 0, width, 2), 0, true);
+                let (tabs, help, mouse, settings) = navigation(frame, Rect::new(0, 0, width, 2), 0, mouse_on);
                 assert!(tabs.iter().all(|r| r.width > 0));
                 assert!(settings.width > 0 && help.width > 0 && mouse.width > 0);
                 assert!(help.intersection(mouse).is_empty());
@@ -55,6 +56,8 @@ mod tests {
             let buffer = terminal.backend().buffer();
             let visible: String = buffer.content().iter().map(|c| c.symbol()).collect();
             assert!(visible.contains("Super Agent (F1)") && visible.contains("Settings (F5)"));
+            assert!(visible.contains(if mouse_on { "Mouse on (F7)" } else { "Mouse off (F7)" }));
+          }
         }
     }
 }

@@ -57,7 +57,7 @@ Discovery, readable history and an attached runtime are separate capabilities. O
 
 ## Terminal presentation (2.0.10)
 
-Large lists, conversation history and Machine sections use theme background surfaces and whitespace instead of enclosing borders. Provider blocks use a second surface with fixed padding and gaps. Inputs, pickers and modal windows retain their necessary outline. The content inset remains one cell, preserving existing mouse and scrolling geometry.
+Large lists, conversation history and Machine sections use theme background surfaces and whitespace instead of enclosing borders. Provider blocks use a second surface with fixed padding and gaps. Composers use a solid background without an outline, with the same horizontal content inset as the transcript. Pickers and modal windows retain a boundary. Text and caret positions come from the same inner rectangle; see ADR-0025.
 
 Version 2.0.10 adds a single Settings control in the top navigation (F4). The modal previews the official Catppuccin Mocha, Latte, Frappé and Macchiato palettes, Nord and terminal colors. Save persists the choice in the private user TUI configuration; Cancel restores the prior palette. An explicit `--theme` overrides the saved value at startup. The modal consumes background input, and authorization remains a separate confirmation bound to a concrete action. The supplied Catppuccin rainbow logo uses Macchiato; Latte provides the corresponding light palette. Both use their official flavor colors, not one shared set inverted by Pharos. Selection is manual; OS or time-based automatic switching is not implemented. See the [official palette](https://catppuccin.com/palette/).
 

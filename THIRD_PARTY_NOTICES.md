@@ -228,3 +228,27 @@ Layout reference only: [nightlightd](https://github.com/umutdinceryananer/nightl
 `syntect` **5.3.0** (MIT, https://github.com/trishume/syntect) provides bounded code highlighting through its Rust regex backend. `ratatui-image` **11.1.0** (MIT, https://github.com/benjajaja/ratatui-image) and `image` **0.25** (MIT OR Apache-2.0, https://github.com/image-rs/image) provide terminal image decoding/rendering. Exact releases and checksums are in `rust/Cargo.lock`; provider logo provenance and the asset license are in `rust/crates/pharos-cli/assets/providers/README.md` and its accompanying license.
 
 OpenCode (MIT, https://github.com/anomalyco/opencode), inspected commit `24856e2a4ce316c184d8ff133e940535ce9a4255`, is a design reference for the Coding transcript and composer. Its source and TypeScript runtime are not incorporated. Gemini CLI's reference remains the pinned Apache-2.0 commit listed above. A reference screenshot is not an API or capability guarantee.
+
+### Bundled provider logo asset license
+
+MIT License
+
+Copyright (c) 2023 LobeHub
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
