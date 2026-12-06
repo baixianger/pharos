@@ -197,6 +197,16 @@ impl CodexSessionAdapter {
                 return Err(error);
             }
         };
+        if expected.is_some()
+            && (result.get("approvalPolicy").and_then(Value::as_str) != Some("on-request")
+                || result.get("approvalsReviewer").and_then(Value::as_str) != Some("user")
+                || result.pointer("/sandbox/type").and_then(Value::as_str) != Some("read-only")
+                || !matches!(result.pointer("/sandbox/network_access"), None | Some(Value::Bool(false)))
+                || !matches!(result.pointer("/sandbox/networkAccess"), None | Some(Value::Bool(false))))
+        {
+            self.transport.close();
+            return Err(AdapterError::new("Codex resume returned an unverified permission policy"));
+        }
         let thread = result.get("thread").cloned().unwrap_or(result);
         let vendor_thread_id = match thread.get("id").and_then(Value::as_str).filter(|id| *id == vendor_session_id) {
             Some(id) => id.to_owned(),
@@ -1985,6 +1995,7 @@ mod tests {
         let cwd = cwd.canonicalize().unwrap();
         let source = source.canonicalize().unwrap();
         let metadata = json!({"thread":{"id":"018f6cd0-1234-7123-8123-123456789abc","path":source,"cwd":cwd}});
+        let resume_ok = json!({"thread":metadata["thread"],"approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":{"type":"read-only"}});
         let request = StartSessionRequest {workspace_path:cwd.display().to_string(), model:None, mode:None};
         let make = |read: Value, resume: Value| {
             let server = RecordedAppServer::new().respond("thread/read",read).respond("thread/resume",resume);
@@ -1992,7 +2003,7 @@ mod tests {
             adapter.bound_home = Some(home.clone());
             adapter
         };
-        let mut good = make(metadata.clone(), metadata.clone());
+        let mut good = make(metadata.clone(), resume_ok.clone());
         assert_eq!(good.resume_source_bound(request.clone(), "018f6cd0-1234-7123-8123-123456789abc", &home, &source, &cwd).unwrap().vendor_thread_id, "018f6cd0-1234-7123-8123-123456789abc");
         assert_eq!(good.transport().as_recorded().unwrap().methods(), ["thread/read", "thread/resume"]);
         let resume = good.transport().as_recorded().unwrap().request_for("thread/resume").unwrap();
@@ -2018,7 +2029,13 @@ mod tests {
         assert!(uncertain.transport().as_recorded().unwrap().is_closed());
         assert!(uncertain.resume_source_bound(request.clone(), "018f6cd0-1234-7123-8123-123456789abc", &home, &source, &cwd).is_err());
         assert_eq!(uncertain.transport().as_recorded().unwrap().methods(), ["thread/read", "thread/resume"]);
-        let mut wrong_result = make(metadata, json!({"thread":{"id":"018f6cd0-1234-7123-8123-123456789abc","path":source,"cwd":root}}));
+        for bad in [json!({"approvalPolicy":"never","approvalsReviewer":"user","sandbox":{"type":"read-only"}}), json!({"approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":{"type":"workspace-write"}}), json!({"approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":{"type":"read-only","networkAccess":true}}), json!({"approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":{"type":"read-only","network_access":true}}), json!({})] {
+            let mut denied = make(metadata.clone(), bad);
+            assert!(denied.resume_source_bound(request.clone(), "018f6cd0-1234-7123-8123-123456789abc", &home, &source, &cwd).is_err());
+            assert!(denied.sessions.is_empty());
+            assert!(denied.transport().as_recorded().unwrap().is_closed());
+        }
+        let mut wrong_result = make(metadata, json!({"approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":{"type":"read-only"},"thread":{"id":"018f6cd0-1234-7123-8123-123456789abc","path":source,"cwd":root}}));
         assert!(wrong_result.resume_source_bound(request, "018f6cd0-1234-7123-8123-123456789abc", &home, &source, &cwd).is_err());
         assert!(wrong_result.sessions.is_empty());
         assert!(wrong_result.transport().as_recorded().unwrap().is_closed());
