@@ -1,19 +1,56 @@
 //! Read-only, bounded Super Agent live snapshots. Authoritative messages remain separate.
 use std::io::{BufRead, BufReader, Read};
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
     Arc, Mutex,
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 use std::thread;
 use std::time::Duration;
 use url::Url;
 
-const MAX_LINE: u64 = 256 * 1024;
-const MAX_EVENT: usize = 256 * 1024;
+const MAX_LINE: u64 = 512 * 1024;
+const MAX_EVENT: usize = 512 * 1024;
+const MAX_WORKERS: usize = 2;
+static WORKERS: WorkerLimit = WorkerLimit(AtomicUsize::new(0));
+struct WorkerLimit(AtomicUsize);
+struct Permit(&'static WorkerLimit);
+impl WorkerLimit {
+    fn acquire(&'static self) -> Option<Permit> {
+        self.0
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                (n < MAX_WORKERS).then_some(n + 1)
+            })
+            .ok()
+            .map(|_| Permit(self))
+    }
+}
+impl Drop for Permit {
+    fn drop(&mut self) {
+        self.0.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+fn publish(
+    latest: &Mutex<Option<StreamUpdate>>,
+    cancelled: &AtomicBool,
+    target: &StreamTarget,
+    event: StreamEvent,
+) {
+    if let Ok(mut slot) = latest.lock() {
+        if !cancelled.load(Ordering::Acquire)
+            && !matches!(slot.as_ref().map(|u| &u.event), Some(StreamEvent::Terminal))
+        {
+            *slot = Some(StreamUpdate {
+                target: target.clone(),
+                event,
+            });
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct StreamTarget {
     pub generation: u64,
+    pub tenant: String,
     pub channel: String,
     pub run: String,
 }
@@ -48,79 +85,93 @@ impl Stream {
         tenant: String,
         target: StreamTarget,
     ) -> Self {
+        Self::start_with_limit(base, origin, cookie, tenant, target, &WORKERS)
+    }
+    fn start_with_limit(
+        base: Url,
+        origin: Url,
+        cookie: String,
+        tenant: String,
+        target: StreamTarget,
+        workers: &'static WorkerLimit,
+    ) -> Self {
         let cancelled = Arc::new(AtomicBool::new(false));
         let latest = Arc::new(Mutex::new(None));
+        let Some(permit) = workers.acquire() else {
+            publish(&latest, &cancelled, &target, StreamEvent::Unavailable);
+            return Self { cancelled, latest };
+        };
         let stop = cancelled.clone();
         let output = latest.clone();
-        thread::spawn(move || {
-            let publish = |event| {
-                if !stop.load(Ordering::Acquire) {
-                    if let Ok(mut slot) = output.lock() {
-                        *slot = Some(StreamUpdate {
-                            target: target.clone(),
-                            event,
-                        });
-                    }
-                }
-            };
-            let segments = [
-                "api",
-                "v1",
-                "tenants",
-                &tenant,
-                "channels",
-                &target.channel,
-                "superagent",
-                "runs",
-                &target.run,
-                "stream",
-            ];
-            if segments
-                .iter()
-                .any(|s| s.is_empty() || *s == "." || *s == "..")
-            {
-                publish(StreamEvent::Unavailable);
-                return;
-            }
-            let result = (|| {
-                let url = crate::tenant_commands::endpoint(&base, &segments)?;
-                let agent = ureq::AgentBuilder::new()
-                    .redirects(0)
-                    .timeout(Duration::from_secs(120))
-                    .timeout_connect(Duration::from_secs(3))
-                    .timeout_read(Duration::from_secs(30))
-                    .build();
-                let response = crate::tenant_commands::request(
-                    &agent,
-                    "GET",
-                    url,
-                    &origin,
-                    Some(&cookie),
-                    None,
-                    None,
-                )?;
-                if !response
-                    .header("content-type")
-                    .unwrap_or("")
-                    .split(';')
-                    .next()
-                    .unwrap_or("")
-                    .trim()
-                    .eq_ignore_ascii_case("text/event-stream")
-                {
-                    return Err("Unsupported stream".to_owned());
-                }
-                consume(
-                    BufReader::new(response.into_reader()),
+        let spawn_target = target.clone();
+        let result = thread::Builder::new()
+            .name("pharos-superagent-stream".into())
+            .spawn(move || {
+                let _permit = permit;
+                let target = spawn_target;
+                let publish = |event| publish(&output, &stop, &target, event);
+                let segments = [
+                    "api",
+                    "v1",
+                    "tenants",
+                    &tenant,
+                    "channels",
+                    &target.channel,
+                    "superagent",
+                    "runs",
                     &target.run,
-                    &stop,
-                    &publish,
-                )
-            })();
-            if result.is_err() && !stop.load(Ordering::Acquire) {
-                publish(StreamEvent::Unavailable);
-            }
-        });
+                    "stream",
+                ];
+                if tenant != target.tenant
+                    || segments
+                        .iter()
+                        .any(|s| s.is_empty() || *s == "." || *s == "..")
+                {
+                    publish(StreamEvent::Unavailable);
+                    return;
+                }
+                let result = (|| {
+                    let url = crate::tenant_commands::endpoint(&base, &segments)?;
+                    let agent = ureq::AgentBuilder::new()
+                        .redirects(0)
+                        .timeout(Duration::from_secs(120))
+                        .timeout_connect(Duration::from_secs(3))
+                        .timeout_read(Duration::from_secs(30))
+                        .build();
+                    let response = crate::tenant_commands::request(
+                        &agent,
+                        "GET",
+                        url,
+                        &origin,
+                        Some(&cookie),
+                        None,
+                        None,
+                    )?;
+                    if !response
+                        .header("content-type")
+                        .unwrap_or("")
+                        .split(';')
+                        .next()
+                        .unwrap_or("")
+                        .trim()
+                        .eq_ignore_ascii_case("text/event-stream")
+                    {
+                        return Err("Unsupported stream".to_owned());
+                    }
+                    consume(
+                        BufReader::new(response.into_reader()),
+                        &target.run,
+                        &stop,
+                        &publish,
+                    )
+                })();
+                if result.is_err() && !stop.load(Ordering::Acquire) {
+                    publish(StreamEvent::Unavailable);
+                }
+            });
+        if result.is_err() {
+            publish(&latest, &cancelled, &target, StreamEvent::Unavailable);
+        }
         Self { cancelled, latest }
     }
     pub(crate) fn take(&self) -> Option<StreamUpdate> {
@@ -130,6 +181,9 @@ impl Stream {
 impl Drop for Stream {
     fn drop(&mut self) {
         self.cancelled.store(true, Ordering::Release);
+        if let Ok(mut slot) = self.latest.lock() {
+            *slot = None;
+        }
     }
 }
 
@@ -262,21 +316,138 @@ mod tests {
         assert_eq!(parse_event("tool", "{}", "r").unwrap(), None);
     }
     #[test]
+    fn rapid_switch_caps_workers_and_discards_cancelled_scope() {
+        use std::{
+            io::Write,
+            net::TcpListener,
+            sync::{Barrier, mpsc},
+            time::Instant,
+        };
+        static LIMIT: WorkerLimit = WorkerLimit(AtomicUsize::new(0));
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let barrier = Arc::new(Barrier::new(3));
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let accept_barrier = barrier.clone();
+        let server = thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                let gate = accept_barrier.clone();
+                let ready = ready_tx.clone();
+                thread::spawn(move || {
+                    let mut reader = BufReader::new(socket.try_clone().unwrap());
+                    loop {
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                            break;
+                        }
+                    }
+                    socket
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n")
+                        .unwrap();
+                    socket.flush().unwrap();
+                    ready.send(()).unwrap();
+                    gate.wait();
+                    let _ = socket.write_all(
+                        b"event: partial\ndata: {\"runId\":\"r\",\"turn\":1,\"text\":\"old\"}\n\n",
+                    );
+                });
+            }
+        });
+        let target = |generation| StreamTarget {
+            generation,
+            tenant: "t".into(),
+            channel: "c".into(),
+            run: "r".into(),
+        };
+        let first = Stream::start_with_limit(
+            base.clone(),
+            base.clone(),
+            "Bearer test".into(),
+            "t".into(),
+            target(1),
+            &LIMIT,
+        );
+        let first_slot = first.latest.clone();
+        let second = Stream::start_with_limit(
+            base.clone(),
+            base.clone(),
+            "Bearer test".into(),
+            "t".into(),
+            target(2),
+            &LIMIT,
+        );
+        let second_slot = second.latest.clone();
+        ready_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        ready_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        drop(first);
+        drop(second);
+        for generation in 3..103 {
+            let next = Stream::start_with_limit(
+                base.clone(),
+                base.clone(),
+                "Bearer test".into(),
+                "t".into(),
+                target(generation),
+                &LIMIT,
+            );
+            let result = next.take().unwrap();
+            assert_eq!(result.target.generation, generation);
+            assert_eq!(result.event, StreamEvent::Unavailable);
+            assert_eq!(LIMIT.0.load(Ordering::Acquire), 2);
+        }
+        barrier.wait();
+        server.join().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while LIMIT.0.load(Ordering::Acquire) != 0 && Instant::now() < deadline {
+            thread::yield_now();
+        }
+        assert_eq!(LIMIT.0.load(Ordering::Acquire), 0);
+        assert!(first_slot.lock().unwrap().is_none());
+        assert!(second_slot.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn terminal_is_not_overwritten_by_disconnect() {
+        let slot = Mutex::new(None);
+        let cancelled = AtomicBool::new(false);
+        let target = StreamTarget {
+            generation: 1,
+            tenant: "t".into(),
+            channel: "c".into(),
+            run: "r".into(),
+        };
+        publish(&slot, &cancelled, &target, StreamEvent::Terminal);
+        publish(&slot, &cancelled, &target, StreamEvent::Unavailable);
+        assert_eq!(
+            slot.lock().unwrap().as_ref().unwrap().event,
+            StreamEvent::Terminal
+        );
+    }
+
+    #[test]
     fn bounded_and_cancelled() {
         let bytes = vec![b'x'; MAX_LINE as usize + 1];
-        assert!(consume(
-            BufReader::new(Cursor::new(bytes)),
-            "r",
-            &AtomicBool::new(false),
-            &|_| {}
-        )
-        .is_err());
-        assert!(consume(
-            BufReader::new(Cursor::new(b"")),
-            "r",
-            &AtomicBool::new(true),
-            &|_| panic!("cancelled")
-        )
-        .is_ok());
+        assert!(
+            consume(
+                BufReader::new(Cursor::new(bytes)),
+                "r",
+                &AtomicBool::new(false),
+                &|_| {}
+            )
+            .is_err()
+        );
+        assert!(
+            consume(
+                BufReader::new(Cursor::new(b"")),
+                "r",
+                &AtomicBool::new(true),
+                &|_| panic!("cancelled")
+            )
+            .is_ok()
+        );
     }
 }

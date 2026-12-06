@@ -25,6 +25,12 @@ use std::{
 };
 use url::Url;
 
+fn cloud_input_panel(title: &str) -> Block<'_> {
+    crate::tui_style::input_panel(title)
+        .borders(ratatui::widgets::Borders::NONE)
+        .padding(ratatui::widgets::Padding::new(1, 1, 0, 1))
+}
+
 fn navigation_tab(event: &Event) -> Option<usize> {
     let Event::Key(key) = event else {
         return None;
@@ -44,7 +50,7 @@ fn navigation_tab(event: &Event) -> Option<usize> {
 fn help_lines(tab: usize) -> Vec<&'static str> {
     let mut lines = vec![
         "F1–F4 / Alt 1–4  Switch tab   F5  Settings",
-        "F6 / ?  Help   F7  Mouse   F8  Expand",
+        "F6 / ?  Help   F7  Mouse   F8  Expand   F9  Details",
         "Ctrl-C  Exit",
         "",
     ];
@@ -619,9 +625,6 @@ impl Client {
                 context = crate::tui_context::ContextUsage::from_superagent(&status);
                 status_detail.extend(context_details(&status));
             }
-            if let Some(id) = &run {
-                status_detail.push(format!("Run ID: {}", safe_text(id)));
-            }
         }
         let previous = match &value["previousCursor"] {
             Value::Null => None,
@@ -658,7 +661,10 @@ fn context_details(status: &Value) -> Vec<String> {
         .map(safe_text)
         .unwrap_or_else(|| "—".into());
     vec![
-        format!("Observed: {observed}"),
+        format!(
+            "Observed: {}",
+            crate::tui_status::relative_time(Some(&observed))
+        ),
         format!("Compaction: {compaction}"),
     ]
 }
@@ -752,6 +758,30 @@ fn apply_paste(
         append_draft(draft, text)?;
     }
     Ok(())
+}
+fn record_cloud_error(
+    lines: &mut Vec<String>,
+    detail: &mut Option<String>,
+    error: String,
+    uncertain_write: bool,
+) {
+    use crate::tui_status::{ErrorKind, error_title, http_error};
+    let kind = if uncertain_write {
+        ErrorKind::OutcomeUnknown
+    } else if let Some(status) = error
+        .strip_prefix("HTTP ")
+        .and_then(|v| v.parse::<u16>().ok())
+    {
+        http_error(status, false)
+    } else if error.contains("transport") {
+        ErrorKind::Offline
+    } else if error.starts_with("Invalid ") {
+        ErrorKind::InvalidResponse
+    } else {
+        ErrorKind::Other
+    };
+    *detail = Some(safe_text(&error).chars().take(2000).collect());
+    *lines = vec![format!("{} · F9 Details", error_title(kind))];
 }
 fn safe_text(value: &str) -> String {
     value
@@ -1056,6 +1086,7 @@ fn run_ui(
     let mut input = String::new();
     let mut show_directory = false;
     let mut last_refresh = std::time::Instant::now();
+    let animation_start = std::time::Instant::now();
     let mut loading = false;
     let mut confirm_forget = false;
     let mut consent_mode = false;
@@ -1080,6 +1111,12 @@ fn run_ui(
     let mut run_status: Option<String> = None;
     let mut status_detail: Vec<String> = Vec::new();
     let mut list_state = ListState::default();
+    let mut live_stream: Option<crate::tui_stream::Stream> = None;
+    let mut live_target: Option<crate::tui_stream::StreamTarget> = None;
+    let mut attempted_stream: Option<crate::tui_stream::StreamTarget> = None;
+    let mut partial: Option<(u64, String)> = None;
+    let mut error_detail: Option<String> = None;
+    let mut details_open = false;
     let begin_auth = || -> Result<crate::tui_cloud_auth::AuthHandle, String> {
         if create_config && let Some(parent) = file.parent() {
             pharos_platform::create_private_dir(parent)
@@ -1272,7 +1309,7 @@ fn run_ui(
                             confirm_forget = true;
                             lines.push(safe_text(&message));
                         }
-                        Err(e) => lines.push(e),
+                        Err(e) => record_cloud_error(&mut lines, &mut error_detail, e, false),
                     }
                 }
                 Reply::Cancelled(g, run, result) if g == generation => {
@@ -1281,7 +1318,7 @@ fn run_ui(
                         Ok(status) => lines.push(status),
                         Err(e) => {
                             cancelled_unknown = Some(run);
-                            lines.push(e);
+                            record_cloud_error(&mut lines, &mut error_detail, e, true);
                         }
                     }
                 }
@@ -1291,7 +1328,7 @@ fn run_ui(
                         Ok(message) => {
                             lines.push(message);
                         }
-                        Err(e) => lines.push(e),
+                        Err(e) => record_cloud_error(&mut lines, &mut error_detail, e, false),
                     }
                 }
                 Reply::Sent(g, result) => {
@@ -1309,7 +1346,7 @@ fn run_ui(
                                     let _ = work_tx.send(Work::Load(generation, target));
                                 }
                             }
-                            Err(e) => lines.push(e),
+                            Err(e) => record_cloud_error(&mut lines, &mut error_detail, e, true),
                         }
                     }
                 }
@@ -1330,6 +1367,7 @@ fn run_ui(
                         selected = i;
                         let target = entries[i].target.clone();
                         generation += 1;
+                        error_detail = None;
                         active = Some(target.clone());
                         let _ = work_tx.send(Work::Load(generation, target));
                     } else {
@@ -1344,7 +1382,9 @@ fn run_ui(
                         ];
                     }
                 }
-                Reply::Directory(Err(e)) => lines = vec![e],
+                Reply::Directory(Err(e)) => {
+                    record_cloud_error(&mut lines, &mut error_detail, e, false)
+                }
                 Reply::Inventory(g, node, Ok((v, status))) if g == generation => {
                     loading = false;
                     entries.retain(|e| !matches!(&e.target,Target::Session(n,_) if n==&node));
@@ -1358,7 +1398,7 @@ fn run_ui(
                 }
                 Reply::Inventory(g, _, Err(e)) if g == generation => {
                     loading = false;
-                    lines = vec![e];
+                    record_cloud_error(&mut lines, &mut error_detail, e, false);
                 }
                 Reply::Threads(g, channel, Ok(v))
                     if thread_reply_matches(g, generation, &channel, active.as_ref()) =>
@@ -1373,7 +1413,7 @@ fn run_ui(
                 Reply::Threads(g, channel, Err(e))
                     if thread_reply_matches(g, generation, &channel, active.as_ref()) =>
                 {
-                    lines = vec![e]
+                    record_cloud_error(&mut lines, &mut error_detail, e, false)
                 }
                 Reply::Messages(g, Ok(page)) if g == generation => {
                     loading = false;
@@ -1386,6 +1426,7 @@ fn run_ui(
                     context_usage = page.context;
                     cloud_messages = Some(page.messages);
                     lines.clear();
+                    error_detail = None;
                     previous = page.previous;
                 }
                 Reply::Older(g, result) if g == generation => {
@@ -1401,7 +1442,7 @@ fn run_ui(
                         }
                         Err(e) => {
                             cloud_messages = None;
-                            lines.push(e);
+                            record_cloud_error(&mut lines, &mut error_detail, e, false);
                         }
                     }
                 }
@@ -1411,9 +1452,76 @@ fn run_ui(
                     context_usage = Default::default();
                     run_status = None;
                     status_detail.clear();
-                    lines = vec![e];
+                    record_cloud_error(&mut lines, &mut error_detail, e, false);
                 }
                 _ => {}
+            }
+        }
+        let wanted = match (&active, &last_run, &current_tenant) {
+            (Some(Target::Agent(channel)), Some(run), Some(tenant))
+                if tab == 0
+                    && cloud_ready
+                    && scroll_back == 0
+                    && !history_extended
+                    && should_poll_run(run_status.as_deref()) =>
+            {
+                Some(crate::tui_stream::StreamTarget {
+                    generation,
+                    tenant: tenant.clone(),
+                    channel: channel.clone(),
+                    run: run.clone(),
+                })
+            }
+            _ => None,
+        };
+        if wanted != live_target {
+            live_stream = None;
+            live_target = None;
+            partial = None;
+        }
+        if wanted.is_none() {
+            attempted_stream = None;
+        }
+        if let Some(target) = wanted.clone() {
+            if live_stream.is_none() && attempted_stream.as_ref() != Some(&target) {
+                attempted_stream = Some(target.clone());
+                if let (Ok(cookie), Some(tenant)) = (
+                    crate::tenant_commands::read_session(&file, &base, &origin),
+                    current_tenant.clone(),
+                ) {
+                    live_stream = Some(crate::tui_stream::Stream::start(
+                        base.clone(),
+                        origin.clone(),
+                        cookie,
+                        tenant,
+                        target.clone(),
+                    ));
+                    live_target = Some(target);
+                }
+            }
+        }
+        if let Some(update) = live_stream.as_ref().and_then(|stream| stream.take()) {
+            if wanted.as_ref() == Some(&update.target) {
+                match update.event {
+                    crate::tui_stream::StreamEvent::Partial { turn, text } => {
+                        partial = Some((turn, safe_text(&text)));
+                    }
+                    crate::tui_stream::StreamEvent::Reset => partial = None,
+                    crate::tui_stream::StreamEvent::Terminal => {
+                        partial = None;
+                        live_stream = None;
+                        live_target = None;
+                        if let Some(target) = active.clone() {
+                            loading = true;
+                            let _ = work_tx.send(Work::Load(generation, target));
+                        }
+                    }
+                    crate::tui_stream::StreamEvent::Unavailable => {
+                        partial = None;
+                        live_stream = None;
+                        live_target = None;
+                    }
+                }
             }
         }
         if !sending
@@ -1600,8 +1708,14 @@ fn run_ui(
                     } else {
                         let height = usize::from(right[0].height.saturating_sub(2));
                         if let Some(messages) = &cloud_messages {
+                            let mut display_messages = messages.clone();
+                            if let Some((_, text)) = &partial {
+                                display_messages.push(json!({"role":"assistant", "body":text}));
+                            }
                             if let Ok(transcript) =
-                                crate::tui_conversation::Transcript::from_message_rows(messages)
+                                crate::tui_conversation::Transcript::from_message_rows(
+                                    &display_messages,
+                                )
                             {
                                 let rendered = transcript
                                     .render(&transcript_state, right[0].width.saturating_sub(2));
@@ -1609,7 +1723,24 @@ fn run_ui(
                                 for notice in &lines {
                                     text.lines.push(ratatui::text::Line::raw(safe_text(notice)));
                                 }
+                                let thinking = tab == 0
+                                    && partial.is_none()
+                                    && matches!(
+                                        run_status.as_deref(),
+                                        Some("accepted" | "running" | "waiting")
+                                    )
+                                    && scroll_back == 0
+                                    && !history_extended;
+                                if thinking {
+                                    let dots = ".".repeat(
+                                        (animation_start.elapsed().as_millis() / 400 % 3 + 1)
+                                            as usize,
+                                    );
+                                    text.lines
+                                        .push(ratatui::text::Line::raw(format!("Thinking{dots}")));
+                                }
                                 let visual_lines = rendered.line_count
+                                    + usize::from(thinking)
                                     + if lines.is_empty() {
                                         0
                                     } else {
@@ -1675,23 +1806,15 @@ fn run_ui(
                         .cloned()
                         .collect::<Vec<_>>()
                         .join("\n");
-                    f.render_widget(
-                        Paragraph::new(draft_display).block(
-                            crate::tui_style::input_panel(if sending {
-                                "Sending…"
-                            } else if show_directory {
-                                "Choose context · Enter"
-                            } else {
-                                action_label.as_str()
-                            })
-                            .border_style(if show_directory {
-                                crate::tui_style::muted()
-                            } else {
-                                crate::tui_style::accent()
-                            }),
-                        ),
-                        right[2],
-                    );
+                    let composer = cloud_input_panel(if sending {
+                        "Sending…"
+                    } else if show_directory {
+                        "Choose context · Enter"
+                    } else {
+                        action_label.as_str()
+                    });
+                    let composer_inner = composer.inner(right[2]);
+                    f.render_widget(Paragraph::new(draft_display).block(composer), right[2]);
                     if action_rects[2].width > 0 {
                         f.render_widget(
                             Paragraph::new("[Send]").style(crate::tui_style::accent()),
@@ -1706,7 +1829,7 @@ fn run_ui(
                         && login_target.is_none()
                     {
                         if let Some(cursor) = crate::tui_input::end_cursor(
-                            right[2].inner(ratatui::layout::Margin::new(1, 1)),
+                            composer_inner,
                             draft_rows.len(),
                             cursor_column,
                         ) {
@@ -1727,6 +1850,24 @@ fn run_ui(
                 }
                 if help_open {
                     draw_help(f, tab, help_scroll);
+                }
+                if details_open && tab < 2 {
+                    let full = f.area();
+                    let width = full.width.saturating_mul(70) / 100;
+                    let height = full.height.saturating_mul(50) / 100;
+                    let area = ratatui::layout::Rect::new(
+                        full.x + (full.width - width) / 2,
+                        full.y + (full.height - height) / 2,
+                        width,
+                        height,
+                    );
+                    f.render_widget(ratatui::widgets::Clear, area);
+                    f.render_widget(
+                        Paragraph::new(error_detail.as_deref().unwrap_or("No details"))
+                            .wrap(Wrap { trim: false })
+                            .block(Block::bordered().title("Details · Esc")),
+                        area,
+                    );
                 }
                 if settings.open {
                     settings.set_context(
@@ -1797,6 +1938,20 @@ fn run_ui(
                     confirm_forget = false;
                     continue;
                 }
+            }
+            if details_open {
+                if matches!(&event, Event::Key(k) if k.kind == KeyEventKind::Press && matches!(k.code, KeyCode::Esc | KeyCode::F(9)))
+                {
+                    details_open = false;
+                }
+                continue;
+            }
+            if matches!(&event, Event::Key(k) if k.kind == KeyEventKind::Press && k.code == KeyCode::F(9))
+                && tab < 2
+                && error_detail.is_some()
+            {
+                details_open = true;
+                continue;
             }
             if help_open {
                 match &event {
@@ -1976,6 +2131,7 @@ fn run_ui(
                         {
                             selected = i;
                             generation += 1;
+                            error_detail = None;
                             let target = entries[i].target.clone();
                             active = Some(target.clone());
                             let _ = work_tx.send(Work::Load(generation, target));
@@ -2228,6 +2384,7 @@ fn run_ui(
                                 }
                                 active = Some(e.target.clone());
                                 generation += 1;
+                                error_detail = None;
                                 previous = None;
                                 history_extended = false;
                                 scroll_back = 0;
@@ -2706,6 +2863,62 @@ mod tests {
         server.join().unwrap();
         result
     }
+    #[test]
+    fn cloud_composer_uses_shared_insets_and_keeps_caret_on_text_row() {
+        use ratatui::layout::{Position, Rect};
+        for (width, height) in [(24, 3), (80, 5)] {
+            let mut terminal =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height + 3))
+                    .unwrap();
+            let history = Rect::new(0, 0, width, 3);
+            let composer = Rect::new(0, 3, width, height);
+            let (rows, col) =
+                crate::tui_input::draft_lines("Hi中", usize::from(width.saturating_sub(2)));
+            terminal
+                .draw(|frame| {
+                    let block = cloud_input_panel("Message");
+                    let inner = block.inner(composer);
+                    assert_eq!(
+                        inner.x,
+                        crate::tui_layout::object_title("Conversation")
+                            .inner(history)
+                            .x
+                    );
+                    assert_eq!(
+                        inner.width,
+                        crate::tui_layout::object_title("Conversation")
+                            .inner(history)
+                            .width
+                    );
+                    assert_eq!(inner.y, composer.y + 1);
+                    let caret = crate::tui_input::end_cursor(inner, rows.len(), col).unwrap();
+                    assert_eq!(caret, Position::new(inner.x + 4, inner.y));
+                    frame.render_widget(Paragraph::new(rows.join("\n")).block(block), composer);
+                    frame.set_cursor_position(caret);
+                })
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            assert_eq!(buffer[(1, 4)].symbol(), "H");
+            assert_eq!(buffer[(2, 4)].symbol(), "i");
+            assert_eq!(buffer[(0, 4)].symbol(), " ");
+            assert_eq!(buffer[(width - 1, 4)].symbol(), " ");
+        }
+    }
+
+    #[test]
+    fn cloud_errors_keep_diagnostics_out_of_main_view() {
+        let mut lines = Vec::new();
+        let mut detail = None;
+        record_cloud_error(&mut lines, &mut detail, "HTTP 401".into(), false);
+        assert_eq!(lines, vec!["Sign-in required · F9 Details"]);
+        assert_eq!(detail.as_deref(), Some("HTTP 401"));
+        record_cloud_error(&mut lines, &mut detail, "HTTP 500".into(), true);
+        assert_eq!(
+            lines,
+            vec!["Result unknown · check before retrying · F9 Details"]
+        );
+    }
+
     #[test]
     fn agent_uses_latest_available_run_and_keeps_messages_when_status_fails() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
