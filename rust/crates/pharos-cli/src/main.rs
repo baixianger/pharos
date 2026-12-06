@@ -18,6 +18,7 @@ mod pairing_commands;
 mod session_commands;
 mod tenant_commands;
 mod tui_console;
+mod tui_images;
 mod tui_conversation;
 mod tui_context;
 mod tui_cloud_auth;

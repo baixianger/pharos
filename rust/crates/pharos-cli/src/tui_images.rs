@@ -1,0 +1,123 @@
+//! Terminal images sourced from bundled provider assets or already-authorized bytes.
+//! Initialize the terminal query once before starting the event loop; never parse paths or URLs.
+use ratatui::{Frame, layout::Rect};
+use ratatui_image::{
+    Resize, StatefulImage,
+    picker::{Picker, ProtocolType},
+    protocol::StatefulProtocol,
+};
+use std::{collections::HashMap, io::Cursor};
+
+const MAX_BYTES: usize = 4 * 1024 * 1024;
+const MAX_EDGE: u32 = 4096;
+const MAX_PIXELS: u64 = 16_000_000;
+
+#[derive(Clone, Copy, Hash, Eq, PartialEq)]
+pub(crate) enum Provider {
+    Codex,
+    Claude,
+    Dsh,
+    Antigravity,
+}
+impl Provider {
+    fn png(self) -> &'static [u8] {
+        match self {
+            Self::Codex => include_bytes!("../assets/providers/codex-color.png"),
+            Self::Claude => include_bytes!("../assets/providers/claude-color.png"),
+            Self::Dsh => include_bytes!("../assets/providers/deepseek-color.png"),
+            Self::Antigravity => include_bytes!("../assets/providers/antigravity-color.png"),
+        }
+    }
+}
+
+/// A terminal query may return half-block fallback; that is deliberately treated as unsupported.
+/// Callers display their normal name/initial when `None` or when loading fails.
+pub(crate) struct TerminalImages {
+    picker: Picker,
+    providers: HashMap<(Provider, String), StatefulProtocol>,
+}
+impl TerminalImages {
+    pub(crate) fn detect() -> Option<Self> {
+        let picker = Picker::from_query_stdio().ok()?;
+        if matches!(picker.protocol_type(), ProtocolType::Halfblocks) {
+            return None;
+        }
+        Some(Self {
+            picker,
+            providers: HashMap::new(),
+        })
+    }
+    pub(crate) fn provider(
+        &mut self,
+        frame: &mut Frame<'_>,
+        area: Rect,
+        provider: Provider,
+        placement: &str,
+    ) -> bool {
+        if area.is_empty() {
+            return false;
+        }
+        let key = (provider, placement.to_owned());
+        if !self.providers.contains_key(&key) {
+            let Some(image) = self.load(provider.png()) else {
+                return false;
+            };
+            self.providers.insert(key.clone(), image);
+        }
+        let state = self.providers.get_mut(&key).expect("inserted above");
+        frame.render_stateful_widget(StatefulImage::new().resize(Resize::Fit(None)), area, state);
+        true
+    }
+    /// Only call with bytes that the application has already authorized; never fetch a URL here.
+    pub(crate) fn load(&self, bytes: &[u8]) -> Option<StatefulProtocol> {
+        if bytes.is_empty() || bytes.len() > MAX_BYTES {
+            return None;
+        }
+        let reader = image::ImageReader::new(Cursor::new(bytes))
+            .with_guessed_format()
+            .ok()?;
+        let (w, h) = reader.into_dimensions().ok()?;
+        if w == 0
+            || h == 0
+            || w > MAX_EDGE
+            || h > MAX_EDGE
+            || u64::from(w) * u64::from(h) > MAX_PIXELS
+        {
+            return None;
+        }
+        let image = image::load_from_memory(bytes).ok()?;
+        Some(self.picker.new_resize_protocol(image))
+    }
+    pub(crate) fn render(frame: &mut Frame<'_>, area: Rect, image: &mut StatefulProtocol) {
+        if !area.is_empty() {
+            frame.render_stateful_widget(
+                StatefulImage::new().resize(Resize::Fit(None)),
+                area,
+                image,
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn bundled_assets_decode_and_untrusted_inputs_are_bounded() {
+        let images = TerminalImages {
+            picker: Picker::halfblocks(),
+            providers: HashMap::new(),
+        };
+        for p in [
+            Provider::Codex,
+            Provider::Claude,
+            Provider::Dsh,
+            Provider::Antigravity,
+        ] {
+            assert!(images.load(p.png()).is_some());
+        }
+        assert!(images.load(&[]).is_none());
+        assert!(images.load(b"not an image").is_none());
+        assert!(images.load(&vec![0; MAX_BYTES + 1]).is_none());
+    }
+}
