@@ -47,6 +47,8 @@ enum Command {
     DeliveryOptions(u64, String),
     Receipt(u64, String),
     Pending(u64),
+    Queued(u64, String, String),
+    QueueCheck(u64,String,String,String),
     Forget(u64, [String; 4]),
 }
 enum Reply {
@@ -57,6 +59,8 @@ enum Reply {
     DeliveryOptions(u64, String, Result<serde_json::Value, String>),
     Receipt(u64, Result<serde_json::Value, String>),
     Pending(u64, Result<Option<serde_json::Value>, String>),
+    Queued(u64, Result<(Vec<serde_json::Value>,usize), String>),
+    QueueCheck(u64, Result<serde_json::Value, String>),
     Forget(u64, Result<(), String>),
 }
 fn parse_lan_peers(v: serde_json::Value) -> Result<Vec<String>, String> {
@@ -269,6 +273,9 @@ mod tests {
             opened_session: None,
             opened_title: String::new(),
             history_turns: Vec::new(),
+            queued_records: Vec::new(),
+            queued_total: 0,
+            queue_expanded: false,
             transcript_state: crate::tui_conversation::TranscriptState::default(),
             history_cursor: None,
             history_loading: false,
@@ -362,6 +369,17 @@ mod tests {
         view.pick(0);
         assert_eq!(view.draft, "?/ draft");
         assert!(view.pending_status.contains("draft"));
+    }
+    #[test]
+    fn queued_preview_expand_and_check_are_scoped_without_sending() {
+        let (mut view,commands,_,_)=test_view();view.machine=false;view.body.clear();view.local_machine_id=Some("m".into());view.opened_session=Some("s".into());view.pending_send=false;
+        view.queued_records=vec![serde_json::json!({"pending":{"machineId":"m","sessionId":"s","requestId":"r","text":"中文第一行\nsecond line","createdAtMs":0},"receipt":{"state":"queued","submissionId":"sub"}})];view.queued_total=12;
+        let mut term=ratatui::Terminal::new(ratatui::backend::TestBackend::new(100,30)).unwrap();term.draw(|f|view.draw(f,f.area())).unwrap();
+        let visible=|t:&ratatui::Terminal<ratatui::backend::TestBackend>|t.backend().buffer().content().iter().map(|c|c.symbol()).collect::<String>();
+        assert!(visible(&term).contains("execution unknown"));assert!(!visible(&term).contains("second line"));assert!(!visible(&term).contains("Submission: sub"));
+        view.handle(&Event::Key(crossterm::event::KeyEvent::new(KeyCode::Char('b'),KeyModifiers::CONTROL)));term.draw(|f|view.draw(f,f.area())).unwrap();assert!(visible(&term).contains("second line"));assert!(visible(&term).contains("Submission: sub"));assert!(commands.try_recv().is_err());
+        view.handle(&Event::Key(crossterm::event::KeyEvent::new(KeyCode::Char('g'),KeyModifiers::CONTROL)));assert!(matches!(commands.try_recv(),Ok(Command::QueueCheck(_,ref m,ref s,ref r)) if m=="m"&&s=="s"&&r=="r"));
+        view.pick(0);assert!(view.queued_records.is_empty());
     }
     #[test]
     fn native_queue_options_are_independent_of_history_and_receipt_is_not_completion() {
@@ -830,6 +848,9 @@ pub(crate) struct LocalView {
     opened_session: Option<String>,
     opened_title: String,
     history_turns: Vec<serde_json::Value>,
+    queued_records: Vec<serde_json::Value>,
+    queued_total: usize,
+    queue_expanded: bool,
     transcript_state: crate::tui_conversation::TranscriptState,
     history_cursor: Option<String>,
     history_loading: bool,
@@ -928,10 +949,11 @@ impl LocalView {
         thread::spawn(move || {
             let node = LocalNode::installed();
             while let Ok(command) = refresh_commands.recv() {
-                if let Command::History(g, id, cursor) = command {
-                    let page = node.as_ref().map_err(Clone::clone).and_then(|n| n.history_page(&id, cursor.as_deref()));
-                    if refresh_replies.send(Reply::History(g, cursor, page)).is_err() { break; }
-                }
+                let reply = match command {
+                    Command::History(g,id,cursor)=>{let page=node.as_ref().map_err(Clone::clone).and_then(|n|n.history_page(&id,cursor.as_deref()));Some(Reply::History(g,cursor,page))},
+                    Command::Queued(g,machine,session)=>{let rows=node.as_ref().map_err(Clone::clone).and_then(|n|n.queued(&machine,&session));Some(Reply::Queued(g,rows))}, _=>None,
+                };
+                if let Some(reply)=reply {if refresh_replies.send(reply).is_err(){break;}}
             }
         });
         thread::spawn(move || {
@@ -951,6 +973,8 @@ impl LocalView {
                     Command::DeliveryOptions(g, id) => { let response = result.and_then(|n| n.delivery_options(&id)); let _ = sender.send(Reply::DeliveryOptions(g, id, response)); }
                     Command::Receipt(g, machine) => { let response = result.and_then(|n| n.pending_receipt(&machine)); let _ = sender.send(Reply::Receipt(g, response)); }
                     Command::Pending(g) => { let response = result.and_then(|n| n.pending()); let _ = sender.send(Reply::Pending(g, response)); }
+                    Command::Queued(g,machine,session) => { let response=result.and_then(|n|n.queued(&machine,&session));let _=sender.send(Reply::Queued(g,response)); }
+                    Command::QueueCheck(g,machine,session,id) => { let response=result.and_then(|n|n.queue_receipt(&machine,&session,&id));let _=sender.send(Reply::QueueCheck(g,response)); }
                     Command::Forget(g, scope) => { let response = result.and_then(|n| n.forget_pending(&scope)); let _ = sender.send(Reply::Forget(g, response)); }
                     Command::Usage(g, refresh) => {
                         let _ = sender.send(Reply::Usage(
@@ -985,6 +1009,9 @@ impl LocalView {
             opened_session: None,
             opened_title: String::new(),
             history_turns: Vec::new(),
+            queued_records: Vec::new(),
+            queued_total: 0,
+            queue_expanded: false,
             transcript_state: crate::tui_conversation::TranscriptState::default(),
             history_cursor: None,
             history_loading: false,
@@ -1246,6 +1273,7 @@ impl LocalView {
         self.opened_session = None;
         self.opened_title.clear();
         self.history_turns.clear();
+        self.queued_records.clear(); self.queued_total=0; self.queue_expanded=false;
         self.history_refreshing = false; self.history_refresh_failed = false; self.history_has_older_pages = false;
         self.transcript_state = Default::default();
         self.history_cursor = None;
@@ -1366,6 +1394,7 @@ impl LocalView {
             self.opened_session = Some(row.id.clone());
             self.opened_title = format!("{} · {}", single_line(&row.title), single_line(&row.provider));
             self.history_turns.clear();
+            self.queued_records.clear(); self.queued_total=0; self.queue_expanded=false;
             self.history_refreshing = false; self.history_refresh_failed = false; self.history_has_older_pages = false;
             self.history_next_refresh = std::time::Instant::now() + std::time::Duration::from_secs(5);
             self.transcript_state = Default::default();
@@ -1394,6 +1423,7 @@ impl LocalView {
                     .send(Command::History(self.generation, row.id.clone(), None));
                 self.pending_send = true;
                 let _ = self.work.send(Command::Pending(self.generation));
+                if let Some(machine)=self.local_machine_id.clone() { let _=self.refresh_work.send(Command::Queued(self.generation,machine,row.id.clone())); }
                 let _ = self.work.send(Command::DeliveryOptions(self.generation, row.id.clone()));
             }
         }
@@ -1566,6 +1596,8 @@ impl LocalView {
                     self.machine_usage = None;
                     self.machine_body = format!("Usage unavailable: {}", safe(&e))
                 }
+                Reply::QueueCheck(g,result) if g == self.generation => { self.pending_status=match result { Ok(v) if v["state"]=="queued" => "Receipt: queued · execution unknown".into(), Ok(_) => "Receipt: outcome unknown".into(), Err(e)=>safe(&e) }; }
+                Reply::Queued(g, result) if g == self.generation => { match result { Ok((rows,total))=>{self.queued_records=rows;self.queued_total=total}, Err(e)=>self.pending_status=safe(&e) } }
                 Reply::Pending(g, result) if g == self.generation => {
                     match result {
                         Ok(Some(v)) => { self.pending_send = true; if self.draft.is_empty() && self.opened_session.as_deref() == v["sessionId"].as_str() { self.draft = v["text"].as_str().unwrap_or("").to_string(); } self.pending_status = format!("Pending Session {} · Ctrl-G", single_line(v["sessionId"].as_str().unwrap_or("—"))); }
@@ -1590,7 +1622,8 @@ impl LocalView {
                             self.pending_send = false; self.forget_scope = None; self.forget_armed = false;
                             let same_target = self.opened_session.as_deref() == v["pending"]["sessionId"].as_str();
                             if same_target && v["pending"]["text"].as_str() == Some(self.draft.as_str()) { self.draft.clear(); }
-                            self.pending_status = "Queued · awaiting execution".into();
+                            self.pending_status = "Queued · execution status unknown".into();
+                            if let (Some(machine),Some(session))=(self.local_machine_id.clone(),self.opened_session.clone()) { let _=self.refresh_work.send(Command::Queued(self.generation,machine,session)); }
                         },
                         Ok(v) if v["receipt"]["state"] == "terminal" && matches!(v["receipt"]["turn"]["status"].as_str(), Some("completed" | "failed" | "cancelled")) => {
                             self.pending_send = false;
@@ -1675,6 +1708,13 @@ impl LocalView {
         let bottom = count.saturating_sub(usize::from(self.history_rect.height.saturating_sub(2))).min(u16::MAX as usize) as u16;
         self.scroll = bottom.saturating_sub(old_top); self.history_bottom = bottom;
     }
+    fn check_receipt(&mut self) {
+        self.forget_scope=None;
+        if let Some(machine)=self.local_machine_id.clone() {
+            if !self.pending_send { if let (Some(session),Some(id))=(self.opened_session.clone(),self.queued_records.last().and_then(|r|r["pending"]["requestId"].as_str())) {let _=self.work.send(Command::QueueCheck(self.generation,machine,session,id.to_string()));return;} }
+            let _=self.work.send(Command::Receipt(self.generation,machine));
+        }
+    }
     pub(crate) fn cancel_pending_forget(&mut self) { self.forget_armed = false; }
     pub(crate) fn handle(&mut self, event: &Event) {
         if !matches!(event, Event::Key(k) if k.kind == KeyEventKind::Press && k.code == KeyCode::Char('x') && k.modifiers == KeyModifiers::CONTROL) { self.forget_armed = false; }
@@ -1687,12 +1727,13 @@ impl LocalView {
             return;
         }
         if !self.machine && !self.picker && !self.searching && matches!(event, Event::Key(k) if k.kind == KeyEventKind::Press && k.code == KeyCode::F(3)) { let top = self.history_bottom.saturating_sub(self.scroll); self.transcript_state.toggle_all(); self.preserve_history_top(top); return; }
+        if !self.machine && !self.picker && !self.searching && !self.queued_records.is_empty() && matches!(event, Event::Key(k) if k.kind==KeyEventKind::Press && k.code==KeyCode::Char('b') && k.modifiers==KeyModifiers::CONTROL) { self.queue_expanded=!self.queue_expanded; return; }
         if self.composer_focus && !self.machine && !self.picker && !self.searching {
             match event {
                 Event::Paste(text) if self.send_allowed && !self.pending_send => { let text = text.replace("\r\n", "\n"); if !text.chars().any(|c| c.is_control() && c != '\n' && c != '\t') && self.draft.len().saturating_add(text.len()) <= 16384 { self.draft.push_str(&text); } },
                 Event::Key(k) if k.kind == KeyEventKind::Press => match (k.code, k.modifiers) {
                     (KeyCode::Esc | KeyCode::Tab, _) => self.composer_focus = false,
-                    (KeyCode::Char('g'), KeyModifiers::CONTROL) => { self.forget_scope = None; if let Some(machine) = self.local_machine_id.clone() { let _ = self.work.send(Command::Receipt(self.generation, machine)); } },
+                    (KeyCode::Char('g'), KeyModifiers::CONTROL) => self.check_receipt(),
                     (KeyCode::Char('x'), KeyModifiers::CONTROL) if self.pending_send => {
                         if let Some(scope) = self.forget_scope.clone() {
                             if self.forget_armed { self.forget_armed = false; self.forget_scope = None; self.pending_status = "Forgetting pending…".into(); let _ = self.work.send(Command::Forget(self.generation, scope)); }
@@ -1903,7 +1944,7 @@ impl LocalView {
             return;
         }
         if !self.machine && k.code == KeyCode::Tab && k.modifiers.is_empty() { self.composer_focus = true; return; }
-        if !self.machine && k.modifiers == KeyModifiers::CONTROL && k.code == KeyCode::Char('g') { self.forget_scope = None; if let Some(machine) = self.local_machine_id.clone() { let _ = self.work.send(Command::Receipt(self.generation, machine)); } return; }
+        if !self.machine && k.modifiers == KeyModifiers::CONTROL && k.code == KeyCode::Char('g') { self.check_receipt(); return; }
         if k.modifiers == KeyModifiers::CONTROL && k.code == KeyCode::Char('n') { self.open_create(); return; }
         if self.machine {
             let count = 1 + self.lan_peers.len() + self.nodes.len() + usize::from(!self.nodes_loaded);
@@ -2228,7 +2269,18 @@ impl LocalView {
         let detail_title = if self.opened_title.is_empty() { "History".to_string() } else { self.opened_title.clone() };
         let detail_title = if self.history_refresh_failed { format!("{detail_title} · Refresh failed") } else { detail_title };
         let transcript = crate::tui_conversation::Transcript::from_turn_rows(&self.history_turns).ok().map(|t| t.render(&self.transcript_state, self.history_rect.width.saturating_sub(2)));
-        let text = if !self.body.is_empty() { ratatui::text::Text::from(self.body.clone()) } else { transcript.map(|r| r.text).unwrap_or_default() };
+        let mut text = if !self.body.is_empty() { ratatui::text::Text::from(self.body.clone()) } else { transcript.map(|r| r.text).unwrap_or_default() };
+        if self.queued_total>0 { text.lines.push(ratatui::text::Line::raw(format!("Queue records: {} shown / {} saved · Ctrl-B details · Ctrl-G receipt",self.queued_records.len(),self.queued_total))); }
+        for row in &self.queued_records {
+            let pending=&row["pending"]; let receipt=&row["receipt"];
+            let elapsed=pending["createdAtMs"].as_i64().map(|t| ((time::OffsetDateTime::now_utc().unix_timestamp_nanos()/1_000_000) as i64).saturating_sub(t).max(0)/60_000);
+            let age=elapsed.map(|m|format!("{m} min since submit")).unwrap_or_else(||"time unknown".into());
+            text.lines.push(ratatui::text::Line::default());
+            text.lines.push(ratatui::text::Line::raw(format!("Queued · {age} · execution unknown")));
+            if self.queue_expanded { text.lines.push(ratatui::text::Line::raw(format!("Request: {} · Submission: {}",safe(pending["requestId"].as_str().unwrap_or("—")),safe(receipt["submissionId"].as_str().unwrap_or("—"))))); }
+            let message=pending["text"].as_str().unwrap_or("");
+            if self.queue_expanded { for line in message.lines() {text.lines.push(ratatui::text::Line::raw(safe(line)));} } else { text.lines.push(ratatui::text::Line::raw(truncate_line(&single_line(message.lines().next().unwrap_or("")),usize::from(self.history_rect.width.saturating_sub(2))))); }
+        }
         let p = Paragraph::new(text)
             .wrap(Wrap { trim: false })
             .block(crate::tui_style::panel(&detail_title));

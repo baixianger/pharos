@@ -30,7 +30,7 @@ fn help_lines(tab: usize) -> Vec<&'static str> {
     if tab < 2 {
         lines.extend(["Tab  List / message focus", "↑ ↓  Select context   Enter  Open / send", "Alt-Enter  New line", "Ctrl-R  Refresh   Ctrl-O  Older history", "Page Up / Down  Scroll", "Ctrl-P  Permissions   Ctrl-G  Receipt", "Ctrl-D twice  Cancel Super Agent run", "Ctrl-X twice  Clear checked uncertain send", "? opens help in list focus; drafts keep ?"]);
     } else {
-        lines.extend(["n  Machines   /  Search", "↑ ↓  Select   Enter  Open / collapse project", "Ctrl-N  Create Session   r / Ctrl-R  Refresh", "a  All Sessions   s / o  Sessions / Overview", "Tab  List / message or Machine details", "Enter  Send live local Session message", "Alt-Enter  New line   Esc  Leave message", "Ctrl-O / scroll at top  Older local history", "Ctrl-G  Check pending Session receipt", "Ctrl-X twice  Forget checked pending send", "Home / End  Machine list start / end", "m  Next remote page   Page Up / Down  Scroll"]);
+        lines.extend(["n  Machines   /  Search", "↑ ↓  Select   Enter  Open / collapse project", "Ctrl-N  Create Session   r / Ctrl-R  Refresh", "a  All Sessions   s / o  Sessions / Overview", "Tab  List / message or Machine details", "Enter  Send live local Session message", "Alt-Enter  New line   Esc  Leave message", "Ctrl-O / scroll at top  Older local history", "Ctrl-B  Queue details   Ctrl-G  Receipt", "Ctrl-X twice  Forget checked pending send", "Home / End  Machine list start / end", "m  Next remote page   Page Up / Down  Scroll"]);
     }
     lines.extend(["", "Esc / F1  Close"]);
     lines
