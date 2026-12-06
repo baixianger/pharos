@@ -1157,6 +1157,18 @@ pub struct SessionHistoryCapabilities {
     pub send_message: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionDeliveryOptions { pub session_id: String, pub provider: String, pub mode: String, pub reason: Option<String> }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NativeQueueRequest { pub text: String, pub request_id: String }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeQueueReceipt { pub session_id: String, pub request_id: String, pub state: String, pub submission_id: Option<String> }
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HostInventoryStatus {

@@ -19,8 +19,8 @@ pub(crate) struct LocalInventory {
     pub stale: bool,
 }
 
-pub(crate) fn validate_pending_size(machine: &str, session: &str, text: &str) -> Result<(), String> {
-    let value = json!({"machineId":machine,"sessionId":session,"requestId":"00000000-0000-4000-8000-000000000000","text":text});
+pub(crate) fn validate_pending_size(machine: &str, session: &str, text: &str, transport: &str) -> Result<(), String> {
+    let value = json!({"machineId":machine,"sessionId":session,"requestId":"00000000-0000-4000-8000-000000000000","text":text,"transport":transport});
     let bytes = serde_json::to_vec(&value).map_err(|_| "Cannot save pending Session send")?;
     if bytes.len() > 32768 { return Err("Session message is too large to save safely".into()); }
     Ok(())
@@ -99,11 +99,12 @@ impl LocalNode {
         for field in ["machineId", "sessionId", "requestId", "text"] { if value[field].as_str().filter(|s| !s.is_empty()).is_none() { return Err("Invalid pending Session send".into()); } }
         Ok(Some(value))
     }
-    pub(crate) fn send_once(&self, machine: &str, session: &str, text: &str) -> Result<Value, (bool, String)> {
+    pub(crate) fn send_once(&self, machine: &str, session: &str, text: &str, transport: &str) -> Result<Value, (bool, String)> {
         let mut persisted = false;
         let result: Result<Value, String> = (|| {
+        if !matches!(transport, "live" | "nativeQueue") { return Err("Unsupported Session delivery mode".into()); }
         let request_id = uuid::Uuid::new_v4().to_string();
-        let pending = json!({"machineId":machine,"sessionId":session,"requestId":request_id,"text":text});
+        let pending = json!({"machineId":machine,"sessionId":session,"requestId":request_id,"text":text,"transport":transport});
         let bytes = serde_json::to_vec(&pending).map_err(|_| "Cannot save pending Session send")?;
         if bytes.len() > 32768 { return Err("Session message is too large to save safely".into()); }
         let _lock = self.pending_lock()?;
@@ -113,7 +114,7 @@ impl LocalNode {
         persisted = true;
         file.write_all(&bytes).and_then(|_| file.sync_all()).map_err(|_| "Cannot save pending Session send")?;
         #[cfg(unix)] std::fs::File::open(path.parent().ok_or("Invalid pending path")?).and_then(|d| d.sync_all()).map_err(|_| "Cannot sync pending Session send")?;
-        let parts = ["sessions", session, "messages", "live"].map(str::to_string);
+        let parts = match transport { "live" => ["sessions", session, "messages", "live"], "nativeQueue" => ["sessions", session, "queue", "native"], _ => unreachable!() }.map(str::to_string);
         crate::owner_api::request("POST", &parts, json!({"text":text,"requestId":request_id}), &self.options).map_err(|(_, e)| e)
         })();
         result.map_err(|e| (persisted, e))
@@ -125,24 +126,38 @@ impl LocalNode {
         if pending["machineId"] != machine { return Err("Pending send belongs to another Node identity".into()); }
         let session = pending["sessionId"].as_str().ok_or("Invalid pending Session send")?;
         let id = pending["requestId"].as_str().ok_or("Invalid pending Session send")?;
-        let receipt = self.get(&["sessions", session, "requests", id])?;
+        let transport = pending.get("transport").and_then(Value::as_str).unwrap_or("live");
+        let receipt = match transport {
+            "live" => self.get(&["sessions", session, "requests", id])?,
+            "nativeQueue" => match self.get(&["sessions", session, "queue", "native", "requests", id]) {
+                Ok(receipt) => receipt,
+                Err(error) if error.starts_with("HTTP 404:") => json!({"sessionId": session, "requestId": id, "state": "unknown"}),
+                Err(error) => return Err(error),
+            },
+            _ => return Err("Invalid pending delivery mode".into()),
+        };
         if receipt["sessionId"] != session || receipt["requestId"] != id { return Err("Receipt identity mismatch".into()); }
-        if receipt["state"] == "terminal" && matches!(receipt["turn"]["status"].as_str(), Some("completed" | "failed" | "cancelled")) {
+        let confirmed = match transport { "live" => receipt["state"] == "terminal" && matches!(receipt["turn"]["status"].as_str(), Some("completed" | "failed" | "cancelled")), "nativeQueue" => receipt["state"] == "queued", _ => false };
+        if confirmed {
             let path = self.pending_path()?;
             std::fs::remove_file(&path).map_err(|_| "Cannot clear pending Session send")?;
             #[cfg(unix)] std::fs::File::open(path.parent().ok_or("Invalid pending path")?).and_then(|d| d.sync_all()).map_err(|_| "Cannot sync pending Session send")?;
         }
         Ok(json!({"receipt": receipt, "pending": pending}))
     }
-    pub(crate) fn forget_pending(&self, scope: &[String; 3]) -> Result<(), String> {
+    pub(crate) fn forget_pending(&self, scope: &[String; 4]) -> Result<(), String> {
         let _lock = self.pending_lock()?;
         self.verify_machine(&scope[0])?;
         let pending = self.pending()?.ok_or("Pending send changed")?;
-        if pending["machineId"] != scope[0] || pending["sessionId"] != scope[1] || pending["requestId"] != scope[2] { return Err("Pending send changed; check receipt again".into()); }
+        if pending["machineId"] != scope[0] || pending["sessionId"] != scope[1] || pending["requestId"] != scope[2] || pending.get("transport").and_then(Value::as_str).unwrap_or("live") != scope[3] { return Err("Pending send changed; check receipt again".into()); }
         let path = self.pending_path()?;
         std::fs::remove_file(&path).map_err(|_| "Cannot forget pending Session send")?;
         #[cfg(unix)] std::fs::File::open(path.parent().ok_or("Invalid pending path")?).and_then(|d| d.sync_all()).map_err(|_| "Cannot sync pending Session send")?;
         Ok(())
+    }
+    pub(crate) fn delivery_options(&self, session: &str) -> Result<Value, String> {
+        if session.is_empty() || session == "." || session == ".." || session.starts_with("peer:") || session.chars().any(char::is_control) { return Err("Invalid local Session ID".into()); }
+        self.get(&["sessions", session, "delivery-options"])
     }
     pub(crate) fn create_browse(&self, host: &str, path: Option<&str>) -> Result<Value, String> {
         let parts = ["hosts", host, "fs"].map(str::to_string);
@@ -315,18 +330,78 @@ mod tests {
             posts
         });
         let node = LocalNode { options: HashMap::from([("--base-url".into(),format!("http://{addr}")), ("--owner-token-file".into(),token.to_string_lossy().to_string())]) };
-        assert!(validate_pending_size("machine-1", "session-1", &"\\".repeat(16384)).is_err());
-        assert!(validate_pending_size("machine-1", "session-1", "small message").is_ok());
-        let oversized = node.send_once("machine-1", "session-1", &"\\".repeat(16384)).unwrap_err();
+        assert!(validate_pending_size("machine-1", "session-1", &"\\".repeat(16384), "live").is_err());
+        assert!(validate_pending_size("machine-1", "session-1", "small message", "live").is_ok());
+        let oversized = node.send_once("machine-1", "session-1", &"\\".repeat(16384), "live").unwrap_err();
         assert!(!oversized.0 && oversized.1.contains("too large"));
         assert!(node.pending().unwrap().is_none());
-        assert!(node.send_once("machine-1", "session-1", "test prompt").unwrap_err().0);
+        assert!(node.send_once("machine-1", "session-1", "test prompt", "live").unwrap_err().0);
         let pending = node.pending().unwrap().unwrap();
         assert_eq!(pending["sessionId"], "session-1");
         assert_eq!(pending["text"], "test prompt");
-        assert!(node.forget_pending(&["machine-1".into(), "session-1".into(), "different-id".into()]).is_err());
+        assert!(node.forget_pending(&["machine-1".into(), "session-1".into(), "different-id".into(), "live".into()]).is_err());
         assert!(node.pending().unwrap().is_some());
         assert_eq!(node.pending_receipt("machine-1").unwrap()["receipt"]["state"], "terminal");
+        assert!(node.pending().unwrap().is_none());
+        assert_eq!(server.join().unwrap(), 1);
+    }
+    #[test]
+    fn native_queue_lost_response_checks_queue_receipt_and_never_uses_live() {
+        use std::{io::{BufRead, BufReader}, net::TcpListener, thread};
+        let dir = tempfile::tempdir().unwrap();
+        let private = dir.path().join("node");
+        pharos_platform::create_private_dir(&private).unwrap();
+        let token = private.join("owner-token");
+        pharos_platform::create_private_file(&token).unwrap().write_all(b"test-only-token").unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let mut request_id = String::new();
+            let mut posts = 0;
+            for i in 0..7 {
+                let (stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream);
+                let mut first = String::new(); reader.read_line(&mut first).unwrap();
+                let mut length = 0;
+                loop { let mut line = String::new(); reader.read_line(&mut line).unwrap(); if line == "\r\n" { break; } if let Some((name, value)) = line.split_once(':') { if name.eq_ignore_ascii_case("content-length") { length = value.trim().parse::<usize>().unwrap(); } } }
+                let mut body = vec![0; length]; reader.read_exact(&mut body).unwrap();
+                if i == 1 {
+                    assert!(first.starts_with("POST /api/v1/sessions/session-1/queue/native "));
+                    let value: Value = serde_json::from_slice(&body).unwrap();
+                    assert_eq!(value["text"], "test prompt");
+                    request_id = value["requestId"].as_str().unwrap().to_string(); posts += 1;
+                    continue; // Simulate commit followed by a lost response.
+                }
+                if i == 4 {
+                    assert!(first.starts_with(&format!("GET /api/v1/sessions/session-1/queue/native/requests/{request_id} ")));
+                    write!(reader.get_mut(), "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+                    continue;
+                }
+                let response = if i == 6 {
+                    assert!(first.starts_with(&format!("GET /api/v1/sessions/session-1/queue/native/requests/{request_id} ")));
+                    json!({"sessionId":"session-1","requestId":request_id,"state":"queued","submissionId":"submission-1"})
+                } else { assert!(first.starts_with("GET /api/v1/hosts/local ")); json!({"hostId":"machine-1"}) };
+                let bytes = serde_json::to_vec(&response).unwrap();
+                write!(reader.get_mut(), "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", bytes.len()).unwrap();
+                reader.get_mut().write_all(&bytes).unwrap();
+            }
+            posts
+        });
+        let node = LocalNode { options: HashMap::from([("--base-url".into(),format!("http://{addr}")), ("--owner-token-file".into(),token.to_string_lossy().to_string())]) };
+        assert!(validate_pending_size("machine-1", "session-1", &"\\".repeat(16384), "nativeQueue").is_err());
+        assert!(validate_pending_size("machine-1", "session-1", "small message", "nativeQueue").is_ok());
+        let oversized = node.send_once("machine-1", "session-1", &"\\".repeat(16384), "nativeQueue").unwrap_err();
+        assert!(!oversized.0 && oversized.1.contains("too large"));
+        assert!(node.pending().unwrap().is_none());
+        assert!(node.send_once("machine-1", "session-1", "test prompt", "nativeQueue").unwrap_err().0);
+        let pending = node.pending().unwrap().unwrap();
+        assert_eq!(pending["sessionId"], "session-1");
+        assert_eq!(pending["text"], "test prompt");
+        assert!(node.forget_pending(&["machine-1".into(), "session-1".into(), "different-id".into(), "nativeQueue".into()]).is_err());
+        assert!(node.pending().unwrap().is_some());
+        assert_eq!(node.pending_receipt("machine-1").unwrap()["receipt"]["state"], "unknown");
+        assert!(node.pending().unwrap().is_some());
+        assert_eq!(node.pending_receipt("machine-1").unwrap()["receipt"]["state"], "queued");
         assert!(node.pending().unwrap().is_none());
         assert_eq!(server.join().unwrap(), 1);
     }

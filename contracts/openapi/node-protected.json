@@ -8570,6 +8570,64 @@
         "x-pharos-schema-status": "incomplete"
       }
     },
+    "/api/v1/sessions/{sessionId}/delivery-options": {
+      "get": {
+        "operationId": "sessionDeliveryOptions",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sessionId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "mode": {
+                      "enum": [
+                        "live",
+                        "nativeQueue",
+                        "readOnly"
+                      ]
+                    },
+                    "provider": {
+                      "type": "string"
+                    },
+                    "reason": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "sessionId": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "sessionId",
+                    "provider",
+                    "mode",
+                    "reason"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Owner-scoped delivery options"
+          },
+          "404": {
+            "description": "sessionNotFound"
+          }
+        },
+        "x-pharos-schema-status": "incomplete"
+      }
+    },
     "/api/v1/sessions/{sessionId}/git": {
       "get": {
         "operationId": "getSessionGitStatus",
@@ -9786,6 +9844,160 @@
           },
           "502": {
             "description": "unsupportedOperation"
+          }
+        },
+        "x-pharos-schema-status": "incomplete"
+      }
+    },
+    "/api/v1/sessions/{sessionId}/queue/native": {
+      "post": {
+        "description": "At most one native queue/add per scoped requestId. queued means accepted, not completed; unknown must not be replayed.",
+        "operationId": "enqueueNativeSessionMessage",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sessionId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "requestId": {
+                    "maxLength": 128,
+                    "type": "string"
+                  },
+                  "text": {
+                    "maxLength": 65536,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "text",
+                  "requestId"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "sessionId": {
+                      "type": "string"
+                    },
+                    "state": {
+                      "enum": [
+                        "queued",
+                        "unknown"
+                      ]
+                    },
+                    "submissionId": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "sessionId",
+                    "requestId",
+                    "state",
+                    "submissionId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "NativeQueueReceipt: queued or unknown"
+          },
+          "400": {
+            "description": "invalidRequest"
+          },
+          "409": {
+            "description": "idempotencyConflict"
+          },
+          "502": {
+            "description": "unsupportedOperation"
+          }
+        },
+        "x-pharos-schema-status": "incomplete"
+      }
+    },
+    "/api/v1/sessions/{sessionId}/queue/native/requests/{requestId}": {
+      "get": {
+        "operationId": "getNativeSessionQueueReceipt",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sessionId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "requestId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "sessionId": {
+                      "type": "string"
+                    },
+                    "state": {
+                      "enum": [
+                        "queued",
+                        "unknown"
+                      ]
+                    },
+                    "submissionId": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "sessionId",
+                    "requestId",
+                    "state",
+                    "submissionId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "NativeQueueReceipt: queued or unknown"
+          },
+          "404": {
+            "description": "receipt not found"
           }
         },
         "x-pharos-schema-status": "incomplete"

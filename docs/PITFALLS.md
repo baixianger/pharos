@@ -1,3 +1,7 @@
+---
+summary: Versioned vendor limitations require explicit capability and ownership checks; notification correlation does not make Codex native queue submission idempotent.
+---
+
 # Pitfalls: limits of the agent CLIs Pharos drives
 
 Things Pharos cannot do (or can only work around) because of a defect or missing feature in the underlying CLI.
@@ -80,7 +84,7 @@ Each entry: CLI + version, symptom, repro, impact on Pharos, workaround (if any)
 - **Symptom**: App-server notifications contain `emittedAtMs` but no sequence IDs. If a connection drops, re-establishing WebSocket does not replay missed streaming deltas.
 - **Repro**: Disconnect during turn streaming and reconnect.
 - **Impact on Pharos**: Reconnecting clients miss partial turn tokens and events.
-- **Workaround**: On reconnect, call `thread/turns/list` and `thread/items/list` to reconcile durable turn state, and deduplicate using `clientUserMessageId`.
+- **Workaround**: On reconnect, call `thread/turns/list` and `thread/items/list` to reconcile durable turn state, and correlate/deduplicate the local projection using `clientUserMessageId`. This does not make enqueue idempotent: the 0.174 queue store generates a fresh submission ID on every enqueue, even with the same client ID. Never automatically repeat `thread/queue/add` after a lost response. See [Session access quirks](providers/session-access-quirks.md#channel--thread-与-codex-原生队列的可靠性边界) for the separate Channel/Thread delivery boundary.
 - **Upstream status**: Stream transport design.
 
 ---

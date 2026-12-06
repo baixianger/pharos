@@ -194,6 +194,21 @@ fn router_served_openapi_operations() -> Vec<(&'static str, &'static str, serde_
             }),
         ),
         (
+            "/api/v1/sessions/{sessionId}/delivery-options",
+            "get",
+            serde_json::json!({"operationId":"sessionDeliveryOptions","parameters":[{"name":"sessionId","in":"path","required":true,"schema":{"type":"string"}}],"responses":{"200":{"description":"Owner-scoped delivery options","content":{"application/json":{"schema":{"type":"object","required":["sessionId","provider","mode","reason"],"properties":{"sessionId":{"type":"string"},"provider":{"type":"string"},"mode":{"enum":["live","nativeQueue","readOnly"]},"reason":{"type":["string","null"]}}}}}},"404":{"description":"sessionNotFound"}}}),
+        ),
+        (
+            "/api/v1/sessions/{sessionId}/queue/native",
+            "post",
+            serde_json::json!({"operationId":"enqueueNativeSessionMessage","description":"At most one native queue/add per scoped requestId. queued means accepted, not completed; unknown must not be replayed.","parameters":[{"name":"sessionId","in":"path","required":true,"schema":{"type":"string"}}],"requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","additionalProperties":false,"required":["text","requestId"],"properties":{"text":{"type":"string","maxLength":65536},"requestId":{"type":"string","maxLength":128}}}}}},"responses":{"200":{"description":"NativeQueueReceipt: queued or unknown","content":{"application/json":{"schema":{"type":"object","required":["sessionId","requestId","state","submissionId"],"properties":{"sessionId":{"type":"string"},"requestId":{"type":"string"},"state":{"enum":["queued","unknown"]},"submissionId":{"type":["string","null"]}}}}}},"400":{"description":"invalidRequest"},"409":{"description":"idempotencyConflict"},"502":{"description":"unsupportedOperation"}}}),
+        ),
+        (
+            "/api/v1/sessions/{sessionId}/queue/native/requests/{requestId}",
+            "get",
+            serde_json::json!({"operationId":"getNativeSessionQueueReceipt","parameters":[{"name":"sessionId","in":"path","required":true,"schema":{"type":"string"}},{"name":"requestId","in":"path","required":true,"schema":{"type":"string"}}],"responses":{"200":{"description":"NativeQueueReceipt: queued or unknown","content":{"application/json":{"schema":{"type":"object","required":["sessionId","requestId","state","submissionId"],"properties":{"sessionId":{"type":"string"},"requestId":{"type":"string"},"state":{"enum":["queued","unknown"]},"submissionId":{"type":["string","null"]}}}}}},"404":{"description":"receipt not found"}}}),
+        ),
+        (
             "/api/v1/sessions/{sessionId}/messages/live",
             "post",
             serde_json::json!({"operationId":"sendLiveSessionMessage", "description":"Owner-only: sends only while this process still owns a live session; never revives it.",

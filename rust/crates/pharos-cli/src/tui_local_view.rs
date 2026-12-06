@@ -43,16 +43,18 @@ enum Command {
     Inventory(u64),
     Usage(u64, bool),
     History(u64, String, Option<String>),
-    Send(u64, String, String, String),
+    Send(u64, String, String, String, String),
+    DeliveryOptions(u64, String),
     Receipt(u64, String),
     Pending(u64),
-    Forget(u64, [String; 3]),
+    Forget(u64, [String; 4]),
 }
 enum Reply {
     Inventory(u64, Result<LocalInventory, String>),
     Usage(u64, Result<(serde_json::Value, serde_json::Value), String>),
     History(u64, Option<String>, Result<serde_json::Value, String>),
     Send(u64, Result<serde_json::Value, (bool, String)>),
+    DeliveryOptions(u64, String, Result<serde_json::Value, String>),
     Receipt(u64, Result<serde_json::Value, String>),
     Pending(u64, Result<Option<serde_json::Value>, String>),
     Forget(u64, Result<(), String>),
@@ -299,6 +301,7 @@ mod tests {
             history_loading: false,
             history_bottom: 0,
             send_allowed: false,
+            delivery_mode: "readOnly".into(),
             composer_focus: false,
             composer_rect: Rect::default(),
             draft: String::new(),
@@ -369,7 +372,7 @@ mod tests {
         view.cancel_pending_forget();
         view.handle(&forget); assert!(commands.try_recv().is_err());
         view.handle(&forget);
-        assert!(matches!(commands.try_recv(), Ok(Command::Forget(_, scope)) if scope == ["local", "s", "r"]));
+        assert!(matches!(commands.try_recv(), Ok(Command::Forget(_, scope)) if scope == ["local", "s", "r", "live"]));
         assert_eq!(view.draft, "?/ draft");
         view.pending_send = false;
         view.handle(&Event::Key(crossterm::event::KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)));
@@ -377,6 +380,24 @@ mod tests {
         view.pick(0);
         assert_eq!(view.draft, "?/ draft");
         assert!(view.pending_status.contains("draft"));
+    }
+    #[test]
+    fn native_queue_options_are_independent_of_history_and_receipt_is_not_completion() {
+        let (mut view, _commands, replies, _) = test_view();
+        view.machine = false;
+        view.opened_session = Some("session-1".into());
+        view.generation = 4;
+        replies.send(Reply::History(4, None, Err("history unavailable".into()))).unwrap();
+        replies.send(Reply::DeliveryOptions(4, "session-1".into(), Ok(serde_json::json!({"sessionId":"session-1","provider":"codex","mode":"nativeQueue","reason":null})))).unwrap();
+        view.update();
+        assert!(view.send_allowed); assert_eq!(view.delivery_mode, "nativeQueue");
+        assert!(view.body.contains("History unavailable"));
+        replies.send(Reply::DeliveryOptions(3, "session-1".into(), Ok(serde_json::json!({"sessionId":"session-1","provider":"codex","mode":"live"})))).unwrap();
+        view.update(); assert_eq!(view.delivery_mode, "nativeQueue");
+        view.pending_send = true; view.draft = "queued text".into();
+        replies.send(Reply::Receipt(4, Ok(serde_json::json!({"receipt":{"state":"queued"},"pending":{"sessionId":"session-1","text":"queued text","transport":"nativeQueue"}})))).unwrap();
+        view.update(); assert!(!view.pending_send && view.draft.is_empty());
+        assert!(view.pending_status.contains("Queued")); assert!(!view.pending_status.contains("complete"));
     }
     #[test]
     fn older_history_supports_scroll_and_click_without_duplicate_request() {
@@ -690,12 +711,13 @@ pub(crate) struct LocalView {
     history_loading: bool,
     history_bottom: u16,
     send_allowed: bool,
+    delivery_mode: String,
     composer_focus: bool,
     composer_rect: Rect,
     draft: String,
     pending_send: bool,
     pending_status: String,
-    forget_scope: Option<[String; 3]>,
+    forget_scope: Option<[String; 4]>,
     forget_armed: bool,
     refresh_rect: Rect,
     machine_scroll: u16,
@@ -780,7 +802,8 @@ impl LocalView {
                         let page = result.and_then(|n| n.history_page(&id, cursor.as_deref()));
                         let _ = sender.send(Reply::History(g, cursor, page));
                     }
-                    Command::Send(g, machine, id, text) => { let response = result.map_err(|e| (false, e)).and_then(|n| n.send_once(&machine, &id, &text)); let _ = sender.send(Reply::Send(g, response)); }
+                    Command::Send(g, machine, id, text, transport) => { let response = result.map_err(|e| (false, e)).and_then(|n| n.send_once(&machine, &id, &text, &transport)); let _ = sender.send(Reply::Send(g, response)); }
+                    Command::DeliveryOptions(g, id) => { let response = result.and_then(|n| n.delivery_options(&id)); let _ = sender.send(Reply::DeliveryOptions(g, id, response)); }
                     Command::Receipt(g, machine) => { let response = result.and_then(|n| n.pending_receipt(&machine)); let _ = sender.send(Reply::Receipt(g, response)); }
                     Command::Pending(g) => { let response = result.and_then(|n| n.pending()); let _ = sender.send(Reply::Pending(g, response)); }
                     Command::Forget(g, scope) => { let response = result.and_then(|n| n.forget_pending(&scope)); let _ = sender.send(Reply::Forget(g, response)); }
@@ -820,6 +843,7 @@ impl LocalView {
             history_loading: false,
             history_bottom: 0,
             send_allowed: false,
+            delivery_mode: "readOnly".into(),
             composer_focus: false,
             composer_rect: Rect::default(),
             draft: String::new(),
@@ -1067,6 +1091,7 @@ impl LocalView {
         self.history_turns.clear();
         self.history_cursor = None;
         self.send_allowed = false;
+        self.delivery_mode = "readOnly".into();
         self.composer_focus = false;
         self.generation += 1;
         self.remote_cursor = None;
@@ -1180,6 +1205,7 @@ impl LocalView {
             self.history_turns.clear();
             self.history_cursor = None;
             self.send_allowed = false;
+            self.delivery_mode = "readOnly".into();
             self.history_loading = true;
             self.body = "Loading history…".into();
             if let MachineRoute::Lan(id) = &self.route {
@@ -1201,6 +1227,7 @@ impl LocalView {
                     .send(Command::History(self.generation, row.id.clone(), None));
                 self.pending_send = true;
                 let _ = self.work.send(Command::Pending(self.generation));
+                let _ = self.work.send(Command::DeliveryOptions(self.generation, row.id.clone()));
             }
         }
     }
@@ -1371,6 +1398,12 @@ impl LocalView {
                 }
                 Reply::Receipt(g, result) if g == self.generation => {
                     match result {
+                        Ok(v) if v["pending"]["transport"] == "nativeQueue" && v["receipt"]["state"] == "queued" => {
+                            self.pending_send = false; self.forget_scope = None; self.forget_armed = false;
+                            let same_target = self.opened_session.as_deref() == v["pending"]["sessionId"].as_str();
+                            if same_target && v["pending"]["text"].as_str() == Some(self.draft.as_str()) { self.draft.clear(); }
+                            self.pending_status = "Queued · awaiting execution".into();
+                        },
                         Ok(v) if v["receipt"]["state"] == "terminal" && matches!(v["receipt"]["turn"]["status"].as_str(), Some("completed" | "failed" | "cancelled")) => {
                             self.pending_send = false;
                             let same_target = self.opened_session.as_deref() == v["pending"]["sessionId"].as_str();
@@ -1380,10 +1413,22 @@ impl LocalView {
                         },
                         Ok(v) => {
                             self.pending_send = true; self.forget_armed = false;
-                            self.forget_scope = match (v["pending"]["machineId"].as_str(), v["pending"]["sessionId"].as_str(), v["pending"]["requestId"].as_str()) { (Some(m), Some(s), Some(r)) => Some([m.into(), s.into(), r.into()]), _ => None };
+                            self.forget_scope = match (v["pending"]["machineId"].as_str(), v["pending"]["sessionId"].as_str(), v["pending"]["requestId"].as_str()) { (Some(m), Some(s), Some(r)) => Some([m.into(), s.into(), r.into(), v["pending"].get("transport").and_then(serde_json::Value::as_str).unwrap_or("live").into()]), _ => None };
                             self.pending_status = format!("{} · Ctrl-X twice to forget", single_line(v["receipt"]["state"].as_str().unwrap_or("unknown")));
                         },
                         Err(e) => { self.pending_send = true; self.forget_scope = None; self.forget_armed = false; self.pending_status = safe(&e); },
+                    }
+                }
+                Reply::DeliveryOptions(g, id, result) if g == self.generation && self.route == MachineRoute::Local && self.opened_session.as_deref() == Some(id.as_str()) => {
+                    self.send_allowed = false; self.delivery_mode = "readOnly".into();
+                    if let Ok(v) = result {
+                        if v["sessionId"] == id {
+                            match v["mode"].as_str() {
+                                Some("live") => { self.delivery_mode = "live".into(); self.send_allowed = true; },
+                                Some("nativeQueue") if v["provider"] == "codex" => { self.delivery_mode = "nativeQueue".into(); self.send_allowed = true; },
+                                _ => {}
+                            }
+                        }
                     }
                 }
                 Reply::History(g, cursor, result)
@@ -1399,15 +1444,14 @@ impl LocalView {
                                     if cursor.is_some() { older = prepend_history(older, &mut self.history_turns); }
                                     self.history_turns = older;
                                     self.history_cursor = page.next_cursor;
-                                    self.send_allowed = page.capabilities.send_message;
                                     self.body = history(&serde_json::Value::Array(self.history_turns.clone())).unwrap_or_else(|e| e);
                                     if cursor.is_none() { self.scroll = 0; }
                                 }
-                                Ok(_) => { self.send_allowed = false; self.body = "History unavailable".into(); }
-                                Err(_) => { self.send_allowed = false; self.body = "Invalid history page".into(); }
+                                Ok(_) => { self.body = "History unavailable".into(); }
+                                Err(_) => { self.body = "Invalid history page".into(); }
                             }
                         }
-                        Err(e) => { self.send_allowed = false; self.body = format!("History unavailable: {}", safe(&e)); }
+                        Err(e) => { self.body = format!("History unavailable: {}", safe(&e)); }
                     }
                 }
                 _ => {}
@@ -1440,10 +1484,10 @@ impl LocalView {
                     (KeyCode::Enter, KeyModifiers::ALT) if self.send_allowed && !self.pending_send => { if self.draft.len() < 16384 { self.draft.push('\n'); } },
                     (KeyCode::Enter, KeyModifiers::NONE) if self.send_allowed && !self.pending_send && !self.draft.trim().is_empty() && self.route == MachineRoute::Local => {
                         if let (Some(machine), Some(id)) = (self.local_machine_id.clone(), self.opened_session.clone()) {
-                            if let Err(e) = crate::tui_local_node::validate_pending_size(&machine, &id, &self.draft) { self.pending_status = e; }
+                            if let Err(e) = crate::tui_local_node::validate_pending_size(&machine, &id, &self.draft, &self.delivery_mode) { self.pending_status = e; }
                             else {
                                 self.pending_send = true; self.pending_status = "Sending…".into();
-                                let _ = self.work.send(Command::Send(self.generation, machine, id, self.draft.clone()));
+                                let _ = self.work.send(Command::Send(self.generation, machine, id, self.draft.clone(), self.delivery_mode.clone()));
                             }
                         }
                     },
@@ -1829,7 +1873,7 @@ impl LocalView {
         let composer_height = (draft_rows.len().saturating_add(2).clamp(3, 8) as u16).min(max_composer);
         let history_parts = Layout::vertical([Constraint::Length(1), Constraint::Min(1), Constraint::Length(composer_height)]).split(panes[1]);
         self.composer_rect = history_parts[2];
-        let composer_title = if self.pending_send { "Pending · Ctrl-G" } else if self.send_allowed && self.route == MachineRoute::Local { "Message · Enter" } else { "Read only" };
+        let composer_title = if self.pending_send { "Pending · Ctrl-G" } else if self.send_allowed && self.route == MachineRoute::Local && self.delivery_mode == "nativeQueue" { "Native queue · Enter" } else if self.send_allowed && self.route == MachineRoute::Local { "Message · Enter" } else { "Read only" };
         let visible_height = usize::from(self.composer_rect.height.saturating_sub(2));
         let offset = draft_rows.len().saturating_sub(visible_height);
         let composer = Paragraph::new(draft_rows.iter().skip(offset).cloned().collect::<Vec<_>>().join("\n")).block(crate::tui_style::panel(composer_title).border_style(if self.composer_focus { crate::tui_style::accent() } else { crate::tui_style::muted() }));

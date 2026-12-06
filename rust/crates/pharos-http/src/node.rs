@@ -221,6 +221,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn native_queue_options_and_receipts_fail_closed_for_unavailable_source() {
+        let dir=tempfile::tempdir().unwrap();
+        let state=build_node_state(NodeOptions {data_dir:dir.path().into(),identity:identity(),session_adapter:SessionAdapterChoice::None}).unwrap();
+        let ledger=pharos_session::LifecycleStore::open_node_path(&dir.path().join("lifecycle.sqlite3")).unwrap();
+        ledger.upsert_discovered_session(&pharos_session::lifecycle_store::DiscoveredSessionRecord {
+            agent:"codex".into(),machine_id:"local".into(),native_id:"9d071b3f-d4ef-4db4-b00d-764bfb500ccc".into(),cwd:"/missing".into(),title:"fixture".into(),model:None,updated_at:"2026-01-01T00:00:00Z".into(),source_path:"/missing".into(),size:0,mtime:0,parse_offset:0,tokens_used:0,resume_command:None,resume_command_known:false,
+        }).unwrap();
+        let app=crate::node_router(state);
+        let id="discovered:codex:local:9d071b3f-d4ef-4db4-b00d-764bfb500ccc";
+        let (status,body)=request(&app,"GET",&format!("/api/v1/sessions/{id}/delivery-options"),"").await;
+        assert_eq!(status,StatusCode::OK);assert_eq!(body["mode"],"readOnly");
+        let (status,_)=request(&app,"GET",&format!("/api/v1/sessions/{id}/queue/native/requests/unknown"),"").await;
+        assert_eq!(status,StatusCode::NOT_FOUND);
+        let (status,_)=request(&app,"POST",&format!("/api/v1/sessions/{id}/queue/native"),r#"{"text":"hello","requestId":"r"}"#).await;
+        assert_eq!(status,StatusCode::BAD_GATEWAY);
+        assert!(ledger.native_queue_receipt(id,"r").unwrap().is_none());
+    }
+
+    #[tokio::test]
     async fn node_history_page_returns_bounded_managed_turns() {
         let dir = tempfile::tempdir().unwrap();
         let state = build_node_state(NodeOptions {data_dir:dir.path().into(), identity:identity(), session_adapter:SessionAdapterChoice::None}).unwrap();

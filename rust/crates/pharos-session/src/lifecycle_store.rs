@@ -98,6 +98,51 @@ fn interrupt_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<InterruptReceipt> {
 }
 const INTERRUPT_FIELDS: &str = "operation_id,session_id,request_id,turn_id,state,terminal_status";
 impl LifecycleStore {
+    pub fn native_binding(&self, session: &str) -> Result<Option<NativeSessionBinding>, SessionError> {
+        let db = self.conn.lock().map_err(|_| interrupt_storage())?;
+        db.query_row("SELECT session_id,provider,native_id,home,source_path,cwd FROM native_session_bindings WHERE session_id=?1",[session],|r| Ok(NativeSessionBinding {session_id:r.get(0)?,provider:r.get(1)?,native_id:r.get(2)?,home:r.get(3)?,source_path:r.get(4)?,cwd:r.get(5)?})).optional().map_err(|e|SessionError::Storage(e.to_string()))
+    }
+
+    /// Once bound, a discovery record cannot silently change the source identity.
+    pub fn bind_native_session(&self, binding: &NativeSessionBinding) -> Result<(), SessionError> {
+        let db = self.conn.lock().map_err(|_| interrupt_storage())?;
+        db.execute("INSERT OR IGNORE INTO native_session_bindings VALUES (?1,?2,?3,?4,?5,?6)",params![binding.session_id,binding.provider,binding.native_id,binding.home,binding.source_path,binding.cwd]).map_err(|e|SessionError::Storage(e.to_string()))?;
+        let same: bool = db.query_row("SELECT provider=?2 AND native_id=?3 AND home=?4 AND source_path=?5 AND cwd=?6 FROM native_session_bindings WHERE session_id=?1",params![binding.session_id,binding.provider,binding.native_id,binding.home,binding.source_path,binding.cwd],|r|r.get(0)).map_err(|e|SessionError::Storage(e.to_string()))?;
+        if !same { return Err(SessionError::IdempotencyConflict("native session source changed".into())); }
+        Ok(())
+    }
+
+    /// Returns true only for the unique claimant entitled to issue queue/add.
+    pub fn claim_native_queue(&self, session: &str, request: &str, fingerprint: &str, binding_hash: &str) -> Result<bool, SessionError> {
+        let db = self.conn.lock().map_err(|_| interrupt_storage())?;
+        let n = db.execute("INSERT OR IGNORE INTO native_queue_receipts VALUES (?1,?2,?3,?4,'admitted',NULL)",params![session,request,fingerprint,binding_hash]).map_err(|e|SessionError::Storage(e.to_string()))?;
+        if n == 1 { return Ok(true); }
+        let same: bool = db.query_row("SELECT fingerprint=?3 AND binding_hash=?4 FROM native_queue_receipts WHERE session_id=?1 AND request_id=?2",params![session,request,fingerprint,binding_hash],|r|r.get(0)).map_err(|e|SessionError::Storage(e.to_string()))?;
+        if !same { return Err(SessionError::IdempotencyConflict("request id reused with different input or source".into())); }
+        Ok(false)
+    }
+
+    pub fn native_queue_receipt(&self, session: &str, request: &str) -> Result<Option<NativeQueueReceipt>, SessionError> {
+        let db = self.conn.lock().map_err(|_| interrupt_storage())?;
+        db.query_row("SELECT session_id,request_id,state,submission_id FROM native_queue_receipts WHERE session_id=?1 AND request_id=?2",params![session,request],|r| Ok(NativeQueueReceipt {session_id:r.get(0)?,request_id:r.get(1)?,state:r.get(2)?,submission_id:r.get(3)?})).optional().map_err(|e|SessionError::Storage(e.to_string()))
+    }
+
+    pub fn mark_native_queue(&self, session: &str, request: &str, submission: Option<&str>) -> Result<(), SessionError> {
+        let db = self.conn.lock().map_err(|_| interrupt_storage())?;
+        let state = if submission.is_some() { "queued" } else { "unknown" };
+        let n = db.execute("UPDATE native_queue_receipts SET state=?3,submission_id=?4 WHERE session_id=?1 AND request_id=?2 AND state='admitted'",params![session,request,state,submission]).map_err(|e|SessionError::Storage(e.to_string()))?;
+        if n != 1 {
+            let same:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM native_queue_receipts WHERE session_id=?1 AND request_id=?2 AND state='queued' AND (?3 IS NULL OR submission_id=?3))",params![session,request,submission],|r|r.get(0)).map_err(|e|SessionError::Storage(e.to_string()))?;
+            if !same { return Err(SessionError::Storage("native queue claim no longer admitted".into())); }
+        }
+        Ok(())
+    }
+
+    pub fn reconcile_native_queue(&self, session:&str, request:&str, submission:&str) -> Result<(), SessionError> {
+        let db=self.conn.lock().map_err(|_|interrupt_storage())?;
+        db.execute("UPDATE native_queue_receipts SET state='queued',submission_id=?3 WHERE session_id=?1 AND request_id=?2 AND state IN ('admitted','unknown')",params![session,request,submission]).map_err(|e|SessionError::Storage(e.to_string()))?;
+        Ok(())
+    }
     /// Storage admission only; callers must authenticate and revalidate provider fencing.
     pub fn admit_interrupt(
         &self,
@@ -238,6 +283,24 @@ pub struct DiscoveredSessionRecord {
     /// None is authoritative when resume_command_known is true (e.g. editor history).
     pub resume_command: Option<String>,
     pub resume_command_known: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NativeSessionBinding {
+    pub session_id: String,
+    pub provider: String,
+    pub native_id: String,
+    pub home: String,
+    pub source_path: String,
+    pub cwd: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NativeQueueReceipt {
+    pub session_id: String,
+    pub request_id: String,
+    pub state: String,
+    pub submission_id: Option<String>,
 }
 
 impl DiscoveredSessionRecord {
@@ -453,6 +516,7 @@ impl LifecycleStore {
 
     fn init(conn: Connection) -> Result<Self, SessionError> {
         conn.busy_timeout(std::time::Duration::from_secs(2)).map_err(|_| interrupt_storage())?;
+        conn.execute_batch("CREATE TABLE IF NOT EXISTS native_session_bindings (session_id TEXT PRIMARY KEY NOT NULL, provider TEXT NOT NULL, native_id TEXT NOT NULL, home TEXT NOT NULL, source_path TEXT NOT NULL, cwd TEXT NOT NULL); CREATE TABLE IF NOT EXISTS native_queue_receipts (session_id TEXT NOT NULL, request_id TEXT NOT NULL, fingerprint TEXT NOT NULL, binding_hash TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('admitted','queued','unknown')), submission_id TEXT, PRIMARY KEY(session_id,request_id));").map_err(|e| SessionError::Storage(e.to_string()))?;
         conn.execute_batch("PRAGMA foreign_keys = ON;")
             .map_err(|error| SessionError::new(format!("lifecycle pragma: {error}")))?;
         conn.execute_batch(PHASE0_DDL)
@@ -2377,6 +2441,25 @@ mod tests {
     }
 
     #[test]
+    fn native_queue_claim_is_single_and_durable() {
+        let dir=tempfile::tempdir().unwrap();let path=dir.path().join("node.sqlite");
+        let store=LifecycleStore::open_node_path(&path).unwrap();
+        let binding=NativeSessionBinding {session_id:"s".into(),provider:"codex".into(),native_id:"native".into(),home:"/home".into(),source_path:"/home/session".into(),cwd:"/work".into()};
+        store.bind_native_session(&binding).unwrap();
+        assert!(store.claim_native_queue("s","r","fingerprint","binding").unwrap());
+        assert!(!store.claim_native_queue("s","r","fingerprint","binding").unwrap());
+        assert!(matches!(store.claim_native_queue("s","r","other","binding"),Err(SessionError::IdempotencyConflict(_))));
+        assert!(store.native_queue_receipt("other","r").unwrap().is_none());
+        drop(store);
+        let reopened=LifecycleStore::open_node_path(&path).unwrap();
+        assert_eq!(reopened.native_queue_receipt("s","r").unwrap().unwrap().state,"admitted");
+        assert!(!reopened.claim_native_queue("s","r","fingerprint","binding").unwrap());
+        reopened.mark_native_queue("s","r",Some("queued-id")).unwrap();
+        assert_eq!(reopened.native_queue_receipt("s","r").unwrap().unwrap().state,"queued");
+        assert!(reopened.mark_native_queue("s","r",Some("again")).is_err());
+    }
+
+    #[test]
     fn session_turns_page_is_bounded_and_owner_scoped() {
         let dir = tempfile::tempdir().unwrap();
         let store = LifecycleStore::open_node_path(&dir.path().join("lifecycle.sqlite3")).unwrap();
@@ -2470,6 +2553,8 @@ mod tests {
             [
                 "claude_unsubmitted_sessions",
                 "discovered_sessions",
+                "native_queue_receipts",
+                "native_session_bindings",
                 "session_interrupt_operations",
                 "session_lifecycle",
                 "session_metadata",

@@ -213,6 +213,9 @@ pub(super) fn shell_locations(state: &Installed) -> Result<(PathBuf, PathBuf), S
 }
 
 type OfflineLease = Box<dyn Send + Sync>;
+fn may_restore_after_failure(installation_attempted: bool, migration_attempted: bool, original_intact: bool) -> bool {
+    !installation_attempted || (!migration_attempted && original_intact)
+}
 fn preflight(state: &Installed) -> Result<(Option<OfflineLease>, Option<crate::update_service::Handoff>), String> {
     if !cfg!(feature = "daemon") { return Err("Updates require the complete Node-enabled package; no service was changed".into()); }
     match offline_guard() {
@@ -261,6 +264,12 @@ fn execute(args: &[String]) -> Result<Value, String> {
     let (mut lease, mut service) = match plan.take().map(Ok).unwrap_or_else(|| preflight(&state)) {
         Ok(plan) => plan, Err(reason) => return Ok(json!({"status":"deferred","reason":reason})),
     };
+    // A stopped daemon does not establish which Node data directory it owned.
+    // Until that service configuration can be verified, do not install a
+    // binary that may require a newer on-disk schema.
+    if service.is_none() {
+        return Ok(json!({"status":"deferred","reason":"Stopped Node data directory cannot be verified; no package or database was changed"}));
+    }
     // Resolve ownership, paths and script bytes before stopping any service.
     let mut command = state.manager.upgrade(&state.root);
     if state.manager == Manager::Shell {
@@ -313,9 +322,13 @@ fn execute(args: &[String]) -> Result<Value, String> {
     if let Some(service) = service.as_ref() {
         if let Err(reason) = service.ready_status() { return Ok(json!({"status":"deferred","reason":reason})); }
     }
+    let mut installation_attempted = false;
+    let mut migration_attempted = false;
+    let mut compatible = false;
     let result: Result<Value, String> = (|| {
         if let Some(service) = service.as_mut() { service.stop()?; lease = Some(await_offline()?); }
         command.env("PHAROS_INSTALL_VERSION", &target).env("HOMEBREW_NO_INSTALL_CLEANUP", "1");
+        installation_attempted = true;
         let status = crate::update_service::bounded(command, Duration::from_secs(600))?;
         if !status.status.success() { return Err("Installation manager failed; inspect its result before retrying".into()); }
         let updated=installed(&state.entrypoint).ok_or("Manager completed, but updated installation identity could not be verified")?;
@@ -325,8 +338,24 @@ fn execute(args: &[String]) -> Result<Value, String> {
         verify_package_binary(&updated.root)?;
         let probe=Command::new(&state.entrypoint).arg("--version").env("PHAROS_NO_UPDATE_CHECK","1").output().map_err(|_|"Updated executable could not run")?;
         if !probe.status.success() || String::from_utf8_lossy(&probe.stdout).trim() != format!("pharos {}",updated.version) { return Err("Updated executable did not confirm its installed version".into()); }
+        let home = &service.as_ref().ok_or("Node data directory cannot be verified")?.home;
+        migration_attempted = true;
+        crate::update_service::prepare_store(&state.entrypoint, home)?;
+        compatible = true;
         Ok(json!({"status":"updated","version":updated.version,"installManager":state.manager.name(),"nodeService":if service.is_some(){"restarted"}else{"unchanged"}}))
     })();
+    // Once a manager has run, a failure may have changed the executable.
+    // Only resume automatically if the original package still verifies, or
+    // the target binary explicitly verified/migrated the database.
+    let original_intact = || installed(&state.entrypoint).is_some_and(|old| {
+        old.root == state.root && old.version == state.version && old.manager == state.manager
+            && verify_package_binary(&old.root).is_ok()
+    });
+    if result.is_err() && !compatible && !may_restore_after_failure(installation_attempted, migration_attempted, original_intact()) {
+        drop(lease.take());
+        drop(activity);
+        return Err(format!("{}; Node remains stopped because binary/database compatibility was not verified; preserve the database and any backup for recovery", result.err().unwrap_or_default()));
+    }
     // The host lease must be released before starting the replacement daemon;
     // retain the admission lease until identity and heartbeat are confirmed.
     drop(lease.take());
@@ -342,6 +371,13 @@ fn execute(args: &[String]) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn restore_requires_proven_original_package_and_no_migration_attempt() {
+        assert!(may_restore_after_failure(false, false, false));
+        assert!(may_restore_after_failure(true, false, true));
+        assert!(!may_restore_after_failure(true, false, false));
+        assert!(!may_restore_after_failure(true, true, true));
+    }
     #[test]
     fn new_version_metadata_cannot_hide_a_wrong_executable() {
         let temp=tempfile::tempdir().unwrap();

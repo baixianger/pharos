@@ -251,6 +251,14 @@ pub struct AdapterSessionService {
 }
 
 impl AdapterSessionService {
+    /// Serialize external native delivery with sends and revive on all known aliases.
+    pub fn with_native_delivery_gate<T>(&self, id: &str, action: impl FnOnce() -> T) -> Result<T, SessionError> {
+        let gate=self.send_gate(id);
+        let _guard=gate.lock().map_err(|_|SessionError::new("session send gate poisoned"))?;
+        let native=self.native_gate(id)?.ok_or_else(||SessionError::UnsupportedOperation {operation:"queue".into(),message:"native session identity unavailable".into()})?;
+        let _native=native.lock().map_err(|_|SessionError::new("native session gate poisoned"))?;
+        Ok(action())
+    }
     /// Require current ownership under the same gates as lifecycle changes.
     pub fn send_live_message(&self, session_id: &str, request: SendSessionMessageRequest) -> Result<CanonicalTurn, SessionError> {
         self.send_message_inner(session_id, request, true)
@@ -3560,6 +3568,20 @@ mod tests {
         resume_block: Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>,
         resumed: Arc<std::sync::Mutex<Vec<String>>>,
         rotated_native: Arc<std::sync::Mutex<Option<String>>>,
+    }
+
+    #[test]
+    fn native_delivery_waits_for_the_same_gate_as_resume() {
+        let dir=tempdir().unwrap();
+        let service=Arc::new(AdapterSessionService::new(Box::new(FakeAdapter::new("gate-fixture")),pharos_goals::open_goals_db(dir.path()).unwrap(),Arc::new(RecordingEventSink::new()),"owner","codex"));
+        let session=service.start_session("/tmp/ws",None).unwrap();
+        let gate=service.native_gate(&session.session_id).unwrap().unwrap();
+        let guard=gate.lock().unwrap();
+        let (tx,rx)=std::sync::mpsc::channel();let service2=service.clone();let id=session.session_id.clone();
+        let worker=std::thread::spawn(move ||service2.with_native_delivery_gate(&id,||tx.send(()).unwrap()).unwrap());
+        assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
+        drop(guard);
+        rx.recv_timeout(Duration::from_secs(2)).unwrap();worker.join().unwrap();
     }
 
     #[test]

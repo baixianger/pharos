@@ -43,6 +43,9 @@ pub fn node_router(state: NodeState) -> Router {
         .route("/api/v1/sessions/{id}/history", get(session_history))
         .route("/api/v1/sessions/{id}/history-page", get(session_history_page))
         .route("/api/v1/sessions/{id}/messages/live", post(send_live_session_message))
+        .route("/api/v1/sessions/{id}/delivery-options", get(session_delivery_options))
+        .route("/api/v1/sessions/{id}/queue/native", post(native_queue_submit))
+        .route("/api/v1/sessions/{id}/queue/native/requests/{request_id}", get(native_queue_receipt))
         .route(
             "/api/v1/sessions/{id}/messages",
             post(web_routes::send_session_message_node),
@@ -585,6 +588,16 @@ async fn send_live_session_message(
     let request = pharos_api::SendSessionMessageRequest { text: request.text, request_id: request.request_id };
     let turn = state.sessions.send_live_message(&id, request).await.map_err(ApiError::from_capability_error)?;
     Ok(Json(turn))
+}
+
+async fn session_delivery_options(State(state):State<NodeState>, Path(id):Path<String>) -> ApiResult<Json<pharos_api::SessionDeliveryOptions>> {
+    Ok(Json(state.sessions.delivery_options(&id).await.map_err(ApiError::from_capability_error)?))
+}
+async fn native_queue_submit(State(state):State<NodeState>, Path(id):Path<String>, Json(request):Json<pharos_api::NativeQueueRequest>) -> ApiResult<Json<pharos_api::NativeQueueReceipt>> {
+    Ok(Json(state.sessions.native_queue_submit(&id,request).await.map_err(ApiError::from_capability_error)?))
+}
+async fn native_queue_receipt(State(state):State<NodeState>, Path((id,request)):Path<(String,String)>) -> ApiResult<Json<pharos_api::NativeQueueReceipt>> {
+    Ok(Json(state.sessions.native_queue_receipt(&id,&request).await.map_err(ApiError::from_capability_error)?))
 }
 
 async fn steer_session(

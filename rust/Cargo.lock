@@ -4676,6 +4676,7 @@ dependencies = [
  "serde",
  "serde_json",
  "time",
+ "tungstenite 0.26.2",
  "uuid",
 ]
 
