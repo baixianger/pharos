@@ -182,8 +182,12 @@ fn grouped_rows<'a>(rows: Vec<&'a SessionRow>, collapsed: &std::collections::Has
     }
     out
 }
-fn session_groups<'a>(rows: &'a [SessionRow], query: &str, collapsed: &std::collections::HashSet<String>, machine: bool) -> Vec<SessionItem<'a>> {
-    let mut rows = visible_rows(rows, query, !machine);
+fn session_groups<'a>(rows: &'a [SessionRow], query: &str, collapsed: &std::collections::HashSet<String>, machine: bool, pinned: Option<&'a SessionRow>) -> Vec<SessionItem<'a>> {
+    let mut recent = visible_rows(rows, query, !machine);
+    if !machine {
+        if let Some(row) = pinned.filter(|row| !recent.iter().any(|r| r.id == row.id)) { recent.push(row); }
+    }
+    let mut rows = recent;
     if machine {
         rows.sort_by(|a, b| {
             let timestamp = |s: &str| time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339).ok().map(|v| v.unix_timestamp_nanos());
@@ -313,7 +317,7 @@ mod tests {
             SessionRow { id: "old".into(), title: "Old".into(), project: "/p".into(), provider: "claude".into(), updated_at: "2026-01-01T00:00:00Z".into() },
             SessionRow { id: "new".into(), title: "New".into(), project: "/p".into(), provider: "codex".into(), updated_at: "2026-02-01T00:00:00Z".into() },
         ];
-        let groups = session_groups(&rows, "", &std::collections::HashSet::new(), true);
+        let groups = session_groups(&rows, "", &std::collections::HashSet::new(), true, None);
         let ids: Vec<_> = groups.iter().filter_map(|v| if let SessionItem::Row(r) = v { Some(r.id.as_str()) } else { None }).collect();
         assert_eq!(ids, ["new", "old"]);
     }
@@ -324,14 +328,19 @@ mod tests {
         let rows = (0..21).map(|i| SessionRow { id: format!("id{i}"), title: format!("Session {i}"), project: "/p".into(), provider: "codex".into(), updated_at: format!("2026-01-{:02}T00:00:00Z", i + 1) }).collect();
         view.inventory = Some(LocalInventory { machine_id: "m".into(), machine_name: "Local".into(), stale: false, rows });
         view.open_machine_sessions();
-        let groups = session_groups(&view.inventory.as_ref().unwrap().rows, "", &view.collapsed_projects, true);
+        let groups = session_groups(&view.inventory.as_ref().unwrap().rows, "", &view.collapsed_projects, true, None);
         view.selected = groups.iter().position(|v| matches!(v, SessionItem::Row(row) if row.id == "id0")).unwrap();
         view.open_selected();
         assert_eq!(view.opened_session.as_deref(), Some("id0"));
-        assert_eq!(view.selected, usize::MAX);
+        assert_ne!(view.selected, usize::MAX);
         let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
         term.draw(|f| view.draw(f, f.area())).unwrap();
-        assert_eq!(view.list.selected(), None);
+        assert_eq!(view.list.selected(), Some(view.selected));
+        assert!(view.list.offset() <= view.selected && view.selected < view.list.offset() + usize::from(view.rects[2].height.saturating_sub(2)));
+        view.inventory.as_mut().unwrap().rows.retain(|row| row.id != "id0");
+        view.sync_opened_selection();
+        let rows = session_groups(&view.inventory.as_ref().unwrap().rows, "", &view.collapsed_projects, false, view.pinned_session.as_ref());
+        assert!(matches!(&rows[view.selected], SessionItem::Row(row) if row.id == "id0"));
     }
 
     fn test_view() -> (LocalView, mpsc::Receiver<Command>, mpsc::Sender<Reply>, mpsc::Sender<LanReply>) {
@@ -360,7 +369,7 @@ mod tests {
             list: ListState::default(),
             rects: [Rect::default(); 3],
             history_rect: Rect::default(),
-            opened_session: None,
+            opened_session: None, pinned_session: None,
             opened_title: String::new(),
             history_turns: Vec::new(),
             queued_records: Vec::new(),
@@ -650,7 +659,7 @@ mod tests {
     fn machine_groups_interleaved_providers_and_follows_keyboard_selection() {
         let (mut view, _, _, _) = test_view();
         let rows: Vec<_> = (0..40).map(|i| SessionRow { id: format!("{i}"), title: format!("Task {i}"), project: "/project".into(), provider: if i % 2 == 0 { "codex" } else { "claude" }.into(), updated_at: String::new() }).collect();
-        let groups = session_groups(&rows, "", &std::collections::HashSet::new(), true);
+        let groups = session_groups(&rows, "", &std::collections::HashSet::new(), true, None);
         let names: Vec<_> = groups.iter().filter_map(|v| if let SessionItem::Row(r) = v { Some(r.provider.as_str()) } else { None }).collect();
         assert_eq!(names.windows(2).filter(|pair| pair[0] != pair[1]).count(), 39);
         view.inventory = Some(LocalInventory { machine_id: "local".into(), machine_name: "Local".into(), stale: false, rows });
@@ -1003,6 +1012,7 @@ pub(crate) struct LocalView {
     rects: [Rect; 3],
     history_rect: Rect,
     opened_session: Option<String>,
+    pinned_session: Option<SessionRow>,
     opened_title: String,
     history_turns: Vec<serde_json::Value>,
     queued_records: Vec<serde_json::Value>,
@@ -1189,7 +1199,7 @@ impl LocalView {
             list: ListState::default(),
             rects: [Rect::default(); 3],
             history_rect: Rect::default(),
-            opened_session: None,
+            opened_session: None, pinned_session: None,
             opened_title: String::new(),
             history_turns: Vec::new(),
             queued_records: Vec::new(),
@@ -1374,6 +1384,7 @@ impl LocalView {
                             stale: v["inventoryStale"] == true,
                         });
                         self.selected = 0;
+                        self.sync_opened_selection();
                     }
                     self.remote_cursor = v["nextCursor"].as_str().map(str::to_owned);
                     let mut status = vec!["Select a Session"];
@@ -1399,7 +1410,7 @@ impl LocalView {
                         if let Some(index) = self
                             .inventory
                             .as_ref()
-                            .and_then(|v| session_groups(&v.rows, &self.query, &self.collapsed_projects, self.machine && self.machine_sessions).iter().position(|item| matches!(item, SessionItem::Row(row) if row.id == id)))
+                            .and_then(|v| session_groups(&v.rows, &self.query, &self.collapsed_projects, self.machine && self.machine_sessions, self.pinned_session.as_ref()).iter().position(|item| matches!(item, SessionItem::Row(row) if row.id == id)))
                         {
                             self.selected = index;
                             self.open_selected();
@@ -1485,6 +1496,7 @@ impl LocalView {
         self.picker = false;
         self.create.invalidate();
         self.opened_session = None;
+        self.pinned_session = None;
         self.opened_title.clear();
         self.history_turns.clear();
         self.queued_records.clear(); self.queued_total=0; self.queue_expanded=false;
@@ -1584,6 +1596,14 @@ impl LocalView {
             self.body = "Select a Session".into();
         }
     }
+    fn sync_opened_selection(&mut self) {
+        if self.machine { return; }
+        if let (Some(inventory), Some(pinned)) = (&self.inventory, &self.pinned_session) {
+            let project = if pinned.project.trim().is_empty() { "Other".to_owned() } else { single_line(&pinned.project) };
+            self.collapsed_projects.remove(&project);
+            self.selected = session_groups(&inventory.rows, &self.query, &self.collapsed_projects, false, Some(pinned)).iter().position(|item| matches!(item, SessionItem::Row(row) if row.id == pinned.id)).unwrap_or(usize::MAX);
+        }
+    }
     fn toggle_all_projects(&mut self) {
         let Some(inventory) = &self.inventory else { return };
         let projects: std::collections::HashSet<String> = inventory.rows.iter().map(|row| if row.project.trim().is_empty() { "Other".to_owned() } else { single_line(&row.project) }).collect();
@@ -1604,7 +1624,7 @@ impl LocalView {
     }
     fn open_selected(&mut self) {
         if !self.draft.is_empty() || self.pending_send { self.pending_status = "Finish or inspect Session draft first".into(); return; }
-        let project = self.inventory.as_ref().and_then(|v| match session_groups(&v.rows, &self.query, &self.collapsed_projects, self.machine && self.machine_sessions).get(self.selected) { Some(SessionItem::Project(name)) => Some(name.clone()), _ => None });
+        let project = self.inventory.as_ref().and_then(|v| match session_groups(&v.rows, &self.query, &self.collapsed_projects, self.machine && self.machine_sessions, self.pinned_session.as_ref()).get(self.selected) { Some(SessionItem::Project(name)) => Some(name.clone()), _ => None });
         if let Some(name) = project {
             if !self.collapsed_projects.remove(&name) { self.collapsed_projects.insert(name); }
             return;
@@ -1612,22 +1632,17 @@ impl LocalView {
         if let Some(row) = self
             .inventory
             .as_ref()
-            .and_then(|v| match session_groups(&v.rows, &self.query, &self.collapsed_projects, self.machine && self.machine_sessions).get(self.selected) { Some(SessionItem::Row(row)) => Some(*row), _ => None })
+            .and_then(|v| match session_groups(&v.rows, &self.query, &self.collapsed_projects, self.machine && self.machine_sessions, self.pinned_session.as_ref()).get(self.selected) { Some(SessionItem::Row(row)) => Some((*row).clone()), _ => None })
         {
             self.generation += 1;
             self.remote_loading = false;
-            let opened_id = row.id.clone();
+            let pinned = row.clone();
+            let opened_id = pinned.id.clone();
             self.opened_title = single_line(&row.title);
             self.opened_session = Some(opened_id.clone());
-            if self.machine_sessions {
-                self.machine = false;
-                if let Some(index) = self.inventory.as_ref().and_then(|v| session_groups(&v.rows, &self.query, &self.collapsed_projects, false).iter().position(|item| matches!(item, SessionItem::Row(row) if row.id == opened_id))) {
-                    self.selected = index;
-                } else {
-                    // The opened Session may be older than the recent sidebar window.
-                    self.selected = usize::MAX;
-                }
-            }
+            self.pinned_session = Some(pinned);
+            if self.machine_sessions { self.machine = false; }
+            self.sync_opened_selection();
             self.history_turns.clear();
             self.queued_records.clear(); self.queued_total=0; self.queue_expanded=false;
             self.history_refreshing = false; self.history_refresh_failed = false; self.history_has_older_pages = false;
@@ -1818,6 +1833,7 @@ impl LocalView {
                     self.local_machine_name = Some(v.machine_name.clone());
                     self.inventory = Some(v);
                     self.selected = 0;
+                    self.sync_opened_selection();
                     if let Some(id) = self.created_session.take() {
                         self.query.clear();
                         if let Some(row) = self.inventory.as_ref().and_then(|v| v.rows.iter().find(|row| row.id == id)) {
@@ -1827,7 +1843,7 @@ impl LocalView {
                         if let Some(index) = self
                             .inventory
                             .as_ref()
-                            .and_then(|v| session_groups(&v.rows, &self.query, &self.collapsed_projects, self.machine && self.machine_sessions).iter().position(|item| matches!(item, SessionItem::Row(row) if row.id == id)))
+                            .and_then(|v| session_groups(&v.rows, &self.query, &self.collapsed_projects, self.machine && self.machine_sessions, self.pinned_session.as_ref()).iter().position(|item| matches!(item, SessionItem::Row(row) if row.id == id)))
                         {
                             self.selected = index;
                             self.open_selected();
@@ -2129,7 +2145,7 @@ impl LocalView {
                     let n = self
                         .inventory
                         .as_ref()
-                        .map(|v| session_groups(&v.rows, &self.query, &self.collapsed_projects, self.machine && self.machine_sessions).len())
+                        .map(|v| session_groups(&v.rows, &self.query, &self.collapsed_projects, self.machine && self.machine_sessions, self.pinned_session.as_ref()).len())
                         .unwrap_or(0);
                     if let Some(index) = list_hit(self.rects[2], self.list.offset(), pos, n) {
                         self.searching = false;
@@ -2151,7 +2167,7 @@ impl LocalView {
                     let n = self
                         .inventory
                         .as_ref()
-                        .map(|v| session_groups(&v.rows, &self.query, &self.collapsed_projects, self.machine && self.machine_sessions).len())
+                        .map(|v| session_groups(&v.rows, &self.query, &self.collapsed_projects, self.machine && self.machine_sessions, self.pinned_session.as_ref()).len())
                         .unwrap_or(0);
                     self.selected = self.selected.saturating_add(3).min(n.saturating_sub(1));
                 }
@@ -2214,7 +2230,7 @@ impl LocalView {
                 KeyCode::End if self.machine_focus => { self.machine_cursor = count.saturating_sub(1); return; },
                 KeyCode::Enter if self.machine_focus => { self.pick(self.machine_cursor); return; },
                 KeyCode::Up if !self.machine_focus && self.machine_sessions => { self.selected = self.selected.saturating_sub(1); self.machine_follow_selection = true; return; },
-                KeyCode::Down if !self.machine_focus && self.machine_sessions => { let n = self.inventory.as_ref().map(|v| session_groups(&v.rows, &self.query, &self.collapsed_projects, true).len()).unwrap_or(0); self.selected = self.selected.saturating_add(1).min(n.saturating_sub(1)); self.machine_follow_selection = true; return; },
+                KeyCode::Down if !self.machine_focus && self.machine_sessions => { let n = self.inventory.as_ref().map(|v| session_groups(&v.rows, &self.query, &self.collapsed_projects, true, None).len()).unwrap_or(0); self.selected = self.selected.saturating_add(1).min(n.saturating_sub(1)); self.machine_follow_selection = true; return; },
                 KeyCode::Enter if !self.machine_focus && self.machine_sessions => { self.open_selected(); return; },
                 KeyCode::Up if !self.machine_focus => { self.machine_scroll = self.machine_scroll.saturating_sub(1); return; },
                 KeyCode::Down if !self.machine_focus => { self.machine_scroll = self.machine_scroll.saturating_add(1); return; },
@@ -2287,7 +2303,7 @@ impl LocalView {
                 let n = self
                     .inventory
                     .as_ref()
-                    .map(|v| session_groups(&v.rows, &self.query, &self.collapsed_projects, self.machine && self.machine_sessions).len())
+                    .map(|v| session_groups(&v.rows, &self.query, &self.collapsed_projects, self.machine && self.machine_sessions, self.pinned_session.as_ref()).len())
                     .unwrap_or(0);
                 self.selected = self.selected.saturating_add(1).min(n.saturating_sub(1));
             }
@@ -2355,7 +2371,7 @@ impl LocalView {
                     _ => self.local_machine_name.as_deref().map(single_line).unwrap_or_else(|| "Local Machine".into()),
                 });
             frame.render_widget(
-                Paragraph::new(truncate_line(&name, usize::from(self.node_rect.width))).style(ratatui::style::Style::default().add_modifier(Modifier::BOLD)),
+                Paragraph::new(truncate_line(&name, usize::from(self.node_rect.width))).style(crate::tui_layout::object_title_style()),
                 self.node_rect,
             );
             // The refresh shortcut remains available even when both tabs are visible.
@@ -2380,7 +2396,7 @@ impl LocalView {
                 let status = if self.remote_cursor.is_some() { format!("{count} loaded · More (m)") } else { format!("{count} loaded") };
                 frame.render_widget(Paragraph::new(status).style(crate::tui_style::muted()), self.load_more_rect);
                 let inner = Rect::new(inner.x, inner.y.saturating_add(inner.height.min(1)), inner.width, inner.height.saturating_sub(1));
-                let items = self.inventory.as_ref().map(|v| session_groups(&v.rows, &self.query, &self.collapsed_projects, true)).unwrap_or_default();
+                let items = self.inventory.as_ref().map(|v| session_groups(&v.rows, &self.query, &self.collapsed_projects, true, None)).unwrap_or_default();
                 let columns = if inner.width >= 70 { 2usize } else { 1usize };
                 let width = inner.width / columns as u16;
                 let mut display: Vec<(usize, usize, usize, String, bool)> = Vec::new();
@@ -2482,7 +2498,7 @@ impl LocalView {
         let rows = self
             .inventory
             .as_ref()
-            .map(|v| session_groups(&v.rows, &self.query, &self.collapsed_projects, self.machine && self.machine_sessions))
+            .map(|v| session_groups(&v.rows, &self.query, &self.collapsed_projects, self.machine && self.machine_sessions, self.pinned_session.as_ref()))
             .unwrap_or_default();
         let items: Vec<_> = rows
             .iter()

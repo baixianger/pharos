@@ -31,8 +31,10 @@ pub(crate) fn navigation(frame: &mut ratatui::Frame<'_>, area: Rect, selected: u
     ([rects[0], rects[1], rects[2], rects[3]], help, mouse, rects[4])
 }
 
+pub(crate) fn object_title_style() -> Style { crate::tui_style::base().add_modifier(Modifier::BOLD) }
+
 pub(crate) fn object_title<'a>(title: &'a str) -> ratatui::widgets::Block<'a> {
-    crate::tui_style::content_panel(title)
+    crate::tui_style::content_panel("").title(ratatui::text::Span::styled(title, object_title_style()))
 }
 
 #[cfg(test)]
