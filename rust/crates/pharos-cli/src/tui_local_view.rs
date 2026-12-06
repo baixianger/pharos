@@ -1578,7 +1578,7 @@ impl LocalView {
         };
         let label = match &self.route {
             MachineRoute::Local => "Local".into(),
-            MachineRoute::Lan(id) => format!("LAN {}", single_line(id)),
+            MachineRoute::Lan(id) => format!("⇄ {}", single_line(id)),
             MachineRoute::Server(id) => format!("Server {}", single_line(id)),
         };
         let remote = match &self.route {
@@ -2493,9 +2493,9 @@ impl LocalView {
             let columns = crate::tui_layout::panes(area);
             frame.render_widget(crate::tui_style::sidebar(), columns[0]);
             self.machine_list_rect = columns[0];
-            let mut machines = vec![format!("Local {}", self.local_machine_name.as_deref().map(single_line).unwrap_or_default())];
-            machines.extend(self.lan_peers.iter().map(|id| format!("LAN {}", single_line(id))));
-            machines.extend(self.nodes.iter().map(|(_, name)| format!("Server {}", single_line(name))));
+            let mut machines = vec![format!("⌂ {}", self.local_machine_name.as_deref().map(single_line).unwrap_or_default())];
+            machines.extend(self.lan_peers.iter().map(|id| format!("⇄ {}", single_line(id))));
+            machines.extend(self.nodes.iter().map(|(_, name)| format!("☁︎ {}", single_line(name))));
             if !self.nodes_loaded { machines.push("Sign in to Server".into()); }
             let selected_machine = match &self.route {
                 MachineRoute::Local => Some(0),
@@ -2537,7 +2537,7 @@ impl LocalView {
                 .and_then(|id| self.nodes.iter().find(|(n, _)| n == id))
                 .map(|(_, n)| single_line(n))
                 .unwrap_or_else(|| match &self.route {
-                    MachineRoute::Lan(id) => format!("LAN {}", single_line(id)),
+                    MachineRoute::Lan(id) => format!("⇄ {}", single_line(id)),
                     _ => self.local_machine_name.as_deref().map(single_line).unwrap_or_else(|| "Local Machine".into()),
                 });
             frame.render_widget(
