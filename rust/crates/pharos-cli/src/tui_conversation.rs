@@ -24,6 +24,7 @@ struct Block {
     body: String,
     fold: bool,
     human: bool,
+    identity: String,
 }
 #[derive(Default)]
 pub(crate) struct TranscriptState {
@@ -127,6 +128,33 @@ fn author_title(message: &Value) -> String {
     };
     name.unwrap_or_else(|| fallback.to_owned())
 }
+fn identity_hash(identity: &str) -> u32 {
+    identity.bytes().fold(0u32, |hash, byte| {
+        hash.wrapping_mul(31).wrapping_add(u32::from(byte))
+    })
+}
+fn chat_face(identity: &str) -> String {
+    const EYES: [(&str, &str); 10] = [
+        ("•", "•"),
+        ("ʘ", "ʘ"),
+        ("=", "="),
+        ("*", "*"),
+        ("o", "o"),
+        ("^", "^"),
+        ("-", "-"),
+        ("◕", "◕"),
+        ("¬", "¬"),
+        (">", "<"),
+    ];
+    const MOUTHS: [&str; 7] = ["_", "ω", "ε", "‿", "ᴗ", "ㅅ", "ᴥ"];
+    let hash = identity_hash(identity) as usize;
+    let (left, right) = EYES[hash % EYES.len()];
+    format!(
+        "{left}{}{right}",
+        MOUTHS[(hash / EYES.len()) % MOUTHS.len()]
+    )
+}
+const CHAT_IDENTITY_WIDTH: usize = 5;
 fn add(blocks: &mut Vec<Block>, id: String, title: &str, body: &str, fold: bool) {
     blocks.push(Block {
         id,
@@ -134,6 +162,7 @@ fn add(blocks: &mut Vec<Block>, id: String, title: &str, body: &str, fold: bool)
         body: clean(body),
         fold,
         human: false,
+        identity: title.to_owned(),
     });
 }
 impl Transcript {
@@ -248,8 +277,18 @@ impl Transcript {
                 let author = m.get("author").unwrap_or(&Value::Null);
                 let role = field(m, "role");
                 let kind = field(author, "kind");
-                blocks.last_mut().unwrap().human =
-                    matches!(role, "user" | "human") || matches!(kind, "user" | "human");
+                let block = blocks.last_mut().unwrap();
+                block.human = !(matches!(role, "assistant" | "agent")
+                    || matches!(kind, "agent" | "assistant" | "superAgent" | "super_agent"));
+                block.identity = [
+                    field(author, "actorId"),
+                    field(author, "agentId"),
+                    field(m, "userId"),
+                ]
+                .into_iter()
+                .find(|value| !value.is_empty())
+                .unwrap_or(&block.title)
+                .to_owned();
             }
         }
         Ok(Self {
@@ -273,21 +312,16 @@ impl Transcript {
                 let shade = if b.human {
                     crate::tui_style::muted()
                 } else {
-                    match b.title.bytes().fold(0u32, |acc, c| {
-                        acc.wrapping_mul(31).wrapping_add(u32::from(c))
-                    }) % 3
-                    {
-                        0 => crate::tui_style::reasoning(),
-                        1 => crate::tui_style::accent(),
-                        _ => crate::tui_style::user(),
-                    }
+                    crate::tui_style::chat_agent(identity_hash(&b.identity))
                 };
                 let fill = shade.fg.unwrap_or(ratatui::style::Color::Reset);
                 let ink = crate::tui_style::base()
                     .bg
                     .unwrap_or(ratatui::style::Color::Reset);
+                let face = chat_face(&b.identity);
+                let gap = CHAT_IDENTITY_WIDTH.saturating_sub(Span::raw(face.clone()).width());
                 Some(Line::from(vec![
-                    Span::raw("› "),
+                    Span::raw(format!("{face}{}", " ".repeat(gap))),
                     Span::styled(
                         format!(" {} ", b.title),
                         Style::default()
@@ -339,6 +373,8 @@ impl Transcript {
                     for (i, line) in body.iter_mut().enumerate() {
                         let prefix = if self.kind == TranscriptKind::Coding && i == 0 {
                             "› "
+                        } else if self.kind == TranscriptKind::Chat {
+                            "     "
                         } else {
                             "  "
                         };
@@ -628,24 +664,37 @@ mod tests {
     #[test]
     #[ignore = "requires an explicitly supplied real Node history response; never fetches or sends"]
     fn real_node_execution_history_preserves_tool_expansion() {
-        let path = std::env::var("PHAROS_REAL_HISTORY_RESPONSE").expect("real history response path");
+        let path =
+            std::env::var("PHAROS_REAL_HISTORY_RESPONSE").expect("real history response path");
         let page: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
         let turns = page["turns"].as_array().expect("actual Node page");
-        let tool_count = turns.iter().flat_map(|t| t["parts"].as_array().into_iter().flatten())
-            .filter(|p| p["type"] == "toolCall").count();
+        let tool_count = turns
+            .iter()
+            .flat_map(|t| t["parts"].as_array().into_iter().flatten())
+            .filter(|p| p["type"] == "toolCall")
+            .count();
         assert!(tool_count > 0, "real Node response has no tools");
         let transcript = Transcript::from_turns(&page["turns"]).unwrap();
         let mut state = TranscriptState::default();
         let collapsed = transcript.render(&state, 100);
         assert!(!collapsed.hits.is_empty());
         let first = &collapsed.hits[0];
-        let body = &transcript.blocks.iter().find(|b| b.id == first.2).unwrap().body;
+        let body = &transcript
+            .blocks
+            .iter()
+            .find(|b| b.id == first.2)
+            .unwrap()
+            .body;
         assert!(!body.is_empty(), "real tool has no expandable details");
         assert!(collapsed.toggle_at(first.0, &mut state));
         let expanded = transcript.render(&state, 100);
         assert!(expanded.line_count > collapsed.line_count);
         assert_eq!(transcript.kind, TranscriptKind::Coding);
-        eprintln!("real Node history: {} turns, {} tools, expansion passed", turns.len(), tool_count);
+        eprintln!(
+            "real Node history: {} turns, {} tools, expansion passed",
+            turns.len(),
+            tool_count
+        );
     }
     use serde_json::json;
     #[test]
@@ -786,12 +835,51 @@ mod tests {
         .unwrap();
         let rendered = t.render(&TranscriptState::default(), 40);
         let lines = &rendered.text.lines;
-        assert_eq!(lines[0].spans[0].content, "› ");
+        assert_eq!(lines[0].spans[0].width(), CHAT_IDENTITY_WIDTH);
+        assert!(!lines[0].spans[0].content.trim().is_empty());
         assert_eq!(lines[0].spans[1].content, " Pai ");
         assert!(lines[0].spans[1].style.bg.is_some());
-        assert_eq!(lines[1].spans[0].content, "  ");
+        assert_eq!(lines[1].spans[0].width(), CHAT_IDENTITY_WIDTH);
+        assert!(lines[1].spans[0].content.trim().is_empty());
         let text = format!("{:?}", rendered.text);
         assert!(text.contains(" Nova ") && !text.contains("id1") && !text.contains("id2"));
+    }
+    #[test]
+    fn chat_identity_stays_stable_across_messages_and_display_name_changes() {
+        let t = Transcript::from_messages(&json!([
+            {"id":"first","role":"assistant","author":{"actorId":"same-actor","displayName":"Nova"},"body":"one"},
+            {"id":"second","role":"assistant","author":{"actorId":"same-actor","displayName":"Renamed"},"body":"two"},
+            {"id":"third","role":"assistant","author":{"actorId":"another-actor","displayName":"Nova"},"body":"three"}
+        ])).unwrap();
+        let rendered = t.render(&TranscriptState::default(), 40);
+        let headers = rendered
+            .text
+            .lines
+            .iter()
+            .filter(|line| {
+                line.spans
+                    .get(1)
+                    .is_some_and(|span| span.style.bg.is_some())
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(headers.len(), 3);
+        assert_eq!(headers[0].spans[0].content, headers[1].spans[0].content);
+        assert_eq!(headers[0].spans[1].style, headers[1].spans[1].style);
+        assert_ne!(headers[0].spans[0].content, headers[2].spans[0].content);
+        assert!(headers[1].spans[1].content.contains("Renamed"));
+    }
+    #[test]
+    fn face_bank_has_variety_and_keeps_wide_mouths_aligned() {
+        let faces = (0..1000)
+            .map(|id| chat_face(&format!("member-{id}")))
+            .collect::<std::collections::HashSet<_>>();
+        assert!(faces.len() >= 60, "group chats need a varied face bank");
+        for mouth in ["ω", "ε", "ㅅ"] {
+            assert!(faces.iter().any(|face| face.contains(mouth)));
+        }
+        for face in &faces {
+            assert!(Span::raw(face.clone()).width() < CHAT_IDENTITY_WIDTH);
+        }
     }
     #[test]
     fn coding_timeline_has_no_chat_roles_and_retains_unknown_events() {

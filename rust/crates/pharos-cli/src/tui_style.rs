@@ -22,6 +22,7 @@ struct Colors {
     reasoning: Color,
     error: Color,
     user: Color,
+    pink: Color,
 }
 impl Colors {
     fn catppuccin(palette: catppuccin::FlavorColors) -> Self {
@@ -37,6 +38,7 @@ impl Colors {
             reasoning: rgb(palette.mauve),
             error: rgb(palette.red),
             user: rgb(palette.lavender),
+            pink: rgb(palette.pink),
         }
     }
     fn nord() -> Self {
@@ -53,6 +55,7 @@ impl Colors {
             reasoning: Color::Rgb(180, 142, 173),
             error: Color::Rgb(191, 97, 106),
             user: Color::Rgb(143, 188, 187),
+            pink: Color::Rgb(180, 142, 173),
         }
     }
     const fn terminal() -> Self {
@@ -67,6 +70,7 @@ impl Colors {
             reasoning: Color::Magenta,
             error: Color::Red,
             user: Color::Cyan,
+            pink: Color::Magenta,
         }
     }
 }
@@ -132,6 +136,17 @@ pub(crate) fn user() -> Style {
     Style::default()
         .fg(COLORS.with(|c| c.get().user))
         .add_modifier(Modifier::BOLD)
+}
+
+pub(crate) fn chat_agent(identity: u32) -> Style {
+    COLORS.with(|colors| {
+        let c = colors.get();
+        Style::default().fg(match identity % 3 {
+            0 => c.pink,
+            1 => c.reasoning,
+            _ => c.accent,
+        })
+    })
 }
 
 /// Semantic code colours reuse the currently selected TUI palette.
