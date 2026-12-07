@@ -120,7 +120,41 @@ fn http_with_host(
         Some(b) => req.send_json(b),
         None => req.call(),
     }
-    .map_err(|_| "request failed or outcome uncertain")?;
+    .map_err(|error| {
+        #[cfg(debug_assertions)]
+        {
+            let endpoint = if url.path() == "/api/v1/node/hitl/bridge" { "owner" }
+                else if url.path().ends_with("/nodes/me/hitl/read/claim") { "server_read_claim" }
+                else if url.path().contains("/nodes/me/hitl/read/") && url.path().ends_with("/response") { "server_read_response" }
+                else if url.path().ends_with("/nodes/me/hitl/claim") { "server_command_claim" }
+                else { "server_other" };
+            match &error {
+                ureq::Error::Status(code, _) => eprintln!("fixture_http_failure endpoint={endpoint} status={code}"),
+                ureq::Error::Transport(transport) => {
+                    use std::error::Error as _;
+                    let mut source = transport.source();
+                    let mut errno = None;
+                    while let Some(err) = source {
+                        if let Some(io) = err.downcast_ref::<std::io::Error>() { errno = io.raw_os_error(); }
+                        source = err.source();
+                    }
+                    let kind = match transport.kind() {
+                        ureq::ErrorKind::InvalidUrl => "InvalidUrl", ureq::ErrorKind::UnknownScheme => "UnknownScheme",
+                        ureq::ErrorKind::Dns => "Dns", ureq::ErrorKind::InsecureRequestHttpsOnly => "InsecureRequestHttpsOnly",
+                        ureq::ErrorKind::ConnectionFailed => "ConnectionFailed", ureq::ErrorKind::TooManyRedirects => "TooManyRedirects",
+                        ureq::ErrorKind::BadStatus => "BadStatus", ureq::ErrorKind::BadHeader => "BadHeader",
+                        ureq::ErrorKind::Io => "Io", ureq::ErrorKind::InvalidProxyUrl => "InvalidProxyUrl",
+                        ureq::ErrorKind::ProxyConnect => "ProxyConnect", ureq::ErrorKind::ProxyUnauthorized => "ProxyUnauthorized",
+                        ureq::ErrorKind::HTTP => "HTTP", _ => "Other",
+                    };
+                    eprintln!("fixture_http_failure endpoint={endpoint} transport={kind} errno={}", errno.unwrap_or(0));
+                }
+            }
+        }
+        #[cfg(not(debug_assertions))]
+        let _ = error;
+        "request failed or outcome uncertain"
+    })?;
     let mut bytes = Vec::new();
     response
         .into_reader()

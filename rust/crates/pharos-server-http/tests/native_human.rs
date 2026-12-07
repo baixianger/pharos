@@ -4073,6 +4073,34 @@ fn diagnostic_node_route(path: &str) -> &'static str {
     else if path.contains("/nodes/me/hitl/") { "node_command" }
     else { "other" }
 }
+// Only fixed labels and parsed numeric values may leave private worker logs.
+fn safe_http_diagnostic(line: &str) -> Option<String> {
+    let mut fields = line.split(' ');
+    if fields.next()? != "fixture_http_failure" { return None; }
+    let endpoint = match fields.next()? { "endpoint=owner" => "owner", "endpoint=server_read_claim" => "server_read_claim", "endpoint=server_read_response" => "server_read_response", "endpoint=server_command_claim" => "server_command_claim", "endpoint=server_other" => "server_other", _ => return None };
+    let kind = fields.next()?;
+    let detail = if let Some(value) = kind.strip_prefix("status=") {
+        let status: u16 = value.parse().ok()?;
+        if !(100..=599).contains(&status) { return None; }
+        format!("status={status}")
+    } else {
+        let transport = match kind.strip_prefix("transport=")? {
+            "InvalidUrl" | "UnknownScheme" | "Dns" | "InsecureRequestHttpsOnly" | "ConnectionFailed" | "TooManyRedirects" | "BadStatus" | "BadHeader" | "Io" | "InvalidProxyUrl" | "ProxyConnect" | "ProxyUnauthorized" | "HTTP" | "Other" => kind.strip_prefix("transport=")?,
+            _ => return None,
+        };
+        let errno: i32 = fields.next()?.strip_prefix("errno=")?.parse().ok()?;
+        format!("transport={transport} errno={errno}")
+    };
+    if fields.next().is_some() { return None; }
+    Some(format!("fixture_http_failure endpoint={endpoint} {detail}"))
+}
+#[test]
+fn http_diagnostic_rejects_untrusted_details() {
+    assert!(safe_http_diagnostic("fixture_http_failure endpoint=owner transport=Io errno=0").is_some());
+    assert!(safe_http_diagnostic("fixture_http_failure endpoint=server_command_claim status=503").is_some());
+    assert!(safe_http_diagnostic("fixture_http_failure endpoint=owner status=503 secret").is_none());
+    assert!(safe_http_diagnostic("fixture_http_failure endpoint=owner transport=secret errno=0").is_none());
+}
 #[test]
 fn diagnostic_node_route_never_returns_input() {
     assert_eq!(diagnostic_node_route("/sensitive-token"), "other");
@@ -4297,9 +4325,13 @@ async fn native_structured_durable_typed_node_extended() {
         eprintln!("fixture_worker_phase={phase}");
         let mut child = spawn_worker(cli, device, grant, owner, token, journal, log);
         let status = wait(&mut child, 45);
+        let mut raw = String::new();
+        let read_log = fs::File::open(log).and_then(|f| f.take(8192).read_to_string(&mut raw));
+        for line in raw.lines().filter_map(safe_http_diagnostic) {
+            eprintln!("{line}");
+        }
         if !status.success() {
-            let mut raw = String::new();
-            let class = match fs::File::open(log).and_then(|f| f.take(8192).read_to_string(&mut raw)) {
+            let class = match read_log {
                 Ok(_) => raw.lines().map(category).find(|c| *c != "unknown").unwrap_or("unknown"),
                 Err(_) => "unknown",
             };
@@ -4431,7 +4463,7 @@ async fn native_structured_durable_typed_node_extended() {
             ).layer(axum::middleware::from_fn(|request: axum::extract::Request, next: axum::middleware::Next| async move {
                 let class=diagnostic_node_route(request.uri().path());
                 let response=next.run(request).await;
-                if class != "other" { eprintln!("fixture_server_http endpoint={class} status={}", response.status().as_u16()); }
+                eprintln!("fixture_server_http endpoint={class} status={}", response.status().as_u16());
                 response
             })),
         )
