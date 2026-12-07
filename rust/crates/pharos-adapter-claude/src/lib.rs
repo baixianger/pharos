@@ -1612,3 +1612,29 @@ for line in sys.stdin:
         );
     }
 }
+
+
+/// Provider-owned discovery layout for this vendor's session store.
+    pub fn discovery_spec() -> pharos_agent_session::DiscoverySourceSpec {
+        pharos_agent_session::DiscoverySourceSpec {
+            agent: "claude",
+            rel_dirs: &[".claude/projects"],
+            extensions: &["jsonl"],
+            max_depth: 3,
+            env_dir: Some(("CLAUDE_CONFIG_DIR", "projects")),
+            path_filter: None,
+        }
+    }
+
+#[cfg(test)]
+mod discovery_spec_tests {
+    #[test]
+    fn claude_layout_is_unchanged() {
+        let spec = super::discovery_spec();
+        assert_eq!(spec.agent, "claude");
+        assert_eq!(spec.rel_dirs, [".claude/projects"].as_slice());
+        assert_eq!(spec.extensions, ["jsonl"].as_slice());
+        assert_eq!(spec.max_depth, 3);
+        assert_eq!(spec.env_dir, Some(("CLAUDE_CONFIG_DIR", "projects")));
+    }
+}

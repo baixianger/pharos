@@ -1,6 +1,7 @@
 //! Provider-neutral contracts used by Pharos Session adapters.
 
 pub mod delivery;
+pub mod discovery;
 pub mod ephemeral;
 pub mod error;
 mod process_identity;
@@ -15,6 +16,7 @@ pub fn request_fingerprint(text: &str) -> String {
 }
 
 pub use delivery::{DeliveryDispatchResult, DeliveryJob, DeliveryWorker, format_delivery_prompt};
+pub use discovery::DiscoverySourceSpec;
 pub use ephemeral::{
     ApprovalHandle, ClaimedEphemeralRun, ClaudeEphemeral, CodexEphemeral, CursorEphemeral,
     DispatchEphemeralRequest, EPHEMERAL_OPERATION, EphemeralBrief, EphemeralBriefWire,

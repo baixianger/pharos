@@ -40,3 +40,29 @@ pub use pharos_agent_session::{
     PromptMode, SessionAdapter, StartSessionRequest, StartedSession, StartedTurn, TurnOutcome,
     TurnStatus, format_delivery_prompt,
 };
+
+
+/// Provider-owned discovery layout for this vendor's session store.
+    pub fn discovery_spec() -> pharos_agent_session::DiscoverySourceSpec {
+        pharos_agent_session::DiscoverySourceSpec {
+            agent: "dsh",
+            rel_dirs: &[".dsh/sessions"],
+            extensions: &["jsonl", "json"],
+            max_depth: 3,
+            env_dir: Some(("DSH_HOME", "sessions")),
+            path_filter: None,
+        }
+    }
+
+#[cfg(test)]
+mod discovery_spec_tests {
+    #[test]
+    fn dsh_layout_is_unchanged() {
+        let spec = super::discovery_spec();
+        assert_eq!(spec.agent, "dsh");
+        assert_eq!(spec.rel_dirs, [".dsh/sessions"].as_slice());
+        assert_eq!(spec.extensions, ["jsonl", "json"].as_slice());
+        assert_eq!(spec.max_depth, 3);
+        assert_eq!(spec.env_dir, Some(("DSH_HOME", "sessions")));
+    }
+}
