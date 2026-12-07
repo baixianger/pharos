@@ -456,6 +456,7 @@ jobs:
           printf 'RUST_ICU_MAJOR_VERSION_NUMBER=79\nRUST_ICU_LINK_SEARCH_DIR=%s/lib\n' "$icu_prefix" >> "$GITHUB_ENV"
 
       - name: Verify native mesh pairing and activation cleanup
+        id: native_pairing
         run: |
           set -o pipefail
           cargo test --locked --manifest-path rust/Cargo.toml -p pharos-cli --test pairing_live -- --list > "$RUNNER_TEMP/native-pairing-tests.txt"
@@ -470,6 +471,12 @@ jobs:
           fi
           exit "$pairing_status"
 
+      - name: Diagnose Bonjour privilege boundary
+        if: ${{ !cancelled() && steps.native_pairing.outcome == 'failure' && steps.native_fixture_icu.outcome == 'success' }}
+        run: |
+          python3 -m unittest discover -s Tests/Deployment -p test_ci_bonjour_privilege_probe.py -v
+          python3 Scripts/ci_bonjour_privilege_probe.py "$RUNNER_TEMP/native-bonjour-privilege.json"
+
       - name: Preserve native pairing result
         if: always()
         uses: actions/upload-artifact@v4
@@ -478,6 +485,7 @@ jobs:
           path: |
             ${{ runner.temp }}/native-pairing.log
             ${{ runner.temp }}/native-bonjour-isolated.log
+            ${{ runner.temp }}/native-bonjour-privilege.json
           if-no-files-found: ignore
 
       - name: Native typed Node joint gate
