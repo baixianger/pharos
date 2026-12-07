@@ -37,6 +37,8 @@ use crate::state::AppState;
 
 /// Default TTL for cached per-host agent presence probes (P8).
 pub const AGENT_CACHE_TTL: Duration = Duration::from_secs(60);
+// Refresh before the API labels a sample stale after 60 seconds.
+const SYSTEM_METRICS_CACHE_TTL: Duration = Duration::from_secs(45);
 /// Hard cap for one single-level directory listing response (P9).
 pub const MAX_FS_ENTRIES: usize = 1_000;
 /// Process-local routing alias; production descriptors use the mesh device ID.
@@ -48,6 +50,12 @@ struct CachedPresence {
     agents: Vec<AgentPresence>,
 }
 
+#[derive(Clone)]
+struct CachedMetrics {
+    collected_at: Instant,
+    metrics: MachineSystemMetrics,
+}
+
 /// Thread-safe registry of known hosts, cached agent presence snapshots,
 /// incremental session discovery, and per-machine usage computation.
 pub struct HostRegistry {
@@ -56,7 +64,8 @@ pub struct HostRegistry {
     cache: RwLock<HashMap<String, CachedPresence>>,
     overrides: RwLock<HashMap<String, Vec<AgentPresence>>>,
     usage_overrides: RwLock<HashMap<String, Vec<MachineProviderUsage>>>,
-    system_metrics_cache: RwLock<HashMap<String, MachineSystemMetrics>>,
+    system_metrics_cache: RwLock<HashMap<String, CachedMetrics>>,
+    system_metrics_sample_lock: tokio::sync::Mutex<()>,
     usage_inventory_cache: RwLock<Option<(Instant, DiscoveryScanResult)>>,
     discovery_root: RwLock<Option<PathBuf>>,
     lifecycle: Arc<LifecycleStore>,
@@ -117,6 +126,7 @@ impl HostRegistry {
             overrides: RwLock::new(HashMap::new()),
             usage_overrides: RwLock::new(HashMap::new()),
             system_metrics_cache: RwLock::new(HashMap::new()),
+            system_metrics_sample_lock: tokio::sync::Mutex::new(()),
             usage_inventory_cache: RwLock::new(None),
             discovery_root: RwLock::new(None),
             lifecycle: Arc::new(
@@ -168,6 +178,7 @@ impl HostRegistry {
             overrides: RwLock::new(HashMap::new()),
             usage_overrides: RwLock::new(HashMap::new()),
             system_metrics_cache: RwLock::new(HashMap::new()),
+            system_metrics_sample_lock: tokio::sync::Mutex::new(()),
             usage_inventory_cache: RwLock::new(None),
             discovery_root: RwLock::new(None),
             lifecycle,
@@ -1120,6 +1131,9 @@ pub(crate) async fn read_machine_usage(
     let has_usage_file = custom_root
         .as_ref()
         .is_some_and(|root| root.join(".pharos/usage.json").exists());
+    // Serialize the short local sample and recheck after acquiring the lock:
+    // concurrent clients share one refresh and do not spawn duplicate probes.
+    let _sample_guard = state.hosts.system_metrics_sample_lock.lock().await;
     let cached_metrics =
         if descriptor.is_this_host && descriptor.reachable && !refresh && !has_usage_file {
             state
@@ -1127,7 +1141,12 @@ pub(crate) async fn read_machine_usage(
                 .system_metrics_cache
                 .read()
                 .ok()
-                .and_then(|guard| guard.get(&host_id).cloned())
+                .and_then(|guard| {
+                    guard
+                        .get(&host_id)
+                        .filter(|sample| sample.collected_at.elapsed() < SYSTEM_METRICS_CACHE_TTL)
+                        .map(|sample| sample.metrics.clone())
+                })
         } else {
             None
         };
@@ -1145,13 +1164,20 @@ pub(crate) async fn read_machine_usage(
                     ))
                 })?;
         if let Ok(mut guard) = state.hosts.system_metrics_cache.write() {
-            guard.insert(host_id.clone(), sampled.clone());
+            guard.insert(
+                host_id.clone(),
+                CachedMetrics {
+                    collected_at: Instant::now(),
+                    metrics: sampled.clone(),
+                },
+            );
         }
         Some(sampled)
     } else {
         None
     };
 
+    drop(_sample_guard);
     let mut snapshot = build_machine_usage(
         &descriptor,
         &agents,
@@ -1986,18 +2012,21 @@ branch refs/heads/feat/p9
             let mut guard = hosts.system_metrics_cache.write().unwrap();
             guard.insert(
                 LOCAL_HOST_ID.to_string(),
-                MachineSystemMetrics {
-                    observation: None,
-                    cpu_percent: Some(12.5),
-                    cpu_sample_window_ms: Some(250),
-                    gpu_percent: None,
-                    memory_used_bytes: Some(4 * 1024 * 1024 * 1024),
-                    memory_total_bytes: Some(16 * 1024 * 1024 * 1024),
-                    memory_percent: Some(25.0),
-                    disk_used_bytes: Some(100 * 1024 * 1024 * 1024),
-                    disk_total_bytes: Some(500 * 1024 * 1024 * 1024),
-                    disk_percent: Some(20.0),
-                    sampled_at: Some("2000-01-01T00:00:00Z".into()),
+                CachedMetrics {
+                    collected_at: Instant::now(),
+                    metrics: MachineSystemMetrics {
+                        observation: None,
+                        cpu_percent: Some(12.5),
+                        cpu_sample_window_ms: Some(250),
+                        gpu_percent: None,
+                        memory_used_bytes: Some(4 * 1024 * 1024 * 1024),
+                        memory_total_bytes: Some(16 * 1024 * 1024 * 1024),
+                        memory_percent: Some(25.0),
+                        disk_used_bytes: Some(100 * 1024 * 1024 * 1024),
+                        disk_total_bytes: Some(500 * 1024 * 1024 * 1024),
+                        disk_percent: Some(20.0),
+                        sampled_at: Some("2000-01-01T00:00:00Z".into()),
+                    },
                 },
             );
         }
@@ -2015,6 +2044,35 @@ branch refs/heads/feat/p9
         let cached = passive.system_metrics.expect("cached system_metrics");
         assert_eq!(cached.sampled_at.as_deref(), Some("2000-01-01T00:00:00Z"));
         assert_eq!(cached.cpu_percent, Some(12.5));
+
+        // Aging the monotonic cache makes an ordinary read resample; no wall-clock
+        // adjustment or provider quota refresh is needed.
+        hosts
+            .system_metrics_cache
+            .write()
+            .unwrap()
+            .get_mut(LOCAL_HOST_ID)
+            .unwrap()
+            .collected_at = Instant::now() - SYSTEM_METRICS_CACHE_TTL - Duration::from_secs(1);
+        let Json(expired) = get_machine_usage(
+            State(state.clone()),
+            AxumPath(LOCAL_HOST_ID.into()),
+            Query(AgentsQuery { refresh: None }),
+        )
+        .await
+        .unwrap();
+        assert_ne!(
+            expired.system_metrics.unwrap().sampled_at.as_deref(),
+            Some("2000-01-01T00:00:00Z")
+        );
+        // Install the old fixture again to prove explicit refresh also bypasses a fresh cache.
+        hosts.system_metrics_cache.write().unwrap().insert(
+            LOCAL_HOST_ID.into(),
+            CachedMetrics {
+                collected_at: Instant::now(),
+                metrics: cached,
+            },
+        );
 
         // Explicit ?refresh=1 resamples hardware metrics and updates the cache.
         let Json(refreshed) = get_machine_usage(
@@ -2035,6 +2093,6 @@ branch refs/heads/feat/p9
             .get(LOCAL_HOST_ID)
             .cloned()
             .expect("cache updated");
-        assert_eq!(stored.sampled_at, fresh.sampled_at);
+        assert_eq!(stored.metrics.sampled_at, fresh.sampled_at);
     }
 }

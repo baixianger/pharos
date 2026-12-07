@@ -459,6 +459,7 @@ mod tests {
             searching: false,
             body: String::new(),
             machine_usage: None,
+            usage_sequence: 0, usage_inflight: None, usage_epoch: 0, usage_visible: false, usage_manual_pending: false, usage_next_refresh: std::time::Instant::now(),
             machine_body: (0..40).map(|i| format!("Line {i}\n")).collect(),
             generation: 0,
             scroll: 7,
@@ -598,6 +599,42 @@ mod tests {
         view.update(); assert!(!view.pending_send && view.draft.is_empty());
         assert!(view.pending_status.contains("Queued")); assert!(!view.pending_status.contains("complete"));
     }
+    #[test]
+    fn visible_machine_statistics_poll_is_bounded_and_scope_safe() {
+        let (mut view, commands, replies, _) = test_view();
+        view.machine = true; view.machine_sessions = false;
+        let now = std::time::Instant::now();
+        view.usage_next_refresh = now;
+        view.refresh_machine_at(false, now); assert!(commands.try_recv().is_err());
+        view.refresh_machine_at(true, now);
+        let seq = match commands.try_recv().unwrap() { Command::Usage(seq, false) => seq, _ => panic!("expected passive usage") };
+        view.refresh_machine_at(true, now + std::time::Duration::from_secs(60)); assert!(commands.try_recv().is_err());
+        view.request_local_usage(true); assert!(commands.try_recv().is_err());
+        replies.send(Reply::Usage(seq, Err("offline".into()))).unwrap(); view.update();
+        let manual = match commands.try_recv().unwrap() { Command::Usage(seq, true) => seq, _ => panic!("expected deferred manual refresh") };
+        view.select_sessions();
+        replies.send(Reply::Usage(manual, Err("obsolete".into()))).unwrap(); view.update();
+        assert!(!view.machine_body.contains("obsolete"));
+        view.machine = true; view.machine_sessions = true;
+        view.refresh_machine_at(true, now + std::time::Duration::from_secs(100));
+        assert!(!matches!(commands.try_recv(), Ok(Command::Usage(..))));
+    }
+
+    #[test]
+    fn manual_refresh_after_scope_change_is_not_lost() {
+        let (mut view, commands, replies, _) = test_view();
+        view.machine = true;
+        view.request_local_usage(false);
+        let old = match commands.try_recv().unwrap() { Command::Usage(seq, false) => seq, _ => panic!("expected passive usage") };
+        view.invalidate_local_usage();
+        view.request_local_usage(true);
+        assert!(commands.try_recv().is_err());
+        replies.send(Reply::Usage(old, Err("obsolete".into()))).unwrap();
+        view.update();
+        assert!(!view.machine_body.contains("obsolete"));
+        assert!(matches!(commands.try_recv(), Ok(Command::Usage(_, true))));
+    }
+
     #[test]
     fn visible_local_history_refreshes_readonly_single_flight_and_keeps_draft() {
         let (mut view, commands, replies, _) = test_view();
@@ -846,7 +883,7 @@ mod tests {
     }
     #[test]
     fn machine_mouse_scroll_and_refresh_use_machine_state() {
-        let (mut view, commands, _, lan_tx) = test_view();
+        let (mut view, commands, replies, lan_tx) = test_view();
         let backend = ratatui::backend::TestBackend::new(40, 8);
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
         terminal.draw(|f| view.draw(f, f.area())).unwrap();
@@ -878,6 +915,10 @@ mod tests {
         view.handle(&Event::Key(crossterm::event::KeyEvent::new(KeyCode::Char('o'), KeyModifiers::NONE)));
         assert!(view.machine && !view.machine_sessions);
         while commands.try_recv().is_ok() {}
+        if let Some((seq, _)) = view.usage_inflight {
+            replies.send(Reply::Usage(seq, Err("offline".into()))).unwrap();
+            view.update();
+        }
         view.machine_usage = Some(vec![crate::tui_machine::UsageRow::Metric { label: "CPU".into(), ratio: 0.42, value: "42.0%".into() }]);
         terminal.draw(|f| view.draw(f, f.area())).unwrap();
         let shown: String = terminal.backend().buffer().content().iter().map(|cell| cell.symbol()).collect();
@@ -1103,6 +1144,12 @@ pub(crate) struct LocalView {
     body: String,
     machine_body: String,
     machine_usage: Option<Vec<crate::tui_machine::UsageRow>>,
+    usage_sequence: u64,
+    usage_inflight: Option<(u64, u64)>,
+    usage_epoch: u64,
+    usage_visible: bool,
+    usage_manual_pending: bool,
+    usage_next_refresh: std::time::Instant,
     generation: u64,
     scroll: u16,
     list: ListState,
@@ -1298,6 +1345,7 @@ impl LocalView {
             body: "Loading local Node…".into(),
             machine_body: "Loading local Machine…".into(),
             machine_usage: None,
+            usage_sequence: 0, usage_inflight: None, usage_epoch: 0, usage_visible: false, usage_manual_pending: false, usage_next_refresh: std::time::Instant::now(),
             generation: 0,
             scroll: 0,
             list: ListState::default(),
@@ -1589,6 +1637,7 @@ impl LocalView {
     }
     fn pick(&mut self, index: usize) {
         if !self.draft.is_empty() || self.pending_send { self.pending_status = "Finish or inspect Session draft first".into(); return; }
+        self.invalidate_local_usage();
         self.picker_offset = 0;
         let server_start = 1 + self.lan_peers.len();
         if index >= server_start + self.nodes.len() {
@@ -1628,7 +1677,7 @@ impl LocalView {
             self.set_route(MachineRoute::Local);
             let _ = self.work.send(Command::Inventory(self.generation));
             if self.machine {
-                let _ = self.work.send(Command::Usage(self.generation, false));
+                self.request_local_usage(false);
             }
         } else if index < server_start {
             let id = self.lan_peers[index - 1].clone();
@@ -1658,6 +1707,7 @@ impl LocalView {
         }
     }
     pub(crate) fn select_machine(&mut self) {
+        self.invalidate_local_usage();
         self.machine_sessions = false;
         self.machine = true;
         // Presentation changes retain the selected Session request generation.
@@ -1669,16 +1719,18 @@ impl LocalView {
         } else if let Some(id) = &self.remote {
             self.action = Some(LocalAction::Usage(id.clone(), false, self.generation));
         } else {
-            let _ = self.work.send(Command::Usage(self.generation, false));
+            self.request_local_usage(false);
         }
     }
     pub(crate) fn select_sessions(&mut self) {
+        self.invalidate_local_usage();
         self.query.clear();
         self.searching = false;
         self.machine_sessions = false;
         self.load_sessions();
     }
     pub(crate) fn open_machine_sessions(&mut self) {
+        self.invalidate_local_usage();
         self.machine_sessions = true;
         self.load_sessions();
         self.machine = true;
@@ -1783,6 +1835,36 @@ impl LocalView {
                 let _ = self.work.send(Command::DeliveryOptions(self.generation, row.id.clone()));
                 let _ = self.work.send(Command::Config(self.generation, row.id.clone()));
             }
+        }
+    }
+    fn request_local_usage(&mut self, refresh: bool) {
+        if self.usage_inflight.is_some() {
+            self.usage_manual_pending |= refresh;
+            return;
+        }
+        self.usage_sequence = self.usage_sequence.wrapping_add(1);
+        let sequence = self.usage_sequence;
+        if self.work.send(Command::Usage(sequence, refresh)).is_ok() {
+            self.usage_inflight = Some((sequence, self.usage_epoch));
+            self.usage_next_refresh = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        }
+    }
+    fn invalidate_local_usage(&mut self) {
+        self.usage_epoch = self.usage_epoch.wrapping_add(1);
+        self.usage_manual_pending = false;
+        self.usage_next_refresh = std::time::Instant::now();
+    }
+    pub(crate) fn refresh_machine_if_due(&mut self, visible: bool) {
+        if self.usage_visible && !visible { self.invalidate_local_usage(); }
+        self.usage_visible = visible;
+        self.refresh_machine_at(visible, std::time::Instant::now());
+    }
+    fn refresh_machine_at(&mut self, visible: bool, now: std::time::Instant) {
+        if visible && self.machine && !self.machine_sessions && !self.picker && !self.create.visible && !self.options.open && !self.diagnostic_open
+            && self.route == MachineRoute::Local && self.usage_inflight.is_none()
+            && now >= self.usage_next_refresh {
+            self.request_local_usage(false);
+            self.usage_next_refresh = now + std::time::Duration::from_secs(15);
         }
     }
     /// Re-read only the visible local transcript; this never attaches or resumes a writer.
@@ -1968,17 +2050,21 @@ impl LocalView {
                     self.identity_match = None;
                     self.body = format!("Local Node unavailable: {}", self.error_info(&e))
                 }
-                Reply::Usage(g, Ok((host, usage)))
-                    if self.route == MachineRoute::Local && self.generation == g =>
-                {
-                    let name = host["displayName"].as_str().unwrap_or("Local machine");
-                    self.set_usage(crate::tui_machine::usage_rows(name, &usage), "Usage unavailable");
-                }
-                Reply::Usage(g, Err(e))
-                    if self.route == MachineRoute::Local && self.generation == g =>
-                {
-                    self.machine_usage = None;
-                    self.machine_body = format!("Usage unavailable: {}", self.error_info(&e))
+                Reply::Usage(sequence, result) if self.usage_inflight.is_some_and(|(active, _)| active == sequence) => {
+                    let current_scope = self.usage_inflight.take().is_some_and(|(_, epoch)| epoch == self.usage_epoch);
+                    if current_scope && self.route == MachineRoute::Local && self.machine && !self.machine_sessions {
+                        match result {
+                            Ok((host, usage)) => {
+                                let name = host["displayName"].as_str().unwrap_or("Local machine");
+                                self.set_usage(crate::tui_machine::usage_rows(name, &usage), "Usage unavailable");
+                            },
+                            Err(e) => { self.machine_usage = None; self.machine_body = format!("Usage unavailable: {}", self.error_info(&e)); }
+                        }
+                    }
+                    let pending = std::mem::take(&mut self.usage_manual_pending);
+                    if pending && self.route == MachineRoute::Local && self.machine && !self.machine_sessions {
+                        self.request_local_usage(true);
+                    }
                 }
                 Reply::QueueCheck(g,result) if g == self.generation => { self.pending_status=match result { Ok(v) if v["state"]=="queued" => "Receipt: queued · execution unknown".into(), Ok(_) => "Receipt: outcome unknown".into(), Err(e)=>self.error_info(&e) }; }
                 Reply::Queued(g, result) if g == self.generation => { match result { Ok((rows,total))=>{self.queued_records=rows;self.queued_total=total}, Err(e)=>self.pending_status=self.error_info(&e) } }
@@ -2300,7 +2386,7 @@ impl LocalView {
                         self.generation += 1;
                         self.action = Some(LocalAction::Usage(id.clone(), true, self.generation));
                     } else {
-                        let _ = self.work.send(Command::Usage(self.generation, true));
+                        self.request_local_usage(true);
                     }
                 }
                 MouseEventKind::ScrollUp if self.machine && self.history_rect.contains(pos) => {
@@ -2442,7 +2528,7 @@ impl LocalView {
                     self.generation += 1;
                     self.action = Some(LocalAction::Usage(id.clone(), true, self.generation));
                 } else {
-                    let _ = self.work.send(Command::Usage(self.generation, true));
+                    self.request_local_usage(true);
                 }
             }
             KeyCode::Char('r') if matches!(self.route, MachineRoute::Lan(_)) => {
