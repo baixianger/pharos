@@ -8,6 +8,7 @@
 pub mod codex;
 pub mod delivery;
 pub mod error;
+pub mod external_queue;
 pub mod history;
 pub mod reply;
 pub mod resolve;
@@ -22,6 +23,7 @@ pub use codex::{
 };
 pub use delivery::{DeliveryDispatchResult, DeliveryJob, DeliveryWorker, format_delivery_prompt};
 pub use error::AdapterError;
+pub use external_queue::{CodexSourceIdentity, codex_home};
 pub use reply::{ReplyInspection, assistant_reply_text, final_answer_text, inspect_turn_reply};
 pub use session::{
     InterruptOutcome, PromptMode, SessionAdapter, StartSessionRequest, StartedSession, StartedTurn,
