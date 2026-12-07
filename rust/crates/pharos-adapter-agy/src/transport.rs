@@ -175,12 +175,13 @@ impl AcpTransport {
             "initialize",
             json!({
                 "protocolVersion": 1,
-                "clientCapabilities": {
-                    "fs": {"readTextFile": true, "writeTextFile": true}
-                },
+                "clientCapabilities": {},
                 "clientInfo": {"name": "pharos", "version": "0.1.0"}
             }),
         )?;
+        if result.get("protocolVersion").and_then(Value::as_u64) != Some(1) {
+            return Err(AdapterError::new("AGY did not negotiate ACP protocol version 1"));
+        }
         self.initialize_result = Some(result);
         self.notify("initialized", json!({}))?;
         Ok(())
@@ -190,6 +191,58 @@ impl AcpTransport {
     /// handshake completed. Additive accessor for surface ingestion.
     pub fn initialize_result(&self) -> Option<&Value> {
         self.initialize_result.as_ref()
+    }
+
+    pub fn supports_restore(&self) -> bool {
+        self.supports_load() || self.supports_resume()
+    }
+
+    fn supports_load(&self) -> bool {
+        self.initialize_result.as_ref().and_then(|v| v.pointer("/agentCapabilities/loadSession"))
+            .and_then(Value::as_bool) == Some(true)
+    }
+
+    fn supports_resume(&self) -> bool {
+        self.initialize_result.as_ref().and_then(|v| v.pointer("/agentCapabilities/sessionCapabilities/resume"))
+            .is_some_and(Value::is_object)
+    }
+
+    pub fn restore_session(&mut self, params: Value) -> Result<Value, AdapterError> {
+        if self.supports_load() {
+            match self.request("session/load", params.clone()) {
+                Err(error) if self.supports_resume()
+                    && (error.message.contains("-32601") || error.message.to_ascii_lowercase().contains("method not found")) => {
+                        self.request("session/resume", params)
+                    }
+                result => result,
+            }
+        } else if self.supports_resume() {
+            self.request("session/resume", params)
+        } else {
+            Err(AdapterError::new("AGY did not advertise session restoration")
+                .with_code("unsupportedOperation").with_pre_send(true))
+        }
+    }
+
+    fn reject_unsupported_requests(&mut self) -> Result<(), AdapterError> {
+        let unsupported = {
+            let mut state = self.shared.lock().map_err(|_| AdapterError::new("agy shared lock poisoned"))?;
+            let mut unsupported = Vec::new();
+            state.notifications.retain(|message| {
+                let request = message.get("id").is_some() && message.get("method").is_some()
+                    && message.get("result").is_none() && message.get("error").is_none();
+                if request && message["method"] != "session/request_permission" {
+                    unsupported.push(message["id"].clone());
+                    false
+                } else { true }
+            });
+            unsupported
+        };
+        for id in unsupported {
+            self.write_json(&json!({"jsonrpc":"2.0", "id":id,
+                "error":{"code":-32601,"message":"Method not found"}}))?;
+        }
+        Ok(())
     }
 
     fn alloc_id(&mut self) -> u64 {
@@ -302,6 +355,7 @@ impl AcpTransport {
     ) -> Result<PromptTerminal, AdapterError> {
         let deadline = Instant::now() + timeout;
         loop {
+            self.reject_unsupported_requests()?;
             {
                 let state = self
                     .shared
@@ -363,6 +417,7 @@ impl AcpTransport {
     fn wait_response(&mut self, id: u64, timeout: Duration) -> Result<Value, AdapterError> {
         let deadline = Instant::now() + timeout;
         loop {
+            self.reject_unsupported_requests()?;
             {
                 let state = self
                     .shared
@@ -402,6 +457,7 @@ impl AcpTransport {
     }
 
     pub fn take_notifications(&mut self) -> Vec<Value> {
+        if self.reject_unsupported_requests().is_err() { self.close(); }
         self.shared
             .lock()
             .map(|mut state| state.notifications.drain(..).collect())
@@ -654,6 +710,55 @@ fn copy_dir_recursive(from: &Path, to: &Path) -> Result<(), AdapterError> {
 #[cfg(test)]
 mod command_tests {
     use super::*;
+
+    #[test]
+    #[cfg(unix)]
+    fn handshake_is_honest_and_rejects_unimplemented_client_requests() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let executable = root.path().join("fake-agy");
+        std::fs::write(&executable, r#"#!/usr/bin/env python3
+import json,sys
+initial=json.loads(sys.stdin.readline())
+assert initial['params']['clientCapabilities'] == {}
+print(json.dumps({'jsonrpc':'2.0','id':initial['id'],'result':{
+ 'protocolVersion':1,'agentCapabilities':{'sessionCapabilities':{'resume':{}}}}}),flush=True)
+assert json.loads(sys.stdin.readline())['method']=='initialized'
+request=json.loads(sys.stdin.readline())
+assert request['method']=='session/resume'
+print(json.dumps({'jsonrpc':'2.0','id':'fs-request','method':'fs/read_text_file','params':{'path':'/unread'}}),flush=True)
+reply=json.loads(sys.stdin.readline())
+assert reply['id']=='fs-request' and reply['error']['code']==-32601
+print(json.dumps({'jsonrpc':'2.0','id':request['id'],'result':{'sessionId':'same-id'}}),flush=True)
+for line in sys.stdin: pass
+"#).unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut transport = AcpTransport::spawn(AcpSpawnOptions { executable, ..Default::default() }).unwrap();
+        assert!(transport.supports_restore());
+        assert!(!transport.supports_load());
+        let result = transport.restore_session(json!({"sessionId":"same-id","cwd":"/repo","mcpServers":[]})).unwrap();
+        assert_eq!(result["sessionId"], "same-id");
+        assert!(transport.take_notifications().is_empty());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn unsupported_protocol_is_rejected_before_initialized() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let executable = root.path().join("fake-v2");
+        std::fs::write(&executable, r#"#!/usr/bin/env python3
+import json,sys
+request=json.loads(sys.stdin.readline())
+print(json.dumps({'jsonrpc':'2.0','id':request['id'],'result':{'protocolVersion':2}}),flush=True)
+assert sys.stdin.readline()==''
+"#).unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let error = match AcpTransport::spawn(AcpSpawnOptions { executable, ..Default::default() }) {
+            Ok(_) => panic!("unsupported protocol must not initialize"), Err(error) => error,
+        };
+        assert!(error.message.contains("protocol version 1"));
+    }
 
     #[test]
     fn acp_catalog_is_session_scoped_and_preserves_notifications() {

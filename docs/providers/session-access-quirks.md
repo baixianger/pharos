@@ -8,6 +8,10 @@ summary: 对照 T3 Code、Orca 与 Pharos 的各 Agent Session 接入方式，�
 
 macOS 客户端 2.0.10 已发布本机历史分页、Session 输入框及 native queue 接线；用户已在本机确认延迟队列送达，跨平台消费、完成状态对账和其他双客户端场景仍需验收。本文是现有实现与参考项目的对照，不是所有厂商已经通过验收的功能承诺。
 
+## 开发树修正（2026-12-07）
+
+Cursor argv 与 Cursor ACP 是不同的恢复入口；历史记录的 transport 不匹配时，在调用厂商前拒绝恢复，不跨存储碰运气。Antigravity ACP 只声明已经实现的客户端能力，不声明文件读写；未实现的反向 RPC 返回 method-not-found。ACP v1 恢复按 initialize 分别公布的 loadSession / sessionCapabilities.resume 选择；未公布则不调用。返回非 v1 协议时关闭连接，不假装兼容。以上为开发源码与离线协议回归；不代表安装版或所有厂商版本已实机验收。
+
 ## 四种操作分别判断
 
 | 操作 | 含义 | 不能由它推断的能力 |
