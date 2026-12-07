@@ -30,6 +30,7 @@ Installation status refreshed 2026-12-06: public local-client release 2.0.8, App
 | LaunchAgents start in a user login domain | Shell setup uses `gui/<uid>`; Homebrew delegates to `brew services`. Background survival and forced reconnect passed; physical logout/login was not exercised. |
 | Publisher signature and Apple notarization are separate from Pharos login | Release Mach-O files require Developer ID Application and Apple Accepted notarization. Shell/JS helpers use package checksums. No `.pkg`/`.dmg` claim. |
 | GUI services do not inherit an interactive shell setup | Persist a usable service PATH. JavaScript quota readers need Node.js; provider CLIs need their own installed binaries and accounts. |
+| Setting a timeout on a closed socket can fail even after the Server handled a request | HITL command/read claim endpoints have no request body in OpenAPI; send them without JSON. Keep JSON on read responses, answers and owner actions. On macOS 27.2 with ureq 2.12.1, a real worker reached TCP CLOSED before setting SO_RCVTIMEO and received EINVAL; Hyper 1.12 can close when a handler drops an unread request body. This mechanism was reproduced locally, but the original CI failure's exact close branch was not traced. Never retry a possibly applied answer to conceal a transport error. |
 
 ## Linux — native service accepted; release pending
 
