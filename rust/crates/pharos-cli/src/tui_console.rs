@@ -200,6 +200,26 @@ struct Entry {
     title: String,
     target: Target,
 }
+/// Replace one Channel's thread rows without moving the highlighted row.
+/// Periodic Channel refresh must not re-point the reader's cursor, and a
+/// Channel that disappeared from the directory is left alone instead of
+/// panicking on a missing row.
+fn splice_threads(entries: &mut Vec<Entry>, channel: &str, threads: Vec<Entry>, selected: &mut usize) {
+    let highlighted = entries.get(*selected).map(|e| e.target.clone());
+    entries.retain(|e| !matches!(&e.target, Target::Thread(c, _) if c == channel));
+    let Some(pos) = entries
+        .iter()
+        .position(|e| e.target == Target::Channel(channel.to_owned()))
+    else {
+        return;
+    };
+    entries.splice(pos + 1..pos + 1, threads);
+    if let Some(target) = highlighted
+        && let Some(index) = entries.iter().position(|e| e.target == target)
+    {
+        *selected = index;
+    }
+}
 fn thread_reply_matches(g: u64, current: u64, channel: &str, active: Option<&Target>) -> bool {
     g == current && matches!(active,Some(Target::Channel(id)) if id==channel)
 }
@@ -651,6 +671,27 @@ impl Client {
 }
 fn should_poll_run(status: Option<&str>) -> bool {
     matches!(status, Some("accepted" | "running" | "waiting" | "blocked"))
+}
+/// Which views get the periodic reload. An Agent keeps following while its run
+/// is live; Channel and Thread have no run stream, so they poll on the same
+/// bounded tick to pick up messages other authors send. A reader who scrolled
+/// back or loaded older pages is never yanked to the bottom, and the caller's
+/// in-flight flag keeps at most one request outstanding.
+fn should_auto_refresh(
+    target: Option<&Target>,
+    cloud_ready: bool,
+    scroll_back: u16,
+    history_extended: bool,
+    run_status: Option<&str>,
+) -> bool {
+    if !cloud_ready || scroll_back > 0 || history_extended {
+        return false;
+    }
+    match target {
+        Some(Target::Agent(_)) => should_poll_run(run_status),
+        Some(Target::Channel(_) | Target::Thread(..)) => true,
+        _ => false,
+    }
 }
 fn observed_timestamp(status: &Value) -> Option<String> {
     status["lastUsage"]["observedAtMs"]
@@ -1453,12 +1494,7 @@ fn run_ui(
                 Reply::Threads(g, channel, Ok(v))
                     if thread_reply_matches(g, generation, &channel, active.as_ref()) =>
                 {
-                    entries.retain(|e| !matches!(&e.target,Target::Thread(c,_) if c==&channel));
-                    let pos = entries
-                        .iter()
-                        .position(|e| e.target == Target::Channel(channel.clone()))
-                        .unwrap();
-                    entries.splice(pos + 1..pos + 1, v);
+                    splice_threads(&mut entries, &channel, v, &mut selected);
                 }
                 Reply::Threads(g, channel, Err(e))
                     if thread_reply_matches(g, generation, &channel, active.as_ref()) =>
@@ -1588,11 +1624,14 @@ fn run_ui(
         }
         if !sending
             && !loading
-            && scroll_back == 0
-            && !history_extended
             && last_refresh.elapsed() >= Duration::from_secs(5)
-            && matches!(active, Some(Target::Agent(_)))
-            && should_poll_run(run_status.as_deref())
+            && should_auto_refresh(
+                active.as_ref(),
+                cloud_ready,
+                scroll_back,
+                history_extended,
+                run_status.as_deref(),
+            )
         {
             if let Some(target) = active.clone() {
                 loading = true;
@@ -2766,6 +2805,44 @@ mod tests {
         super::push_cloud_notice(&mut lines, "Refresh failed · showing last messages");
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0], "Refresh failed · showing last messages");
+    }
+    #[test]
+    fn channel_and_thread_views_auto_refresh_while_agent_runs_only_when_live() {
+        let channel = Target::Channel("c".into());
+        let thread = Target::Thread("c".into(), "t".into());
+        let agent = Target::Agent("c".into());
+        assert!(super::should_auto_refresh(Some(&channel), true, 0, false, None));
+        assert!(super::should_auto_refresh(Some(&thread), true, 0, false, None));
+        assert!(super::should_auto_refresh(Some(&agent), true, 0, false, Some("running")));
+        assert!(!super::should_auto_refresh(Some(&agent), true, 0, false, Some("completed")));
+        assert!(!super::should_auto_refresh(Some(&channel), false, 0, false, None));
+        assert!(!super::should_auto_refresh(Some(&channel), true, 3, false, None));
+        assert!(!super::should_auto_refresh(Some(&channel), true, 0, true, None));
+        assert!(!super::should_auto_refresh(None, true, 0, false, None));
+    }
+    #[test]
+    fn thread_refresh_keeps_the_highlighted_entry() {
+        let thread = |id: &str| Entry {
+            title: id.into(),
+            target: Target::Thread("c".into(), id.into()),
+        };
+        let mut entries = vec![
+            Entry { title: "chan".into(), target: Target::Channel("c".into()) },
+            thread("t1"),
+            Entry { title: "agent".into(), target: Target::Agent("a".into()) },
+        ];
+        let mut selected = 2;
+        super::splice_threads(&mut entries, "c", vec![thread("t1"), thread("t2")], &mut selected);
+        assert_eq!(entries.len(), 4);
+        assert_eq!(entries[selected].target, Target::Agent("a".into()));
+    }
+    #[test]
+    fn thread_refresh_for_a_missing_channel_is_ignored() {
+        let mut entries = vec![Entry { title: "agent".into(), target: Target::Agent("a".into()) }];
+        let mut selected = 0;
+        super::splice_threads(&mut entries, "gone", Vec::new(), &mut selected);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(selected, 0);
     }
     #[test]
     fn image_policy_respects_terminal_and_no_color() {
