@@ -66,15 +66,18 @@ struct AcpStdio {
     cv: Arc<Condvar>,
     next_id: u64,
     closed: Arc<AtomicBool>,
+    /// Advertised by `agentCapabilities.loadSession`.
     supports_load: bool,
+    /// Advertised independently by `agentCapabilities.sessionCapabilities.resume`.
+    supports_resume: bool,
+    /// Raw initialize result. Kept so agent identity/auth/capabilities are not
+    /// silently discarded; product capabilities are not inferred from it.
+    initialize: Value,
 }
 
 impl AcpStdio {
     fn spawn(executable: &Path, args: &[String]) -> Result<Self, AdapterError> {
-        let (child, stdout) = AcpChild::spawn(executable, args).map_err(|mut error| {
-            error.message = format!("Cursor ACP: {}; the Cursor CLI is not available", error.message);
-            error
-        })?;
+        let (child, stdout) = AcpChild::spawn(executable, args)?;
         let shared = Arc::new(Mutex::new(Shared {
             native_commands: HashMap::new(),
             responses: HashMap::new(),
@@ -92,9 +95,9 @@ impl AcpStdio {
         let reader_cv = Arc::clone(&cv);
         let reader_closed = Arc::clone(&closed);
         thread::Builder::new()
-            .name("cursor-acp-reader".into())
+            .name("acp-reader".into())
             .spawn(move || read_loop(stdout, reader_shared, reader_cv, reader_closed))
-            .map_err(|error| AdapterError::new(format!("spawn cursor acp reader: {error}")))?;
+            .map_err(|error| AdapterError::new(format!("spawn acp reader: {error}")))?;
         let mut transport = Self {
             connection_id: format!("acp-connection:{}", uuid::Uuid::new_v4()),
             retired_connections: Vec::new(),
@@ -104,6 +107,8 @@ impl AcpStdio {
             next_id: 1,
             closed,
             supports_load: false,
+            supports_resume: false,
+            initialize: Value::Null,
         };
         transport.handshake()?;
         Ok(transport)
@@ -113,8 +118,8 @@ impl AcpStdio {
         let mut params = serde_json::to_value(InitializeRequest::new(ProtocolVersion::V1))
             .map_err(|error| AdapterError::new(format!("encode ACP initialize: {error}")))?;
         params["clientCapabilities"]["elicitation"] = json!({"form": {}});
-        let response = self.request("initialize", params)?;
-        let response: InitializeResponse = serde_json::from_value(response).map_err(|error| {
+        let raw = self.request("initialize", params)?;
+        let response: InitializeResponse = serde_json::from_value(raw.clone()).map_err(|error| {
             AdapterError::new(format!("invalid ACP initialize response: {error}"))
         })?;
         if response.protocol_version != ProtocolVersion::V1 {
@@ -122,7 +127,11 @@ impl AcpStdio {
                 "ACP agent did not negotiate protocol version 1",
             ));
         }
+        // `session/load` and `session/resume` are advertised independently:
+        // never infer one from the other, and never keep only one of them.
         self.supports_load = response.agent_capabilities.load_session;
+        self.supports_resume = resume_advertised(&raw);
+        self.initialize = raw;
         self.notify("initialized", json!({}))?;
         Ok(())
     }
@@ -166,12 +175,12 @@ impl AcpStdio {
         let id = self.alloc_id();
         // A restarted ACP process reuses JSON-RPC ids, but history turn ids
         // must remain unique across reconnects and service restarts.
-        let turn_id = format!("cursor-acp-turn-{}", uuid::Uuid::new_v4());
+        let turn_id = format!("acp-turn-{}", uuid::Uuid::new_v4());
         {
             let mut state = self
                 .shared
                 .lock()
-                .map_err(|_| AdapterError::new("cursor acp lock poisoned"))?;
+                .map_err(|_| AdapterError::new("acp lock poisoned"))?;
             if native_command {
                 let name = prompt.strip_prefix('/').and_then(|s| s.split_whitespace().next()).unwrap_or("");
                 if state.reader_done || !state.native_commands.get(session_id).is_some_and(|commands| commands.iter().any(|command| command.name == name)) {
@@ -206,7 +215,7 @@ impl AcpStdio {
                 let state = self
                     .shared
                     .lock()
-                    .map_err(|_| AdapterError::new("cursor acp lock poisoned"))?;
+                    .map_err(|_| AdapterError::new("acp lock poisoned"))?;
                 if let Some(result) = state.responses.get(&id) {
                     return match result {
                         Ok(value) => Ok(value.clone()),
@@ -218,24 +227,24 @@ impl AcpStdio {
                 }
                 if state.reader_done {
                     return Err(AdapterError::new(
-                        "cursor acp reader exited before response arrived",
+                        "acp reader exited before response arrived",
                     ));
                 }
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 return Err(AdapterError::new(format!(
-                    "timed out waiting for cursor acp response id={id}"
+                    "timed out waiting for acp response id={id}"
                 )));
             }
             let state = self
                 .shared
                 .lock()
-                .map_err(|_| AdapterError::new("cursor acp lock poisoned"))?;
+                .map_err(|_| AdapterError::new("acp lock poisoned"))?;
             let (state, _) = self
                 .cv
                 .wait_timeout(state, remaining.min(Duration::from_millis(500)))
-                .map_err(|_| AdapterError::new("cursor acp wait poisoned"))?;
+                .map_err(|_| AdapterError::new("acp wait poisoned"))?;
             drop(state);
         }
     }
@@ -519,7 +528,15 @@ impl AcpSessionAdapter {
         identity: AcpIdentity,
         extension: Option<Box<dyn AcpSurfaceExtension>>,
     ) -> Result<Self, AdapterError> {
-        let transport = AcpStdio::spawn(executable, &args)?;
+        let transport = AcpStdio::spawn(executable, &args).map_err(|mut error| {
+            // Cursor keeps its established wording; a generic instance reports
+            // the protocol-neutral transport error.
+            if identity.kind == AdapterKind::CursorAcp {
+                error.message =
+                    format!("Cursor ACP: {}; the Cursor CLI is not available", error.message);
+            }
+            error
+        })?;
         Ok(Self {
             executable: executable.to_path_buf(),
             args,
@@ -548,10 +565,36 @@ impl AcpSessionAdapter {
         Self::connect_command(executable, args, AcpIdentity::generic(kind), None)
     }
 
+    /// Send the resume request the agent actually advertised.
+    ///
+    /// Generic instances never probe an unadvertised method. Cursor keeps its
+    /// established load-first behaviour and the narrow fallback in the caller.
+    fn resume_method_request(&mut self, params: &Value) -> Result<Value, AdapterError> {
+        let (load, resume) = self
+            .transport
+            .as_ref()
+            .map(|transport| (transport.supports_load, transport.supports_resume))
+            .unwrap_or((false, false));
+        if self.generic {
+            if load {
+                return self.transport()?.request("session/load", params.clone());
+            }
+            if resume {
+                return self.transport()?.request("session/resume", params.clone());
+            }
+            return Err(AdapterError::new(
+                "ACP agent did not advertise session/load or session/resume",
+            )
+            .with_code("unsupportedOperation")
+            .with_pre_send(true));
+        }
+        self.transport()?.request("session/load", params.clone())
+    }
+
     fn transport(&mut self) -> Result<&mut AcpStdio, AdapterError> {
         self.transport
             .as_mut()
-            .ok_or_else(|| AdapterError::new("cursor acp transport is closed"))
+            .ok_or_else(|| AdapterError::new("acp transport is closed"))
     }
 
     fn vendor(&self, session_id: &str) -> Result<String, AdapterError> {
@@ -598,9 +641,9 @@ impl AcpSessionAdapter {
     ) -> Result<StartedTurn, AdapterError> {
         if self.active.contains_key(session_id) {
             let message = if matches!(mode, PromptMode::Steer) {
-                "Cursor ACP does not advertise an in-turn steer operation"
+                "ACP does not advertise an in-turn steer operation"
             } else {
-                "Cursor ACP session already has an active prompt"
+                "ACP session already has an active prompt"
             };
             return Err(AdapterError::new(message)
                 .with_code("unsupportedOperation")
@@ -684,8 +727,8 @@ impl SessionAdapter for AcpSessionAdapter {
         let workspace_path = request.workspace_path.clone();
         std::fs::create_dir_all(&workspace_path)
             .map_err(|error| AdapterError::new(format!("create workspace: {error}")))?;
-        // Cursor only accepts client-supplied MCP servers (it never enumerates
-        // the connected set back), so the request param is the only source.
+        // ACP agents accept client-supplied MCP servers and do not enumerate the
+        // connected set back, so the request param is the only source.
         let mcp_servers = json!([]);
         let result = self.transport()?.request(
             "session/new",
@@ -714,7 +757,7 @@ impl SessionAdapter for AcpSessionAdapter {
             || self
                 .transport
                 .as_ref()
-                .is_some_and(|transport| transport.supports_load)
+                .is_some_and(|transport| transport.supports_load || transport.supports_resume)
     }
 
     fn resume_session(
@@ -723,15 +766,16 @@ impl SessionAdapter for AcpSessionAdapter {
         vendor_session_id: &str,
     ) -> Result<StartedSession, AdapterError> {
         if self.generic && !self.supports_resume() {
-            return Err(
-                AdapterError::new("ACP agent did not advertise session/load")
-                    .with_code("unsupportedOperation"),
-            );
+            return Err(AdapterError::new(
+                "ACP agent did not advertise session/load or session/resume",
+            )
+            .with_code("unsupportedOperation")
+            .with_pre_send(true));
         }
         let vendor_id = vendor_session_id.trim().to_owned();
         if vendor_id.is_empty() {
             return Err(AdapterError::new(
-                "cursor acp resume_session received empty vendor_session_id",
+                "acp resume_session received empty vendor_session_id",
             ));
         }
         let workspace_path = request.workspace_path.clone();
@@ -743,30 +787,39 @@ impl SessionAdapter for AcpSessionAdapter {
             "cwd": workspace_path.clone(),
             "mcpServers": mcp_servers.clone(),
         });
-        let mut load_res = self.transport()?.request("session/load", params.clone());
-        if let Err(ref err) = load_res {
-            let lower = err.message.to_ascii_lowercase();
-            if (lower.contains("broken pipe")
-                || lower.contains("eof")
-                || lower.contains("reader exited")
-                || lower.contains("closed")
-                || lower.contains("not running"))
-                && !self.executable.as_os_str().is_empty()
-            {
-                let mut replacement = AcpStdio::spawn(&self.executable, &self.args)?;
-                if let Some(previous) = self.transport.as_mut() {
-                    replacement
-                        .retired_connections
-                        .append(&mut previous.retired_connections);
-                    replacement
-                        .retired_connections
-                        .push(previous.connection_id.clone());
-                }
-                self.transport = Some(replacement);
-                load_res = self.transport()?.request("session/load", params.clone());
+        let mut attempt = self.resume_method_request(&params);
+        let lost = attempt
+            .as_ref()
+            .err()
+            .is_some_and(|error| transport_lost(&error.message.to_ascii_lowercase()));
+        if lost && !self.executable.as_os_str().is_empty() {
+            let first_error = attempt
+                .as_ref()
+                .err()
+                .cloned()
+                .expect("a transport failure is present");
+            let mut replacement = AcpStdio::spawn(&self.executable, &self.args)?;
+            if let Some(previous) = self.transport.as_mut() {
+                replacement
+                    .retired_connections
+                    .append(&mut previous.retired_connections);
+                replacement
+                    .retired_connections
+                    .push(previous.connection_id.clone());
             }
+            self.transport = Some(replacement);
+            // The replacement performed its own initialize; select the method
+            // again from that handshake instead of reusing the old one. If the
+            // new handshake advertises nothing, report the original transport
+            // failure rather than claiming the request was never sent.
+            attempt = match self.resume_method_request(&params) {
+                Err(retry) if retry.code.as_deref() == Some("unsupportedOperation") => {
+                    Err(first_error)
+                }
+                other => other,
+            };
         }
-        let result = match load_res {
+        let result = match attempt {
             Ok(value) => value,
             Err(load_err) => {
                 let lower = load_err.message.to_ascii_lowercase();
@@ -778,9 +831,13 @@ impl SessionAdapter for AcpSessionAdapter {
                         "OpenCode refused to resume because its original workspace differs from the workspace recorded by Pharos; verify the original directory before migrating this session: {}", load_err.message
                     )).with_code("workspaceMismatch"));
                 }
-                if lower.contains("method not found")
-                    || lower.contains("-32601")
-                    || lower.contains("unsupported")
+                // Blind "method not found" probing is Cursor's historical
+                // compatibility policy only. A generic ACP instance sends what
+                // its handshake advertised and reports anything else honestly.
+                if !self.generic
+                    && (lower.contains("method not found")
+                        || lower.contains("-32601")
+                        || lower.contains("unsupported"))
                 {
                     self.transport()?.request("session/resume", params)?
                 } else {
@@ -1119,6 +1176,27 @@ impl Drop for AcpSessionAdapter {
     fn drop(&mut self) {
         self.close();
     }
+}
+
+/// `sessionCapabilities.resume` is advertised independently of `loadSession`.
+/// A present object (even `{}`) means the agent implements `session/resume`; an
+/// explicit `false` or `null` means it does not.
+fn resume_advertised(initialize: &Value) -> bool {
+    match initialize.pointer("/agentCapabilities/sessionCapabilities/resume") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(value)) => *value,
+        Some(_) => true,
+    }
+}
+
+/// Connection-level failures where replacing the child and re-handshaking is
+/// the only meaningful retry. The prompt outcome stays unknown.
+fn transport_lost(lower: &str) -> bool {
+    lower.contains("broken pipe")
+        || lower.contains("eof")
+        || lower.contains("reader exited")
+        || lower.contains("closed")
+        || lower.contains("not running")
 }
 
 fn map_stop_reason(stop_reason: &str) -> TurnStatus {
@@ -1539,5 +1617,216 @@ mod native_command_catalog_tests {
         assert!(catalogs["a"].is_empty());
         update_native_commands(&mut catalogs, &frame("a", json!([{"name":"bad/name","description":"bad"}])));
         assert!(!catalogs.contains_key("a"));
+    }
+}
+
+#[cfg(test)]
+mod resume_capability_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    struct TempRoot(PathBuf);
+
+    impl TempRoot {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!("acp-resume-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TempRoot {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// A tiny ACP agent whose advertised capabilities and behaviours are chosen
+    /// by argv, so no test races on process environment.
+    fn mock(root: &Path, mode: &str, flags: &[&str]) -> (PathBuf, PathBuf) {
+        let log = root.join(format!("methods-{mode}-{}.log", flags.join("-")));
+        let executable = root.join(format!("mock-{mode}-{}.py", flags.join("-")));
+        let script = r#"#!/usr/bin/env python3
+import json, os, sys
+mode = sys.argv[1]
+log_path = sys.argv[2]
+flags = set(sys.argv[3:])
+marker = log_path + ".second"
+second = os.path.exists(marker)
+log = open(log_path, "a", buffering=1)
+load = mode in ("load-only", "both")
+resume = mode in ("resume-only", "both")
+if "reconnect" in flags:
+    load, resume = not second, second
+caps = {"loadSession": load, "sessionCapabilities": {"resume": {} if resume else None}}
+for line in sys.stdin:
+    message = json.loads(line)
+    method = message.get("method")
+    mid = message.get("id")
+    if not method:
+        continue
+    log.write(method + "\n")
+    if method == "initialize":
+        print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1, "agentCapabilities": caps, "agentInfo": {"name": "mock"}, "authMethods": []}}), flush=True)
+        continue
+    if method == "session/load" and "reconnect" in flags and not second:
+        open(marker, "w").close()
+        sys.exit(0)
+    if method == "session/load" and "fail-load" in flags:
+        print(json.dumps({"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": "method not found"}}), flush=True)
+        continue
+    if method in ("session/load", "session/resume"):
+        print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": message["params"]["sessionId"]}}), flush=True)
+        continue
+    print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {}}), flush=True)
+"#;
+        std::fs::write(&executable, script).unwrap();
+        let mut permissions = std::fs::metadata(&executable).unwrap().permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(&executable, permissions).unwrap();
+        (executable, log)
+    }
+
+    fn resume(
+        identity: AcpIdentity,
+        mode: &str,
+        flags: &[&str],
+    ) -> (Result<StartedSession, AdapterError>, Vec<String>) {
+        let root = TempRoot::new();
+        let dir = root.0.clone();
+        let (executable, log) = mock(&dir, mode, flags);
+        let args: Vec<String> = std::iter::once(mode.to_owned())
+            .chain(std::iter::once(log.display().to_string()))
+            .chain(flags.iter().map(|flag| (*flag).to_owned()))
+            .collect();
+        let mut adapter =
+            AcpSessionAdapter::connect_command(&executable, args, identity, None).unwrap();
+        let result = adapter.resume_session(
+            StartSessionRequest {
+                workspace_path: dir.display().to_string(),
+                model: None,
+                mode: None,
+            },
+            "native-1",
+        );
+        let methods = std::fs::read_to_string(&log)
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        (result, methods)
+    }
+
+    fn generic() -> AcpIdentity {
+        AcpIdentity::generic(AdapterKind::Acp)
+    }
+
+    #[test]
+    fn load_only_uses_session_load_and_never_probes_resume() {
+        let (result, methods) = resume(generic(), "load-only", &[]);
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(methods, ["initialize", "session/load"]);
+    }
+
+    #[test]
+    fn resume_only_goes_straight_to_session_resume() {
+        let (result, methods) = resume(generic(), "resume-only", &[]);
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(methods, ["initialize", "session/resume"]);
+    }
+
+    #[test]
+    fn neither_capability_fails_pre_send_without_sending_a_resume() {
+        let (result, methods) = resume(generic(), "neither", &[]);
+        let error = result.expect_err("an agent without load/resume must not be resumed");
+        assert_eq!(error.code.as_deref(), Some("unsupportedOperation"));
+        assert!(error.is_pre_send());
+        assert_eq!(methods, ["initialize"]);
+    }
+
+    #[test]
+    fn both_capabilities_prefer_load_and_do_not_probe_resume() {
+        let (result, methods) = resume(generic(), "both", &[]);
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(methods, ["initialize", "session/load"]);
+    }
+
+    #[test]
+    fn failed_advertised_load_never_probes_unadvertised_resume() {
+        let (result, methods) = resume(generic(), "load-only", &["fail-load"]);
+        assert!(result.is_err());
+        assert_eq!(methods, ["initialize", "session/load"]);
+    }
+
+    #[test]
+    fn cursor_keeps_its_narrow_load_to_resume_fallback() {
+        let (result, methods) = resume(
+            AcpIdentity::provider(AdapterKind::CursorAcp),
+            "neither",
+            &["fail-load"],
+        );
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(methods, ["initialize", "session/load", "session/resume"]);
+    }
+
+    #[test]
+    fn reconnect_rehandshakes_and_reselects_the_advertised_method() {
+        let (result, methods) = resume(generic(), "reconnect", &["reconnect"]);
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(
+            methods,
+            ["initialize", "session/load", "initialize", "session/resume"]
+        );
+    }
+
+    #[test]
+    fn generic_transport_error_is_protocol_neutral() {
+        let error = AcpSessionAdapter::connect_command(
+            Path::new("/nonexistent/pharos-acp-agent"),
+            Vec::new(),
+            generic(),
+            None,
+        )
+        .unwrap_err();
+        assert!(
+            !error.message.to_ascii_lowercase().contains("cursor"),
+            "{}",
+            error.message
+        );
+    }
+
+    #[test]
+    fn initialize_keeps_agent_metadata_and_capabilities() {
+        let root = TempRoot::new();
+        let dir = root.0.clone();
+        let (executable, log) = mock(&dir, "both", &[]);
+        let adapter = AcpSessionAdapter::connect_command(
+            &executable,
+            vec!["both".to_owned(), log.display().to_string()],
+            generic(),
+            None,
+        )
+        .unwrap();
+        let transport = adapter.transport.as_ref().unwrap();
+        assert_eq!(transport.initialize["agentInfo"]["name"], "mock");
+        assert!(transport.initialize["authMethods"].is_array());
+        assert!(transport.supports_load);
+        assert!(transport.supports_resume);
+    }
+
+    #[test]
+    fn resume_advertisement_is_independent_of_load() {
+        assert!(!resume_advertised(
+            &json!({"agentCapabilities": {"loadSession": true}})
+        ));
+        assert!(resume_advertised(
+            &json!({"agentCapabilities": {"sessionCapabilities": {"resume": {}}}})
+        ));
+        assert!(!resume_advertised(
+            &json!({"agentCapabilities": {"sessionCapabilities": {"resume": null}}})
+        ));
+        assert!(!resume_advertised(
+            &json!({"agentCapabilities": {"sessionCapabilities": {"resume": false}}})
+        ));
     }
 }

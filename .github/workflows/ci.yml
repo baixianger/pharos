@@ -122,6 +122,10 @@ jobs:
           grep -Fx 'engine::tests::reconnect_rejects_old_permission_without_writing_to_new_process: test' "$RUNNER_TEMP/acp-engine-tests.txt"
           grep -Fx 'engine::tests::acp_resume_session_calls_session_load_and_runs_prompt: test' "$RUNNER_TEMP/acp-engine-tests.txt"
           grep -Fx 'engine::tests::generic_engine_claims_no_vendor_surface_or_manifest: test' "$RUNNER_TEMP/acp-engine-tests.txt"
+          grep -Fx 'engine::resume_capability_tests::load_only_uses_session_load_and_never_probes_resume: test' "$RUNNER_TEMP/acp-engine-tests.txt"
+          grep -Fx 'engine::resume_capability_tests::resume_only_goes_straight_to_session_resume: test' "$RUNNER_TEMP/acp-engine-tests.txt"
+          grep -Fx 'engine::resume_capability_tests::neither_capability_fails_pre_send_without_sending_a_resume: test' "$RUNNER_TEMP/acp-engine-tests.txt"
+          grep -Fx 'engine::resume_capability_tests::reconnect_rehandshakes_and_reselects_the_advertised_method: test' "$RUNNER_TEMP/acp-engine-tests.txt"
           cargo test --locked -p pharos-adapter-acp --lib
           cargo test --locked -p pharos-adapter-cursor --lib acp::tests -- --list | tee "$RUNNER_TEMP/cursor-acp-tests.txt"
           grep -Fx 'acp::tests::missing_cursor_binary_is_an_explicit_error: test' "$RUNNER_TEMP/cursor-acp-tests.txt"
