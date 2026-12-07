@@ -1034,6 +1034,26 @@ pub enum ToolCallStatus {
     Interrupted,
 }
 
+/// Observed provider-native child identity and last reported state.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubagentChild {
+    pub native_session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+/// Collaboration details observed on a provider tool call, not control authority.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubagentCall {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_native_session_id: Option<String>,
+    pub children: Vec<SubagentChild>,
+}
+
 /// One ordered message part inside a [`CanonicalTurn`].
 ///
 /// Externally tagged (`{"type": ...}`, camelCase) so the web UI can switch on
@@ -1083,6 +1103,8 @@ pub enum TurnPart {
         /// `tool/result.meta` read-card/search/diff payloads).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         meta: Option<serde_json::Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subagent: Option<SubagentCall>,
     },
     /// Token accounting reported by the provider for one model call.
     ///
@@ -2233,7 +2255,8 @@ mod session_surface_tests {
                 diff: None,
                 error: None,
                 meta: Some(serde_json::json!({"cwd": "/ws"})),
-            },
+
+            subagent: None,},
             TurnPart::Usage {
                 input_tokens: Some(10),
                 output_tokens: Some(2),

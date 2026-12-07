@@ -903,6 +903,12 @@ impl CodexTurnParts {
             "reasoning" => self.ingest_reasoning(item_id, item),
             "commandExecution" => self.ingest_command(item_id, item),
             "fileChange" => self.ingest_file_change(item_id, item),
+            "collabAgentToolCall" => {
+                if let Some(part) = crate::history::projected_item(item) {
+                    let index = self.ensure(item_id, || part.clone());
+                    self.parts[index] = part;
+                }
+            }
             // `userMessage` is supplied as `UserText` by the session layer from the
             // request text; plan/image/MCP items belong to right-panel sections, not
             // turn parts. Unknown item kinds are ignored, never guessed.
@@ -998,7 +1004,8 @@ impl CodexTurnParts {
             diff: None,
             error: None,
             meta: None,
-        });
+
+        subagent: None,});
         if let TurnPart::ToolCall {
             name,
             status: status_slot,
@@ -1048,7 +1055,8 @@ impl CodexTurnParts {
             diff: None,
             error: None,
             meta: None,
-        });
+
+        subagent: None,});
         if let TurnPart::ToolCall {
             name,
             status: status_slot,
@@ -1268,7 +1276,8 @@ pub fn codex_exec_turn_parts(events: &[Value]) -> Vec<TurnPart> {
                                 diff: None,
                                 error: None,
                                 meta: None,
-                            }
+
+                            subagent: None,}
                         });
                         if let TurnPart::ToolCall {
                             status: status_slot,
@@ -2934,5 +2943,24 @@ mod native_question_attribution_tests {
                 .session_id
                 .is_empty()
         );
+    }
+}
+
+#[cfg(test)]
+mod collaboration_projection_tests {
+    use super::*;
+
+    #[test]
+    fn live_collab_updates_one_part_and_matches_history() {
+        let mut acc = CodexTurnParts::default();
+        let mut item = json!({"type":"collabAgentToolCall","id":"c","tool":"spawnAgent","status":"inProgress","senderThreadId":"parent","receiverThreadIds":[],"agentsStates":{}});
+        acc.ingest_item(&item);
+        item["status"] = json!("completed");
+        item["receiverThreadIds"] = json!(["child"]);
+        item["agentsStates"] = json!({"child":{"status":"running","message":null}});
+        acc.ingest_item(&item);
+        assert_eq!(acc.parts.len(), 1);
+        assert_eq!(acc.parts[0], crate::history::projected_item(&item).unwrap());
+        assert!(matches!(&acc.parts[0], TurnPart::ToolCall { status: ToolCallStatus::Completed, subagent: Some(call), .. } if call.children[0].status.as_deref() == Some("running")));
     }
 }

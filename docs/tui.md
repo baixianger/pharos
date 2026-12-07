@@ -22,6 +22,14 @@ An image-capable terminal may display supported inline provider imagery. A termi
 
 Machine statistics show the Node's available hardware and provider observations. Missing or unsupported values remain unknown. Local cached hardware has a 45-second monotonic freshness limit; while local Machine Statistics is visible, the ordinary read refreshes every 15 seconds. This does not force provider quota refresh. `r` / `Ctrl-R` requests a manual refresh. Remote freshness follows its own path and is not promised by the local timer.
 
+## Rendering performance
+
+Cache finalized execution blocks separately from mutable output. Cache invalidation follows source revision, width, theme and fold state; a new partial update must not make unrelated finalized history require parsing again. Keep the viewport's visual-row index so deep scrolling renders the visible window rather than scanning text from the start. Clearing authority or changing a scoped source also clears its derived cache.
+
+These choices draw on Codex's [finalized cells and active tail](https://github.com/openai/codex/blob/ad43b59fb88042ce069a6060fc926f4e94dd67a7/codex-rs/tui/src/chatwidget.rs) and [stable/mutable streaming regions](https://github.com/openai/codex/blob/ad43b59fb88042ce069a6060fc926f4e94dd67a7/codex-rs/tui/src/streaming/controller.rs). Codex's native scrollback architecture is not a direct replacement for Pharos's full-screen, multi-target views. Streaming Markdown tables and unfinished fences can change earlier layout; mutable text must remain replaceable until authoritative completion.
+
+Measure first load, expand-all, deep scrolling, target switching and growing live output separately. A warm viewport microbenchmark does not establish responsive first load or live terminal performance. Drawing requests may be coalesced, as in Codex's [frame scheduler](https://github.com/openai/codex/blob/ad43b59fb88042ce069a6060fc926f4e94dd67a7/codex-rs/tui/src/tui/frame_requester.rs); execution events and delivery receipts must retain their own ordering and identity.
+
 ## Live, history and Server boundaries
 
 For a Pharos-managed executing turn, the Node may publish current partial snapshots and a final result when its adapter supplies them. The client reconciles by session/turn identity and resynchronizes after gaps; a lost connection never causes a prompt to be resent. Discovered Sessions controlled by another writer currently use source-bound persisted-history reads for supported providers; this does not establish token streaming. Local Codex and Claude have bounded history readers. Remote owner and LAN paths do not yet establish equivalent paged history or live observation for external writers. See [Session execution events](providers/session-event-model.md) and [Session access quirks](providers/session-access-quirks.md).

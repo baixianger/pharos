@@ -45,6 +45,8 @@ The private Super Agent run `stream` endpoint sends `partial` snapshots, `reset`
 
 Session `inputConfig.supportsCombinedModelAndEffort` defaults to false. Only send a combined update if it is explicitly true and both specific fields are writable and accept the requested choices. Missing capability means unsupported or unknown, not permission to guess; effective and pending values may differ. Display provider-specific controls only from the owning Node's actual advertisement.
 
+`NodeReceiptTurnPart.toolCall.subagent` is optional observed collaboration metadata: optional `parentNativeSessionId`, and `children` containing actual `nativeSessionId` plus optional provider-reported `status`/`message`. Absence remains valid for older persisted turns and peers. It does not add a new part tag or authorize actions on a child. Parent tool-call completion must not be interpreted as child completion. See [Session execution events](../providers/session-event-model.md#reported-subagents).
+
 ## Session creation contract
 
 Contract version 0.7.0 shares one request shape across Node and Server-routed creation. Canonical fields are `workspacePath` and `provider`; `projectPath` and `agentType` remain accepted aliases. Duplicate aliases and unknown fields are rejected. A worktree target requires `repo` and an explicit destination `path`; the Node creates the Git worktree. If both `workspacePath` and a target path are supplied, they must agree.

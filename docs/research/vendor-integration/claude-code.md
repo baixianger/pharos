@@ -16,6 +16,12 @@ Session 读取、attach、恢复、发送及 T3 / Orca 对照统一维护在 [Se
   - Mac mini (`Xiangs Mac mini`): `claude` **not on PATH**; `~/personal/pharos` checkout is older (no `docs/adr/0016-vendor-hook-status-mapping.md`, no `docs/research/`). Adapter source `rust/crates/pharos-http/src/services/claude_adapter.rs` is present. No additional mini-only research to merge.
 - **This file's status:** Registered so this research is not repeated. Complements ADR-0016; does not replace it.
 
+## Managed stream and model flag (2026-12-08)
+
+Read-only local `claude --version` / `claude --help` on Claude Code 2.1.339 confirms `--model` and `--include-partial-messages` for print-mode stream JSON. The managed adapter passes a requested startup model and consumes partial native stream events as previews; final assistant/result frames remain authoritative. Provider input catalogs and reasoning-effort mutation are not established by these flags and remain unadvertised until independently supported.
+
+Managed preview belongs to the Pharos-owned process and active Session/turn. Reading an older external transcript is a separate, bounded read-only history path; it does not attach to the external writer or prove token streaming. No model request or live Session was run for this documentation check. See [Anthropic streaming event semantics](https://platform.claude.com/docs/en/build-with-claude/streaming) and [Claude Code headless output](https://code.claude.com/docs/en/headless).
+
 ## Evidence classes
 
 | Label | Meaning |

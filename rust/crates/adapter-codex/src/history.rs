@@ -74,7 +74,32 @@ fn joined(value: Option<&Value>) -> String {
         .collect::<Vec<_>>()
         .join("\n")
 }
-fn projected_item(item: &Value) -> Option<TurnPart> {
+fn subagent_call(item: &Value) -> pharos_api::SubagentCall {
+    use pharos_api::{SubagentCall, SubagentChild};
+    let mut children = std::collections::BTreeMap::<String, SubagentChild>::new();
+    if let Some(ids) = item.get("receiverThreadIds").and_then(Value::as_array) {
+        for id in ids.iter().filter_map(Value::as_str) {
+            children.entry(id.to_owned()).or_insert_with(|| SubagentChild {
+                native_session_id: id.to_owned(), status: None, message: None,
+            });
+        }
+    }
+    if let Some(states) = item.get("agentsStates").and_then(Value::as_object) {
+        for (id, state) in states {
+            let child = children.entry(id.clone()).or_insert_with(|| SubagentChild {
+                native_session_id: id.clone(), status: None, message: None,
+            });
+            child.status = state.get("status").and_then(Value::as_str).map(str::to_owned);
+            child.message = state.get("message").and_then(Value::as_str).map(str::to_owned);
+        }
+    }
+    SubagentCall {
+        parent_native_session_id: item.get("senderThreadId").and_then(Value::as_str).map(str::to_owned),
+        children: children.into_values().collect(),
+    }
+}
+
+pub(crate) fn projected_item(item: &Value) -> Option<TurnPart> {
     let kind = item.get("type")?.as_str()?;
     if kind == "reasoning" {
         let text = joined(item.get("content"));
@@ -161,7 +186,8 @@ fn projected_item(item: &Value) -> Option<TurnPart> {
         diff,
         error,
         meta: None,
-    })
+
+    subagent: (kind == "collabAgentToolCall").then(|| subagent_call(item)),})
 }
 
 fn read_page(
@@ -405,5 +431,32 @@ mod tests {
                     .all(|a| second.iter().all(|b| a.turn_id != b.turn_id))
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod subagent_projection_tests {
+    use super::*;
+    #[test]
+    fn collab_children_merge_and_keep_call_status_separate() {
+        let item = json!({"type":"collabAgentToolCall","id":"c","tool":"spawnAgent","status":"completed","senderThreadId":"parent","receiverThreadIds":["a","b"],"agentsStates":{"a":{"status":"running","message":null},"extra":{"status":"futureStatus","message":"hello"}}});
+        let part = projected_item(&item).unwrap();
+        let TurnPart::ToolCall { status, subagent: Some(call), .. } = part else { panic!("expected collaboration call") };
+        assert_eq!(status, ToolCallStatus::Completed);
+        assert_eq!(call.parent_native_session_id.as_deref(), Some("parent"));
+        assert_eq!(call.children.len(), 3);
+        assert_eq!(call.children[0].status.as_deref(), Some("running"));
+        assert_eq!(call.children[1].status, None);
+        assert_eq!(call.children[2].status.as_deref(), Some("futureStatus"));
+    }
+    #[test]
+    fn empty_collab_children_and_legacy_turn_part_roundtrip() {
+        let item = json!({"type":"collabAgentToolCall","id":"c","tool":"spawnAgent","status":"inProgress","receiverThreadIds":[],"agentsStates":{}});
+        let part = projected_item(&item).unwrap();
+        assert!(matches!(&part, TurnPart::ToolCall { subagent: Some(call), .. } if call.children.is_empty()));
+        let encoded = serde_json::to_value(&part).unwrap();
+        assert_eq!(serde_json::from_value::<TurnPart>(encoded).unwrap(), part);
+        let old = json!({"type":"toolCall","callId":"c","name":"bash","status":"completed"});
+        assert!(matches!(serde_json::from_value::<TurnPart>(old).unwrap(), TurnPart::ToolCall { subagent: None, .. }));
     }
 }

@@ -1708,6 +1708,37 @@
                   "interrupted"
                 ]
               },
+              "subagent": {
+                "properties": {
+                  "children": {
+                    "items": {
+                      "properties": {
+                        "message": {
+                          "type": "string"
+                        },
+                        "nativeSessionId": {
+                          "type": "string"
+                        },
+                        "status": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "nativeSessionId"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "parentNativeSessionId": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "children"
+                ],
+                "type": "object"
+              },
               "type": {
                 "const": "toolCall"
               }

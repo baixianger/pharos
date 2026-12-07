@@ -68,7 +68,7 @@ fn project_message(parts: &mut Vec<pharos_api::TurnPart>, message: &Value, user:
                 },
                 Some("tool_use") if !user => if let (Some(id), Some(name)) = (block["id"].as_str(), block["name"].as_str()) {
                     parts.push(TurnPart::ToolCall { call_id: id.into(), name: name.into(), status: ToolCallStatus::Preparing,
-                        input: block.get("input").map(Value::to_string), output: None, exit_code: None, diff: None, error: None, meta: None });
+                        input: block.get("input").map(Value::to_string), output: None, exit_code: None, diff: None, error: None, meta: None, subagent: None });
                 },
                 Some("tool_result") if user => if let Some(id) = block["tool_use_id"].as_str() {
                     let output = match &block["content"] { Value::String(s) => Some(s.clone()), Value::Array(a) => {
@@ -115,6 +115,7 @@ struct Shared {
     /// Assistant text accumulated for the current prompt.
     assistant_text: String,
     parts: Vec<pharos_api::TurnPart>,
+    preview: std::collections::BTreeMap<u64, pharos_api::TurnPart>,
     /// Latest Claude CLI `session_id` captured from init/system/reset/result frames.
     native_session_id: Option<String>,
     native_commands: Option<Vec<NativeSessionCommand>>,
@@ -140,6 +141,7 @@ impl ClaudeProcess {
         cwd: Option<&Path>,
         permission_mode: &str,
         resume_session_id: Option<&str>,
+        model: Option<&str>,
     ) -> Result<Self, AdapterError> {
         if let Some(dir) = cwd
             && !dir.is_dir()
@@ -159,10 +161,12 @@ impl ClaudeProcess {
             .arg("stream-json")
             .arg("--output-format")
             .arg("stream-json")
+            .arg("--include-partial-messages")
             .arg("--permission-prompt-tool")
             .arg("stdio")
             .arg("--permission-mode")
             .arg(permission_mode);
+        if let Some(model) = model.map(str::trim).filter(|s| !s.is_empty()) { command.arg("--model").arg(model); }
         if let Some(resume) = resume_session_id.map(str::trim).filter(|s| !s.is_empty()) {
             command.arg("--resume").arg(resume);
         }
@@ -196,6 +200,7 @@ impl ClaudeProcess {
             results: VecDeque::new(),
             assistant_text: String::new(),
             parts: Vec::new(),
+            preview: Default::default(),
             native_session_id: resume_session_id
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
@@ -237,6 +242,7 @@ impl ClaudeProcess {
 
     fn send_user_message(&mut self, text: &str) -> Result<(), AdapterError> {
         let uuid = uuid::Uuid::new_v4().to_string();
+        if let Ok(mut state) = self.shared.lock() { state.preview.clear(); }
         self.write_json(&json!({
             "type": "user", "uuid": uuid,
             "message": {"role": "user", "content": [{"type": "text", "text": text}]},
@@ -299,6 +305,7 @@ impl ClaudeProcess {
                     .map_err(|_| AdapterError::new("claude lock poisoned"))?;
                 if let Some(result) = state.results.pop_front() {
                     let text = std::mem::take(&mut state.assistant_text);
+                    state.preview.clear();
                     let mut result = result;
                     if let Some(object) = result.as_object_mut() {
                         object.insert("__assistantText".into(), Value::String(text));
@@ -423,6 +430,7 @@ fn handle_incoming(shared: &Arc<Mutex<Shared>>, cv: &Arc<Condvar>, message: Valu
             if msg_type == "conversation_reset" {
                 state.assistant_text.clear();
                 state.parts.clear();
+                state.preview.clear();
             }
             cv.notify_all();
         }
@@ -461,6 +469,32 @@ fn handle_incoming(shared: &Arc<Mutex<Shared>>, cv: &Arc<Condvar>, message: Valu
             }
             cv.notify_all();
         }
+        "stream_event" => {
+            use pharos_api::TurnPart;
+            let event = &message["event"];
+            match event["type"].as_str() {
+                Some("message_start") => state.preview.clear(),
+                Some("content_block_start") => if let Some(index) = event["index"].as_u64() {
+                    let block = &event["content_block"];
+                    let part = match block["type"].as_str() {
+                        Some("text") => Some(TurnPart::Text { text: block["text"].as_str().unwrap_or("").into() }),
+                        Some("thinking") => Some(TurnPart::Reasoning { text: block["thinking"].as_str().unwrap_or("").into(), summary: None }),
+                        _ => None,
+                    };
+                    if let Some(part) = part { state.preview.insert(index, part); }
+                },
+                Some("content_block_delta") => if let Some(index) = event["index"].as_u64() {
+                    let delta = &event["delta"];
+                    match (state.preview.get_mut(&index), delta["type"].as_str()) {
+                        (Some(TurnPart::Text { text }), Some("text_delta")) => if let Some(fragment) = delta["text"].as_str() { text.push_str(fragment); },
+                        (Some(TurnPart::Reasoning { text, .. }), Some("thinking_delta")) => if let Some(fragment) = delta["thinking"].as_str() { text.push_str(fragment); },
+                        _ => {}
+                    }
+                },
+                _ => {}
+            }
+            cv.notify_all();
+        }
         "user" => {
             if let Some(blocks) = message.pointer("/message/content").and_then(Value::as_array) {
                 let results: Vec<_> = blocks.iter().filter(|v| v["type"] == "tool_result").cloned().collect();
@@ -469,6 +503,7 @@ fn handle_incoming(shared: &Arc<Mutex<Shared>>, cv: &Arc<Condvar>, message: Valu
             cv.notify_all();
         }
         "assistant" => {
+            state.preview.clear();
             project_message(&mut state.parts, &message["message"], false);
             if let Some(text) = message
                 .pointer("/message/content")
@@ -636,6 +671,7 @@ impl ClaudeCliAdapter {
             dir_path.as_deref(),
             &requested_mode,
             resume_opt.as_deref(),
+            request.model.as_deref(),
         )?;
 
         // The CLI keeps one conversation per process; keep a stable Pharos-side
@@ -888,6 +924,18 @@ impl SessionAdapter for ClaudeCliAdapter {
             .or_default()
             .push(outcome.clone());
         Ok(outcome)
+    }
+
+    fn peek_turn(&mut self, session_id: &str) -> Option<TurnOutcome> {
+        let turn_id = self.active.get(session_id)?.clone();
+        let vendor = self.sessions.get(session_id)?;
+        let process = self.processes.get(vendor)?;
+        let state = process.shared.try_lock().ok()?;
+        let mut parts = state.parts.clone();
+        parts.extend(state.preview.values().cloned());
+        let mut assistant_text = state.assistant_text.clone();
+        for part in state.preview.values() { if let pharos_api::TurnPart::Text { text } = part { assistant_text.push_str(text); } }
+        Some(TurnOutcome { turn_id, status: TurnStatus::InProgress, raw_status: "inProgress".into(), assistant_text, vendor_error: None, parts })
     }
 
     fn read_turns(&mut self, session_id: &str) -> Result<Vec<TurnOutcome>, AdapterError> {
@@ -1436,6 +1484,61 @@ for line in sys.stdin:
 
         let result = json!({"type": "result", "subtype": "success"});
         assert!(native_frame(&result, "s").is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn session_peeks_are_isolated_and_model_reaches_child_argv() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let shim = root.path().join("claude");
+        let argv = root.path().join("argv");
+        std::fs::write(&shim, format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'; while read line; do :; done\n", argv.display())).unwrap();
+        std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut adapter = ClaudeCliAdapter::connect_executable(&shim).unwrap();
+        let make = || StartSessionRequest { workspace_path: root.path().display().to_string(), mode: None, model: Some("mock-model".into()) };
+        let a = adapter.start_session(make()).unwrap().session_id;
+        let b = adapter.start_session(make()).unwrap().session_id;
+        let ta = adapter.send_prompt(&a, "one", PromptMode::Queue).unwrap();
+        let tb = adapter.send_prompt(&b, "two", PromptMode::Queue).unwrap();
+        for (session, text) in [(&a, "alpha"), (&b, "beta")] {
+            let process = adapter.processes.get(session).unwrap();
+            handle_incoming(&process.shared, &process.cv, json!({"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":text}}}));
+        }
+        let pa = adapter.peek_turn(&a).unwrap(); let pb = adapter.peek_turn(&b).unwrap();
+        assert_eq!((pa.turn_id.as_str(), pa.assistant_text.as_str()), (ta.turn_id.as_str(), "alpha"));
+        assert_eq!((pb.turn_id.as_str(), pb.assistant_text.as_str()), (tb.turn_id.as_str(), "beta"));
+        assert!(adapter.peek_turn("wrong-session").is_none());
+        assert!(adapter.wait_turn(&a, &tb.turn_id, Duration::from_millis(1)).is_err());
+        let process = adapter.processes.get(&a).unwrap();
+        handle_incoming(&process.shared, &process.cv, json!({"type":"assistant","message":{"content":[{"type":"text","text":"final"}]}}));
+        handle_incoming(&process.shared, &process.cv, json!({"type":"result","subtype":"success","result":"final"}));
+        assert_eq!(adapter.wait_turn(&a, &ta.turn_id, Duration::from_secs(1)).unwrap().assistant_text, "final");
+        let process = adapter.processes.get(&a).unwrap();
+        handle_incoming(&process.shared, &process.cv, json!({"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":"late"}}}));
+        assert!(adapter.peek_turn(&a).is_none());
+        assert_eq!(adapter.peek_turn(&b).unwrap().assistant_text, "beta");
+        for _ in 0..100 { if argv.exists() { break; } std::thread::sleep(Duration::from_millis(10)); }
+        let args = std::fs::read_to_string(argv).unwrap();
+        assert!(args.lines().collect::<Vec<_>>().windows(2).any(|w| w == ["--model", "mock-model"]));
+        assert!(args.lines().any(|a| a == "--include-partial-messages"));
+    }
+
+    #[test]
+    fn partial_wire_preview_is_replaced_by_complete_assistant_frame() {
+        let shared = Arc::new(Mutex::new(Shared { native_requests: VecDeque::new(), withdrawn: Vec::new(), results: VecDeque::new(), assistant_text: String::new(), parts: Vec::new(), preview: Default::default(), native_session_id: None, native_commands: None, child_error: None, reader_done: false }));
+        let cv = Arc::new(Condvar::new());
+        for event in [
+            json!({"type":"message_start"}),
+            json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
+            json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi"}}),
+        ] { handle_incoming(&shared, &cv, json!({"type":"stream_event","event":event})); }
+        assert!(matches!(shared.lock().unwrap().preview.get(&0), Some(pharos_api::TurnPart::Text { text }) if text == "hi"));
+        handle_incoming(&shared, &cv, json!({"type":"assistant","message":{"content":[{"type":"text","text":"hi there"}]}}));
+        let state = shared.lock().unwrap();
+        assert!(state.preview.is_empty());
+        assert_eq!(state.assistant_text, "hi there");
+        assert_eq!(state.parts.len(), 1);
     }
 
     #[test]

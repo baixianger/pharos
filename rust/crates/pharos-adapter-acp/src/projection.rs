@@ -133,7 +133,8 @@ impl AcpTurnParts {
                     diff: None,
                     error: None,
                     meta: None,
-                });
+
+                subagent: None,});
                 self.tools.insert(tool_call_id.to_owned(), index);
                 index
             }
@@ -179,7 +180,8 @@ impl AcpTurnParts {
                     diff: None,
                     error: None,
                     meta: None,
-                });
+
+                subagent: None,});
                 self.tools.insert(tool_call_id.to_owned(), index);
                 index
             }
@@ -412,6 +414,7 @@ mod tests {
                 diff,
                 meta,
                 error,
+                ..
             } => {
                 assert_eq!(call_id, EDIT_CALL_ID);
                 assert_eq!(name, "edit");

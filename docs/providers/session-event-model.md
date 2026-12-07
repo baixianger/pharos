@@ -14,6 +14,14 @@ Keep the provider and provider-instance identity with the native session identit
 
 The Node owns adapter connection, source validation, authorization and durable lifecycle/receipt state. The Node API exposes bounded history and current state; `/api/v1/sessions/{id}/history-page` is a paged history route, and available live API/WS notifications must be interpreted according to their respective contract. Web and TUI consume those scoped results and render them; neither should parse a provider's private wire format or infer a writable session from visible history. DSH is a useful execution-display reference, not the common wire format. TUI colors, glyphs and local caches are presentation choices, not Web API requirements.
 
+## Reported subagents
+
+A tool call may include optional `subagent` metadata with `parentNativeSessionId` and `children`. Each child has its actual `nativeSessionId` and, when reported, a `status` and `message`. This remains one `toolCall` part correlated by the provider's `callId`; it introduces no new part tag. Older persisted tool calls without this field continue to deserialize.
+
+The parent tool call's completion and a child's execution status are separate. A completed dispatch call can leave a child running. Retain unknown or missing child states as unknown; a child message is a parent-reported observation, not an independently subscribed child transcript. Native IDs preserve correlation within provider instance/machine scope and do not grant child read, send, resume or interrupt authority.
+
+The Codex adapter projects its reported collaboration-call receivers and agent states through the same function for history and live updates. Do not invent hierarchy from a tool title containing “agent”, “task” or “delegate”; unsupported providers may still expose ordinary tool text. Web and TUI can share this typed projection while presenting it differently. Fresh native subagent lifecycle acceptance remains separate from projection and rendering unit tests.
+
 ## Client reconciliation
 
 Treat a running turn's parts as a replaceable snapshot scoped to its session and turn. Replace older partial state with a newer accepted snapshot instead of appending the same tool repeatedly; reconcile the terminal turn by identity and avoid displaying both a partial and its final copy. This is a client handling rule, not a promise that every provider streams every part.

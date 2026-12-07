@@ -2143,6 +2143,7 @@ where
                         }
                         if cron.is_err() { eprintln!("pharos worker cron tick failed"); }
                     }
+                    let mut failed_choice: Option<Binding> = None;
                     let iteration = (|| {
                         let choices = b.model_choices();
                         let pins: Vec<_> = choices.iter().map(|(_, choice)| {
@@ -2155,12 +2156,14 @@ where
                             .block_unconfigured_direct(&b.channel, &b.agent, &b.principal, &b.member_instance, &pins)
                             .map_err(|_| "profile status unavailable")?;
                         for (index, (_, choice)) in choices.into_iter().enumerate() {
+                            failed_choice = Some(choice.binding());
                             let mut model = GuardedModel {
                                 live_text: health.live_text.clone(),
                                 inner: factory(&choice, task_cancelled.clone())?,
                                 cancelled: task_cancelled.clone(),
                             };
                             choice.run_ready_with_desktop(shared.clone(), &mut model, Some(desktop.clone()), index == 0)?;
+                            failed_choice = None;
                         }
                         Ok::<_, &'static str>(Vec::<(String, String)>::new())
                     })();
@@ -2169,7 +2172,7 @@ where
                             let tenant = TenantId::parse(&b.tenant).map_err(|_| "invalid worker binding")?;
                             let (_, runtime) = shared.tenants.authentication_runtime(&tenant).map_err(|_| "tenant unavailable")?;
                             let mut coordinator = Coordinator::open(&runtime).map_err(|_| "coordinator unavailable")?;
-                            orchestration::block_ready_for_binding(&mut coordinator, &b.binding(), 100).map_err(|_| "blocked state unavailable")
+                            mark_failed_choice(&coordinator, &b, failed_choice.as_ref())
                         })();
                         if marked.is_err() { eprintln!("pharos worker could not record blocked state"); }
                     }
@@ -2201,6 +2204,21 @@ where
     Ok(webhook_router(config, bridge, lease.clone(), webhook_key)
         .layer(axum::Extension(lifetime))
         .layer(axum::Extension(lease)))
+}
+
+fn mark_failed_choice(coordinator: &Coordinator, worker: &WorkerBinding, failed: Option<&Binding>) -> Result<(), &'static str> {
+    let pins: Vec<_> = worker.model_choices().iter().map(|(_, choice)| {
+        let binding = choice.binding();
+        format!("{}\0{}", binding.model_ref, binding.model_config_revision)
+    }).collect();
+    coordinator.block_unconfigured_direct(&worker.channel, &worker.agent, &worker.principal, &worker.member_instance, &pins).map_err(|_| "blocked state unavailable")?;
+    if let Some(binding) = failed {
+        let scope = pharos_server::superagent::Scope { tenant: binding.tenant.clone(), channel: binding.channel.clone(), principal: binding.principal.clone(), member_instance: binding.member_instance.clone(), agent: binding.agent.clone(), model_ref: format!("{}\0{}", binding.model_ref, binding.model_config_revision) };
+        for run in coordinator.ready_for_scope(&scope, 100).map_err(|_| "blocked state unavailable")? {
+            coordinator.mark_blocked(&run, false).map_err(|_| "blocked state unavailable")?;
+        }
+    }
+    Ok(())
 }
 
 /// Inject a scripted model into the real worker lifecycle in unit fixtures.
@@ -2264,6 +2282,26 @@ mod runtime_tests {
                 AssistantContent::text("synthetic done"),
             ]))
         }
+    }
+    #[test]
+    fn failed_model_choice_preserves_other_allowed_and_unknown_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = pharos_server::TenantCatalog::initialize(&dir.path().join("catalog")).unwrap();
+        let runtime = catalog.bootstrap(&TenantId::parse("tenant-a").unwrap()).unwrap();
+        let mut coordinator = Coordinator::initialize(&runtime).unwrap();
+        let worker = WorkerBinding { allowed_models: vec!["alternate".into()], tenant:"tenant-a".into(), channel:"channel".into(), principal:"owner".into(), member_instance:"member".into(), agent:"agent".into(), model_ref:"opencode-go".into(), model:"default".into(), instructions:"fixture".into(), max_steps:2, max_tools:1, budget_ms:60000, human_input_allow_members:false, human_input_max_wait_seconds:60, agent_secret:SecretRef::Environment{name:"TEST_AGENT".into()}, model_secret:SecretRef::Environment{name:"TEST_MODEL".into()} };
+        let choices=worker.model_choices();
+        let pin=|binding: &Binding| format!("{}\0{}",binding.model_ref,binding.model_config_revision);
+        let first=choices[0].1.binding(); let second=choices[1].1.binding();
+        let mut enqueue=|id: &str, value: &str| coordinator.enqueue_with_budget("channel","agent","owner","member",id,"fixture",2,1,60000,value).unwrap();
+        let failed=enqueue("failed",&pin(&first));
+        let alternate=enqueue("alternate",&pin(&second));
+        let unknown=enqueue("unknown",&pin(&first));
+        runtime.open_database().unwrap().execute("UPDATE sa_run SET status='unknown' WHERE id=?1",[&unknown]).unwrap();
+        mark_failed_choice(&coordinator,&worker,Some(&first)).unwrap();
+        assert_eq!(coordinator.status(&failed).unwrap(),"blocked_retry");
+        assert_eq!(coordinator.status(&alternate).unwrap(),"ready");
+        assert_eq!(coordinator.status(&unknown).unwrap(),"unknown");
     }
     #[test]
     #[ignore = "explicit live provider call using registry-injected credential"]

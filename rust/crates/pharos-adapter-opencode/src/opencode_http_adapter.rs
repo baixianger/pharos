@@ -88,7 +88,7 @@ impl Projection {
         let Some(id) = data["id"].as_str() else { return };
         let key = format!("{mid}:tool:{id}");
         if kind == "session.tool.input.started" {
-            if let Some(name) = data["name"].as_str() { self.set(key, TurnPart::ToolCall { call_id: id.into(), name:name.into(), status:ToolCallStatus::Preparing, input:None, output:None, exit_code:None, diff:None, error:None, meta:None }); }
+            if let Some(name) = data["name"].as_str() { self.set(key, TurnPart::ToolCall { call_id: id.into(), name:name.into(), status:ToolCallStatus::Preparing, input:None, output:None, exit_code:None, diff:None, error:None, meta:None, subagent:None }); }
             return;
         }
         let Some(index) = self.keys.get(&key).copied() else { return };

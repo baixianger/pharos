@@ -152,7 +152,8 @@ pub fn parse_turns(records: &[Value]) -> Vec<TurnRecord> {
                         diff: None,
                         error: None,
                         meta: None,
-                    });
+
+                    subagent: None,});
                     if !call_id.is_empty() {
                         tool_indices.insert(call_id, index);
                     }
@@ -776,7 +777,8 @@ mod tests {
                     diff: None,
                     error: None,
                     meta: Some(json!({"cwd": "/ws"})),
-                },
+
+                subagent: None,},
             ]
         );
     }
