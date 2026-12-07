@@ -4,13 +4,19 @@ summary: 对照 T3 Code、Orca 与 Pharos 的各 Agent Session 接入方式，�
 
 # Session access quirks
 
-最后核查：2026-12-06。这里的 quirks 是 **Agent 协议和会话生命周期的特殊限制**。安装路径、系统服务和文件权限见 [Client platform quirks](../client-platform-quirks.md)。逐厂商资料见 [vendor integration index](../research/vendor-integration/README.md)。
+最后核查：2026-12-07。这里的 quirks 是 **Agent 协议和会话生命周期的特殊限制**。安装路径、系统服务和文件权限见 [Client platform quirks](../client-platform-quirks.md)。逐厂商资料见 [vendor integration index](../research/vendor-integration/README.md)。
 
 macOS 客户端 2.0.10 已发布本机历史分页、Session 输入框及 native queue 接线；用户已在本机确认延迟队列送达，跨平台消费、完成状态对账和其他双客户端场景仍需验收。本文是现有实现与参考项目的对照，不是所有厂商已经通过验收的功能承诺。
 
 ## 开发树修正（2026-12-07）
 
 Cursor argv 与 Cursor ACP 是不同的恢复入口；历史记录的 transport 不匹配时，在调用厂商前拒绝恢复，不跨存储碰运气。Antigravity ACP 只声明已经实现的客户端能力，不声明文件读写；未实现的反向 RPC 返回 method-not-found。ACP v1 恢复按 initialize 分别公布的 loadSession / sessionCapabilities.resume 选择；未公布则不调用。返回非 v1 协议时关闭连接，不假装兼容。以上为开发源码与离线协议回归；不代表安装版或所有厂商版本已实机验收。
+
+### 维护模块与运行时所有权
+
+六个现有厂商族分别维护 Rust adapter；通用 ACP 引擎不依赖 Cursor，Cursor 只提供其专用 surface/HITL 扩展。AGY 的独立 ACP 实现保留兼容边界；不宣称它已切换共享引擎。发现目录、厂商存储读取和恢复命令由各厂商模块维护，核心负责聚合、授权、运行时所有权和持久收据。所有模块随 Node/CLI 一起升级。
+
+同一 app-server 的多个客户端可能共享同一个持有运行时；窗口数量不能判断写锁归属。`PromptMode::Queue` 对已持有会话的等待调度，与对外部持有者的原生 shared-server queue 是两条路径。当前已有后者，入队回执仍不等于开始或完成执行。历史读取、实时观察、恢复、发送、调整运行和回答审批分别判断，不因模块已分开而自动开放。
 
 ### Gemini 身份迁移
 

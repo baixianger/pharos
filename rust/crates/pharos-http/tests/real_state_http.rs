@@ -205,15 +205,14 @@ async fn real_sessions_are_empty_and_live_actions_unavailable() {
         json!({"text": "hi"}),
     )
     .await;
-    assert_eq!(status, StatusCode::BAD_GATEWAY);
-    assert_eq!(error["error"]["code"], "operationFailed");
-    assert!(
-        error["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("--session-adapter"),
-        "explicit unavailable message expected: {error}"
-    );
+    // The existing no-adapter contract is a confirmed pre-dispatch failure,
+    // not an ambiguous upstream execution failure (error.rs, since 601434e7).
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{error}");
+    assert_eq!(error["error"]["code"], "notDispatched");
+    assert_eq!(error["error"]["message"], "Session adapter unavailable");
+    let (status, sessions_after) = get(&app, "/api/v1/sessions").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(sessions_after, json!([]), "a rejected send must not create a session");
 
     let (status, error) = send_json(
         &app,

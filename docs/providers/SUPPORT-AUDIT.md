@@ -171,7 +171,7 @@ availability and content hashes with `python3 Scripts/provider-regression.py evi
 
 ## Registered regression checks
 
-- Total registered checks in `regression-matrix.json`: **85** (**79** default-runnable offline checks, **6** opt-in live probes).
+- Total registered checks in `regression-matrix.json`: **83** (**77** default-runnable offline checks, **6** opt-in live probes).
 - Run offline regression by filter: `python3 scripts/provider-regression.py run --provider <id> --capability <cap>`.
 - Run CLI version drift check: `python3 scripts/provider-regression.py versions`.
 - Compare before/after upgrade reports: `python3 scripts/provider-regression.py compare <before.json> <after.json>`.
