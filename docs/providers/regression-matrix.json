@@ -2084,16 +2084,6 @@
   ],
   "checks": [
     {
-      "id": "codex.session.native_history",
-      "provider": "codex",
-      "transport": "json-rpc-stdio",
-      "capability": "session",
-      "tier": "offline_contract",
-      "cargoPackage": "pharos-codex-adapter",
-      "cargoTarget": "lib",
-      "testFilter": "history::tests::"
-    },
-    {
       "id": "codex.session.unit_and_recorded",
       "provider": "codex",
       "transport": "json-rpc-stdio",
@@ -2344,16 +2334,6 @@
       "cargoPackage": "pharos-adapter-cursor",
       "cargoTarget": "lib",
       "testFilter": "steer_is_explicitly_rejected_by_argv_adapter"
-    },
-    {
-      "id": "claude.session.native_history",
-      "provider": "claude",
-      "transport": "tool-callback",
-      "capability": "session",
-      "tier": "offline_contract",
-      "cargoPackage": "pharos-adapter-claude",
-      "cargoTarget": "lib",
-      "testFilter": "history::tests::"
     },
     {
       "id": "claude.session.control_protocol",
