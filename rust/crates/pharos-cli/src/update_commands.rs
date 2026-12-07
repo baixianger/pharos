@@ -467,6 +467,8 @@ mod tests {
             let server = thread::spawn(move || {
                 while !done.load(Ordering::Acquire) {
                     let (mut stream, _) = match listener.accept() { Ok(v) => v, Err(e) if e.kind() == io::ErrorKind::WouldBlock => { thread::sleep(Duration::from_millis(2)); continue; }, Err(e) => panic!("listener error: {e}") };
+                    // Accepted socket blocking behavior differs by platform.
+                    stream.set_nonblocking(false).unwrap();
                     stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
                     let mut raw = Vec::new(); let mut b = [0; 1024];
                     while !raw.windows(4).any(|v| v == b"\r\n\r\n") { let n = stream.read(&mut b).unwrap(); if n == 0 { break; } raw.extend_from_slice(&b[..n]); }
