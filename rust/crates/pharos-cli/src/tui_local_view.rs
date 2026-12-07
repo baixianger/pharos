@@ -835,6 +835,13 @@ mod tests {
             let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(width,height)).unwrap();
             term.draw(|f| view.draw(f,Rect::new(0,3,width,height-3))).unwrap();
             let input=view.composer_rect; assert!(input.y>=3 && input.width>2 && input.height>=3);
+            let buf = term.backend().buffer();
+            assert_eq!(view.history_rect.bottom() + 1, input.y);
+            let context_y = input.bottom() - 1;
+            let context: String = (input.x + 1..input.right() - 1).map(|x| buf[(x, context_y)].symbol()).collect();
+            assert!(context.contains("Context"), "{context}");
+            assert_eq!(buf[(input.x + 1, context_y)].bg, buf[(input.x + 1, input.y + 1)].bg);
+            assert_ne!(buf[(input.x + 1, input.y - 1)].bg, buf[(input.x + 1, input.y + 1)].bg);
             for (x,y) in [(input.x+1,input.y+1),(input.right()-2,input.bottom()-2),(input.x,input.y)] {
                 view.composer_focus=false;
                 view.handle(&Event::Mouse(crossterm::event::MouseEvent { kind:MouseEventKind::Down(MouseButton::Left), column:x,row:y,modifiers:KeyModifiers::NONE }));
@@ -2671,17 +2678,25 @@ impl LocalView {
         let (draft_rows, cursor_column) = draft_lines(&self.draft, usize::from(panes[1].width.saturating_sub(2)));
         let max_composer = panes[1].height.saturating_sub(4).max(3);
         let composer_height = (draft_rows.len().saturating_add(3).clamp(4, 9) as u16).min(max_composer);
-        let history_parts = crate::tui_layout::conversation(panes[1], 1, composer_height);
-        frame.render_widget(crate::tui_style::content_panel(""), history_parts[1]);
+        let history_parts = crate::tui_layout::conversation(panes[1], 0, composer_height);
         self.composer_rect = history_parts[2];
         let options_bar = Rect::new(self.composer_rect.x.saturating_add(1), self.composer_rect.y, self.composer_rect.width.saturating_sub(2), self.composer_rect.height.min(1));
         let usage = crate::tui_context::ContextUsage::from_turns(&serde_json::Value::Array(self.history_turns.clone()));
-        if let Some(ratio) = usage.ratio() { frame.render_widget(Gauge::default().ratio(ratio).label(usage.label()).gauge_style(crate::tui_style::accent()), history_parts[1]); } else { frame.render_widget(Paragraph::new(usage.label()).style(crate::tui_style::muted()), history_parts[1]); }
         let composer_title = if self.pending_send { "Pending · Ctrl-G" } else if self.send_allowed && self.route == MachineRoute::Local && self.delivery_mode == "nativeQueue" { "Native queue · Enter" } else if self.send_allowed && self.route == MachineRoute::Local { "Message · Enter" } else { "Read only" };
         let visible_height = usize::from(self.composer_rect.height.saturating_sub(2));
         let offset = draft_rows.len().saturating_sub(visible_height);
         let composer = Paragraph::new(draft_rows.iter().skip(offset).cloned().collect::<Vec<_>>().join("\n")).block(crate::tui_style::input_panel(composer_title));
         frame.render_widget(composer, self.composer_rect);
+        // Context occupies the composer's reserved bottom row, sharing its inset
+        // and background; it does not create a third conversation surface.
+        if self.composer_rect.height >= 3 && self.composer_rect.width > 2 {
+            let context = Rect::new(self.composer_rect.x + 1, self.composer_rect.bottom() - 1, self.composer_rect.width - 2, 1);
+            if let Some(ratio) = usage.ratio() {
+                frame.render_widget(Gauge::default().ratio(ratio).label(usage.label()).gauge_style(crate::tui_style::accent()), context);
+            } else {
+                frame.render_widget(Paragraph::new(usage.label()).style(crate::tui_style::muted()), context);
+            }
+        }
         if self.composer_focus && visible_height > 0 && self.composer_rect.width > 2 {
             frame.set_cursor_position(Position::new(self.composer_rect.x + 1 + cursor_column.min(usize::from(self.composer_rect.width.saturating_sub(3))) as u16, self.composer_rect.y + 1 + draft_rows.len().saturating_sub(1 + offset) as u16));
         }
