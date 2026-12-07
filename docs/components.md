@@ -5,11 +5,11 @@ summary: Core components track implementation ownership and scoped acceptance; P
 # CLI / API / Core components
 
 
-## ACP process extraction (development)
+## Shared ACP engine (development)
 
 | Component | Implementation | Regression | Status |
 |---|---|---|---|
-| Shared ACP child | `rust/crates/pharos-adapter-acp` used by Cursor ACP | Isolated stdio framing and two independent mock children; Cursor ACP contract tests | Process lifecycle, frame writes, diff parsing and ordered turn projection extracted; session runtime, correlation and vendor behavior remain in Cursor. AGY remains independent. Not a complete generic ACP provider. |
+| Shared ACP engine | `rust/crates/pharos-adapter-acp` (`AcpChild`, `engine`, `extension`, diff/projection) used by Cursor ACP | Isolated stdio framing and two mock children; engine contract tests (initialize/load rejection, resume, reconnect and retired-permission fencing, HITL forms, native command catalogs, turn ordering); Cursor wrapper contract tests | Engine, RPC correlation, prompts, timeouts and interaction ownership now live in ACP with their existing tests; Cursor keeps a thin wrapper, its surface mapper/manifest and its two vendor methods through `AcpSurfaceExtension`. A generic engine advertises no Cursor surface. Generic/OpenCode construction switch and Node wiring are the next slice; AGY remains independent. Not a released generic ACP provider. |
 
 ## Provider module isolation (in progress)
 

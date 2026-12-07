@@ -110,20 +110,23 @@ jobs:
             grep -F "services::node_sessions::tests::$test: test" "$RUNNER_TEMP/node-session-tests.txt"
           done
           cargo test --locked -p pharos-http --lib services::node_sessions::tests
-      - name: Shared ACP child and Cursor ACP contracts
+      - name: Shared ACP engine, child transport and Cursor wrapper contracts
         working-directory: rust
         run: |
           set -o pipefail
-          cargo test --locked -p pharos-adapter-acp --lib -- --list | tee "$RUNNER_TEMP/acp-child-tests.txt"
-          grep -Fx 'tests::stdio_instances_are_isolated_and_frames_roundtrip: test' "$RUNNER_TEMP/acp-child-tests.txt"
-          grep -Fx 'tests::drop_terminates_running_child: test' "$RUNNER_TEMP/acp-child-tests.txt"
-          grep -Fx 'projection::tests::real_acp_turn_maps_ordered_reasoning_text_edit_bash_parts: test' "$RUNNER_TEMP/acp-child-tests.txt"
-          grep -Fx 'projection::tests::acp_usage_update_maps_token_counts_and_never_money: test' "$RUNNER_TEMP/acp-child-tests.txt"
+          cargo test --locked -p pharos-adapter-acp --lib -- --list | tee "$RUNNER_TEMP/acp-engine-tests.txt"
+          grep -Fx 'tests::stdio_instances_are_isolated_and_frames_roundtrip: test' "$RUNNER_TEMP/acp-engine-tests.txt"
+          grep -Fx 'tests::drop_terminates_running_child: test' "$RUNNER_TEMP/acp-engine-tests.txt"
+          grep -Fx 'projection::tests::real_acp_turn_maps_ordered_reasoning_text_edit_bash_parts: test' "$RUNNER_TEMP/acp-engine-tests.txt"
+          grep -Fx 'projection::tests::acp_usage_update_maps_token_counts_and_never_money: test' "$RUNNER_TEMP/acp-engine-tests.txt"
+          grep -Fx 'engine::tests::reconnect_rejects_old_permission_without_writing_to_new_process: test' "$RUNNER_TEMP/acp-engine-tests.txt"
+          grep -Fx 'engine::tests::acp_resume_session_calls_session_load_and_runs_prompt: test' "$RUNNER_TEMP/acp-engine-tests.txt"
+          grep -Fx 'engine::tests::generic_engine_claims_no_vendor_surface_or_manifest: test' "$RUNNER_TEMP/acp-engine-tests.txt"
           cargo test --locked -p pharos-adapter-acp --lib
           cargo test --locked -p pharos-adapter-cursor --lib acp::tests -- --list | tee "$RUNNER_TEMP/cursor-acp-tests.txt"
-          test "$(grep -c '^acp::tests::.*: test$' "$RUNNER_TEMP/cursor-acp-tests.txt")" -ge 8
-          grep -Fx 'acp::tests::reconnect_rejects_old_permission_without_writing_to_new_process: test' "$RUNNER_TEMP/cursor-acp-tests.txt"
-          grep -Fx 'acp::tests::cursor_acp_resume_session_calls_session_load_and_runs_prompt: test' "$RUNNER_TEMP/cursor-acp-tests.txt"
+          grep -Fx 'acp::tests::missing_cursor_binary_is_an_explicit_error: test' "$RUNNER_TEMP/cursor-acp-tests.txt"
+          grep -Fx 'acp::tests::acp_hitl_methods_are_surfaced_and_others_are_not: test' "$RUNNER_TEMP/cursor-acp-tests.txt"
+          grep -Fx 'acp::tests::cursor_surface_extension_claims_only_cursor_surfaces: test' "$RUNNER_TEMP/cursor-acp-tests.txt"
           cargo test --locked -p pharos-adapter-cursor --lib acp::tests
       - name: OpenCode adapter regression
         working-directory: rust

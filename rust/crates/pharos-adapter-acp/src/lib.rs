@@ -1,9 +1,16 @@
-//! Shared ACP stdio child lifecycle and JSON line writes.
+//! Shared ACP implementation: child lifecycle, JSON line writes and the session
+//! engine (RPC correlation, prompts, interactions, native command catalogs).
 //!
-//! Session state, RPC correlation and vendor-specific events remain with the
-//! calling adapter until their contracts are shared without losing behavior.
+//! Vendor-only behaviour is injected through [`AcpSurfaceExtension`]; the crate
+//! never depends on a provider crate, so every configured ACP command can use
+//! one engine instead of a vendor copy.
 pub mod diff;
+pub mod engine;
+pub mod extension;
 pub mod projection;
+
+pub use engine::{AcpIdentity, AcpSessionAdapter, native_frame};
+pub use extension::AcpSurfaceExtension;
 
 use pharos_agent_session::AdapterError;
 use serde_json::Value;
