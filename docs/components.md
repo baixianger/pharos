@@ -5,6 +5,14 @@ summary: macOS 2.0.12 is published; the next local TUI revision integrates share
 # CLI / API / Core components
 
 
+## Provider module isolation (in progress)
+
+| Component | Implementation | Decision | Regression checks | Status |
+| --- | --- | --- | --- | --- |
+| OpenCode Session adapter | `pharos-adapter-opencode` → `pharos-agent-session::SessionAdapter`; Node `pharos-http::services::node_sessions` assembles instances | **adopt now** move existing HTTP runtime, CLI driver and executable resolution together; preserve core ownership and receipts | `cargo test -p pharos-adapter-opencode`; compile `pharos-http` | **passed** isolated adapter tests (8) and offline HTTP/CLI compile checks; real provider execution **unverified**. This is one extraction, not complete provider isolation |
+
+Claude, generic ACP and shared discovery/history remain elsewhere. This change does not add dynamic plugins, a separate updater, or claim new provider capabilities.
+
 ## Local TUI revision (development, 2026-12-06)
 
 [ADR-0025](adr/0025-local-tui-client-and-provider-capabilities.md) is the accepted contract. These rows supersede older presentation choices below; a passing module check does not establish a deployed product capability.
