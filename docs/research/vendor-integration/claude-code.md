@@ -46,7 +46,8 @@ Session 读取、attach、恢复、发送及 T3 / Orca 对照统一维护在 [Se
 - `docs/operations/agent-status-hooks.md` — install/verify; isolated-HOME gotcha
 - `examples/hooks/claude-code.status.settings.json` — illustrative global hooks (not installed into this repo's project settings)
 - `docs/cli-daemon.md`, `rust/crates/pharos-cli/src/hook.rs`, `session_commands.rs::map_hook_event_to_state`
-- `rust/crates/pharos-http/src/services/claude_adapter.rs` — stdio stream-json control protocol adapter
+- `rust/crates/pharos-adapter-claude/src/lib.rs` — stdio stream-json control protocol adapter (Pharos source relocation, 2026-12-07; vendor behavior unchanged)
+- `rust/crates/pharos-adapter-claude/src/history.rs` — bounded native text-history reader; Node HTTP retains authorization and the outer Session-bound cursor
 - `docs/providers/SUPPORT-AUDIT.md` — transport labeled `tool-callback`; **Context Summary = n/a** (not implemented)
 - `integrations/claude-channel/README.md` — MCP Channel contract; **does not write Claude's private inbox-socket protocol**
 - Pitfalls: `internal/pitfalls/2026-11-17_threads-binding-hook-lifecycle.md` (Stop ≠ process exit), `2026-11-17_claude-exit-recovery.md`, `2026-11-20_claude-ssh-login-context.md`

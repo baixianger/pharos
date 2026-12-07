@@ -1,5 +1,5 @@
 ---
-summary: macOS 2.0.12 is published; the next local TUI revision integrates shared layout, provider capabilities and public-text streaming, with end-to-end acceptance tracked separately.
+summary: Core components track implementation ownership and scoped acceptance; Provider isolation and TUI follow-ups remain separate from historical release evidence.
 ---
 
 # CLI / API / Core components
