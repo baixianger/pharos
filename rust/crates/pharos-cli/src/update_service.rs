@@ -22,7 +22,15 @@ fn checked_helper(state: &Installed) -> Result<Vec<u8>, String> {
     if hex::encode(Sha256::digest(&data)) != expected { return Err("Service helper checksum differs from package".into()); }
     Ok(data)
 }
-pub(super) fn bounded(mut command: Command, timeout: Duration) -> Result<std::process::Output, String> {
+pub(super) fn bounded(command: Command, timeout: Duration) -> Result<std::process::Output, String> {
+    bounded_impl(command, timeout, None)
+}
+
+pub(super) fn bounded_structured(command: Command, timeout: Duration, stdout_limit: usize) -> Result<std::process::Output, String> {
+    bounded_impl(command, timeout, Some(stdout_limit))
+}
+
+fn bounded_impl(mut command: Command, timeout: Duration, stdout_limit: Option<usize>) -> Result<std::process::Output, String> {
     // Helper JSON and diagnostics are small; temporary files avoid inherited
     // pipes hanging on a service manager's unrelated descendants.
     let stdout = tempfile::tempfile().map_err(|_| "Cannot create service result file")?;
@@ -47,8 +55,12 @@ pub(super) fn bounded(mut command: Command, timeout: Duration) -> Result<std::pr
     let mut stdout = stdout; let mut stderr = stderr;
     stdout.rewind().map_err(|_| "Cannot read service result")?; stderr.rewind().map_err(|_| "Cannot read service result")?;
     let mut out = Vec::new(); let mut err = Vec::new();
-    stdout.take(32_769).read_to_end(&mut out).map_err(|_| "Cannot read service result")?;
+    let max_stdout = stdout_limit.unwrap_or(32_768);
+    stdout.take(max_stdout.saturating_add(1) as u64).read_to_end(&mut out).map_err(|_| "Cannot read service result")?;
     stderr.take(32_769).read_to_end(&mut err).map_err(|_| "Cannot read service result")?;
+    if stdout_limit.is_some_and(|limit| out.len() > limit) {
+        return Err("Structured subprocess output exceeds safe limit".into());
+    }
     Ok(std::process::Output { status, stdout: out, stderr: err })
 }
 

@@ -311,9 +311,7 @@ fn execute(args: &[String]) -> Result<Value, String> {
         let mut refresh = Command::new("brew"); refresh.arg("update");
         if !crate::update_service::bounded(refresh, Duration::from_secs(600))?.status.success() { return Err("Homebrew index refresh failed; Node was not stopped".into()); }
         let mut info = Command::new("brew"); info.args(["info", "--json=v2", "baixianger/pharos/pharos"]).env("HOMEBREW_NO_AUTO_UPDATE", "1");
-        let info = crate::update_service::bounded(info, Duration::from_secs(30))?;
-        let value: Value = serde_json::from_slice(&info.stdout).map_err(|_| "Homebrew package identity unavailable")?;
-        if !info.status.success() || value["formulae"][0]["versions"]["stable"] != target { return Err("Homebrew has not indexed the requested release; Node was not stopped".into()); }
+        verify_homebrew_info(info, &target)?;
         progress("Downloading the Homebrew package and dependencies…");
         let mut fetch = Command::new("brew"); fetch.args(["fetch", "--deps", "--retry", "baixianger/pharos/pharos"]).env("HOMEBREW_NO_AUTO_UPDATE", "1");
         if !crate::update_service::bounded(fetch, Duration::from_secs(600))?.status.success() { return Err("Homebrew package download failed; Node was not stopped".into()); }
@@ -388,9 +386,56 @@ fn execute(args: &[String]) -> Result<Value, String> {
     }
 }
 
+fn verify_homebrew_info(info: Command, target: &str) -> Result<(), String> {
+    let info = crate::update_service::bounded_structured(info, Duration::from_secs(30), 1024 * 1024)
+        .map_err(|error| if error == "Structured subprocess output exceeds safe limit" {
+            "Homebrew package metadata exceeds safe limit; Node was not stopped".to_owned()
+        } else { error })?;
+    if !info.status.success() { return Err("Homebrew package lookup failed; Node was not stopped".into()); }
+    let value: Value = serde_json::from_slice(&info.stdout).map_err(|_| "Homebrew package metadata is malformed; Node was not stopped")?;
+    if value["formulae"][0]["versions"]["stable"] != target {
+        return Err("Homebrew has not indexed the requested release; Node was not stopped".into());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    #[test]
+    fn brew_info_handles_large_json_and_rejects_overflow_and_failed_exit() {
+        fn generated(size: usize, code: u8, valid: bool) -> Command {
+            let mut command = Command::new("/bin/sh");
+            let program = if valid {
+                "awk 'BEGIN { printf \"{\\\"formulae\\\":[{\\\"versions\\\":{\\\"stable\\\":\\\"2.0.14\\\"}}],\\\"padding\\\":\\\"\"; for (i=0;i<".to_owned() + &size.to_string() + ";i++) printf \"x\"; printf \"\\\"}\" }'"
+            } else { "printf not-json".to_owned() };
+            command.arg("-c").arg(format!("{program}; exit {code}"));
+            command
+        }
+        assert!(verify_homebrew_info(generated(40_000, 0, true), "2.0.14").is_ok());
+        assert_eq!(verify_homebrew_info(generated(1_048_577, 0, true), "2.0.14").unwrap_err(), "Homebrew package metadata exceeds safe limit; Node was not stopped");
+        assert_eq!(verify_homebrew_info(generated(0, 0, false), "2.0.14").unwrap_err(), "Homebrew package metadata is malformed; Node was not stopped");
+        assert_eq!(verify_homebrew_info(generated(0, 1, false), "2.0.14").unwrap_err(), "Homebrew package lookup failed; Node was not stopped");
+        assert_eq!(verify_homebrew_info(generated(0, 1, true), "2.0.14").unwrap_err(), "Homebrew package lookup failed; Node was not stopped");
+    }
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "read-only check against the host Homebrew installation and current tap metadata"]
+    fn real_homebrew_info_over_32k_is_verified_without_installing() {
+        fn info() -> Command {
+            let mut command = Command::new("brew");
+            command.args(["info", "--json=v2", "baixianger/pharos/pharos"]).env("HOMEBREW_NO_AUTO_UPDATE", "1");
+            command
+        }
+        let output = info().output().expect("brew info available");
+        assert!(output.status.success(), "brew info failed");
+        assert!(output.stdout.len() > 32_769, "host metadata must exercise the previous truncation");
+        let value: Value = serde_json::from_slice(&output.stdout).expect("valid brew metadata");
+        let target = value["formulae"][0]["versions"]["stable"].as_str().expect("stable Homebrew version");
+        assert!(version(target).is_some(), "stable version has expected format");
+        verify_homebrew_info(info(), target).expect("production capture verifies host metadata");
+    }
     #[test]
     fn restore_requires_proven_original_package_and_no_migration_attempt() {
         assert!(may_restore_after_failure(false, false, false));
