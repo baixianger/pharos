@@ -793,6 +793,17 @@ fn record_cloud_error(
     *detail = Some(safe_text(&error).chars().take(2000).collect());
     *lines = vec![format!("{} · F9 Details", error_title(kind))];
 }
+/// A failed refresh keeps the messages already on screen unless the failure
+/// means the caller may no longer see them (401/403/404) or nothing was loaded.
+fn keeps_messages_on_history_error(has_messages: bool, error: &str) -> bool {
+    has_messages && !crate::tui_local_view::history_error_clears_content(error)
+}
+/// One short, deduplicated status line instead of a growing pile of retries.
+fn push_cloud_notice(lines: &mut Vec<String>, notice: &str) {
+    if lines.last().map(String::as_str) != Some(notice) {
+        lines.push(notice.to_owned());
+    }
+}
 fn safe_text(value: &str) -> String {
     value
         .chars()
@@ -1481,19 +1492,29 @@ fn run_ui(
                             previous = page.previous;
                         }
                         Err(e) => {
-                            cloud_messages = None;
-                            record_cloud_error(&mut lines, &mut error_detail, e, false);
+                            if keeps_messages_on_history_error(cloud_messages.is_some(), &e) {
+                                push_cloud_notice(&mut lines, "Older messages unavailable · retry");
+                            } else {
+                                cloud_messages = None;
+                                record_cloud_error(&mut lines, &mut error_detail, e, false);
+                            }
                         }
                     }
                 }
                 Reply::Messages(g, Err(e)) if g == generation => {
                     loading = false;
-                    cloud_messages = None;
-                    context_usage = Default::default();
-                    run_status = None;
-                    status_detail.clear();
-                    raw_context_detail = None;
-                    record_cloud_error(&mut lines, &mut error_detail, e, false);
+                    if keeps_messages_on_history_error(cloud_messages.is_some(), &e) {
+                        // Keep the transcript and the last run status so the next
+                        // tick can retry instead of freezing on one bad poll.
+                        push_cloud_notice(&mut lines, "Refresh failed · showing last messages");
+                    } else {
+                        cloud_messages = None;
+                        context_usage = Default::default();
+                        run_status = None;
+                        status_detail.clear();
+                        raw_context_detail = None;
+                        record_cloud_error(&mut lines, &mut error_detail, e, false);
+                    }
                 }
                 _ => {}
             }
@@ -2730,6 +2751,22 @@ fn execute(args: Vec<String>) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn history_errors_keep_loaded_messages_only_for_ordinary_failures() {
+        assert!(super::keeps_messages_on_history_error(true, "HTTP 503: busy"));
+        assert!(super::keeps_messages_on_history_error(true, "HTTP transport failed (timeout)"));
+        assert!(!super::keeps_messages_on_history_error(true, "HTTP 403: forbidden"));
+        assert!(!super::keeps_messages_on_history_error(true, "HTTP 404"));
+        assert!(!super::keeps_messages_on_history_error(false, "HTTP 503: busy"));
+    }
+    #[test]
+    fn repeated_history_failure_keeps_one_short_notice() {
+        let mut lines = Vec::new();
+        super::push_cloud_notice(&mut lines, "Refresh failed · showing last messages");
+        super::push_cloud_notice(&mut lines, "Refresh failed · showing last messages");
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0], "Refresh failed · showing last messages");
+    }
     #[test]
     fn image_policy_respects_terminal_and_no_color() {
         assert!(super::image_policy(true, false, Some("xterm-256color")));

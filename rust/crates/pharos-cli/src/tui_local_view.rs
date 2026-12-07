@@ -234,6 +234,20 @@ fn prepend_history(mut older: Vec<serde_json::Value>, current: &mut Vec<serde_js
     older.append(current);
     older
 }
+/// Ordinary history-read failures (transport, timeout, 5xx) are not evidence
+/// that the Session or its transcript disappeared, so the reader keeps what is
+/// already on screen. Authentication, authorization and deleted-Session
+/// failures are the exception: that content may no longer be the caller's to
+/// display, so it is cleared instead of cached behind an error line.
+pub(crate) fn history_error_clears_content(error: &str) -> bool {
+    matches!(
+        error
+            .strip_prefix("HTTP ")
+            .and_then(|v| v.get(..3))
+            .and_then(|v| v.parse::<u16>().ok()),
+        Some(401 | 403 | 404)
+    )
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -627,6 +641,50 @@ mod tests {
         replies.send(Reply::History(4, None, Err("offline".into()))).unwrap(); view.update();
         assert!(!view.history_turns.is_empty()); assert!(view.history_refresh_failed); assert!(view.body.is_empty());
         view.refresh_history_at(true, now + std::time::Duration::from_secs(20)); assert!(commands.try_recv().is_err());
+    }
+    #[test]
+    fn history_error_classification_keeps_ordinary_failures_and_clears_revocations() {
+        assert!(!history_error_clears_content("HTTP 503: busy"));
+        assert!(!history_error_clears_content("HTTP 502: provider unavailable"));
+        assert!(!history_error_clears_content("HTTP transport failed (timeout); action outcome is unknown. Inspect owner state before any retry."));
+        assert!(!history_error_clears_content("Invalid history page"));
+        assert!(history_error_clears_content("HTTP 401: unauthorized"));
+        assert!(history_error_clears_content("HTTP 403"));
+        assert!(history_error_clears_content("HTTP 404: session not found"));
+    }
+    #[test]
+    fn older_page_transport_failure_keeps_loaded_turns_cursor_and_scroll() {
+        let (mut view, _, replies, _) = test_view();
+        view.machine = false; view.generation = 4; view.body.clear();
+        view.opened_session = Some("session-1".into());
+        view.history_turns = vec![test_turn("zero", "older"), test_turn("one", "current")];
+        view.history_cursor = Some("c:binding:older".into());
+        view.history_has_older_pages = true;
+        view.scroll = 3;
+        view.history_loading = true;
+        replies.send(Reply::History(4, Some("c:binding:older".into()), Err("HTTP 503: busy".into()))).unwrap();
+        view.update();
+        assert_eq!(view.history_turns.iter().map(|t|t["turnId"].as_str().unwrap()).collect::<Vec<_>>(), ["zero", "one"]);
+        assert_eq!(view.history_cursor.as_deref(), Some("c:binding:older"));
+        assert_eq!(view.scroll, 3);
+        assert!(view.body.is_empty());
+        assert!(view.history_refresh_failed);
+        assert!(!view.history_loading);
+    }
+    #[test]
+    fn revoked_history_failure_clears_turns_and_cursor() {
+        let (mut view, _, replies, _) = test_view();
+        view.machine = false; view.generation = 4; view.body.clear();
+        view.opened_session = Some("session-1".into());
+        view.history_turns = vec![test_turn("zero", "secret")];
+        view.history_cursor = Some("c:binding:older".into());
+        view.history_loading = true;
+        replies.send(Reply::History(4, Some("c:binding:older".into()), Err("HTTP 403: forbidden".into()))).unwrap();
+        view.update();
+        assert!(view.history_turns.is_empty());
+        assert!(view.history_cursor.is_none());
+        assert!(!view.body.is_empty());
+        assert!(!view.history_refresh_failed);
     }
     #[test]
     fn background_refresh_preserves_explicit_older_pages_and_updates_same_turn() {
@@ -1827,8 +1885,17 @@ impl LocalView {
             }
         }
     }
-    fn history_error(&mut self, message: String, background: bool) {
-        if background {
+    fn history_error(&mut self, message: String, background: bool, older: bool, clears: bool) {
+        if clears {
+            self.history_turns.clear();
+            self.history_cursor = None;
+            self.history_refresh_failed = false;
+            self.body = message;
+            return;
+        }
+        if background || older {
+            // Keep the transcript, cursor and scroll position. A transport
+            // hiccup while paging is not a reason to throw away what was read.
             self.history_refresh_failed = true;
             // Node's bounded provider call can outlive an HTTP timeout; do not pile on retries.
             self.history_next_refresh = std::time::Instant::now() + std::time::Duration::from_secs(125);
@@ -2110,11 +2177,11 @@ impl LocalView {
                                     self.body.clear();
 
                                 }
-                                Ok(_) => self.history_error("History unavailable".into(), background),
-                                Err(_) => self.history_error("Invalid history page".into(), background),
+                                Ok(_) => self.history_error("History unavailable".into(), background, cursor.is_some(), false),
+                                Err(_) => self.history_error("Invalid history page".into(), background, cursor.is_some(), false),
                             }
                         }
-                        Err(e) => { let reason = self.error_info(&e); self.history_error(format!("History unavailable: {reason}"), background); },
+                        Err(e) => { let clears = history_error_clears_content(&e); let reason = self.error_info(&e); self.history_error(format!("History unavailable: {reason}"), background, cursor.is_some(), clears); },
                     }
                 }
                 _ => {}
