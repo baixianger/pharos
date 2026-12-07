@@ -491,17 +491,21 @@ impl Client {
             Err(error) if error == "HTTP 404" => json!({"superagents": []}),
             Err(error) => return Err(error),
         };
+        let channels = self.get(&["channels"], None)?;
         for a in agents["superagents"]
             .as_array()
             .ok_or("Invalid Super Agent list")?
         {
             let c = field(a, "channelId")?;
             entries.push(Entry {
-                title: format!("Super Agent · {}", c),
+                title: channels["channels"].as_array()
+                    .and_then(|rows| rows.iter().find(|row| row["id"].as_str() == Some(c)))
+                    .and_then(|row| row["name"].as_str())
+                    .filter(|name| !name.trim().is_empty())
+                    .map(safe_text).unwrap_or_else(|| "Super Agent".into()),
                 target: Target::Agent(c.to_owned()),
             });
         }
-        let channels = self.get(&["channels"], None)?;
         for c in channels["channels"]
             .as_array()
             .ok_or("Invalid Channel list")?
@@ -1607,6 +1611,7 @@ fn run_ui(
                         } else {
                             local.set_image_providers(&[]);
                         }
+                        local.set_recent_limits(settings.recent_limits());
                         local.draw(f, outer[1]);
                         if !help_open && !settings.open && login_target.is_none() {
                             if let Some(images) = &mut images {
@@ -1618,15 +1623,7 @@ fn run_ui(
                     let cloud_parts = [ratatui::layout::Rect::default(), outer[1]];
                     action_rects = [ratatui::layout::Rect::default(); 3];
                     let body = {
-                        let chunks = Layout::default()
-                            .direction(Direction::Horizontal)
-                            .constraints([
-                                Constraint::Length(crate::tui_layout::sidebar_width(
-                                    cloud_parts[1].width,
-                                )),
-                                Constraint::Min(20),
-                            ])
-                            .split(cloud_parts[1]);
+                        let chunks = crate::tui_layout::panes(cloud_parts[1]);
                         f.render_widget(crate::tui_style::sidebar(), chunks[0]);
                         cloud_list_rect = chunks[0];
                         let items: Vec<_> = entries
@@ -1688,14 +1685,10 @@ fn run_ui(
                         .max(3)
                         .min(max_editor);
                     let has_context = matches!(active, Some(Target::Agent(_)));
-                    let right = Layout::default()
-                        .direction(Direction::Vertical)
-                        .constraints([
-                            Constraint::Min(3),
-                            Constraint::Length(if has_context { 2 } else { 0 }),
-                            Constraint::Length(editor_height),
-                        ])
-                        .split(body);
+                    let right = crate::tui_layout::conversation(body, if has_context { 2 } else { 0 }, editor_height);
+                    for pane in [right[0], right[1]] {
+                        f.render_widget(crate::tui_style::content_panel(""), pane);
+                    }
                     if has_context {
                         let label = match &run_status {
                             Some(status) => format!("{} · Run: {}", context_usage.label(), status),
@@ -2277,7 +2270,7 @@ fn run_ui(
                     crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left)
                         if !sending && !consent_mode && cloud_list_rect.contains(pos) =>
                     {
-                        let area = cloud_list_rect.inner(ratatui::layout::Margin::new(1, 1));
+                        let area = crate::tui_style::panel("").inner(cloud_list_rect);
                         if area.contains(pos) {
                             let i = list_state.offset() + usize::from(mouse.row - area.y);
                             if let Some((index, _)) = entries

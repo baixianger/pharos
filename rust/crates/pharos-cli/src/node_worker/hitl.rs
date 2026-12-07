@@ -106,7 +106,11 @@ impl HitlWorker {
             &self.token,
             Some(&self.origin),
             self.host_header.as_deref(),
-            Some(body),
+            if matches!(tail, ["hitl", "claim"] | ["hitl", "read", "claim"]) {
+                None
+            } else {
+                Some(body)
+            },
             30,
         )
     }
@@ -551,6 +555,39 @@ mod tests {
             }
         });
         (base, rx, thread)
+    }
+    #[test]
+    fn claim_requests_are_bodyless_and_other_actions_keep_json() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = dir.path().join("journal");
+        fs::create_dir(&journal).unwrap();
+        fs::set_permissions(&journal, fs::Permissions::from_mode(0o700)).unwrap();
+        let (server, server_rx, server_thread) = peer(vec!["{}", "{}", "{}"]);
+        let (owner, owner_rx, owner_thread) = peer(vec!["{}"]);
+        let device = dir.path().join("device");
+        let token = dir.path().join("token");
+        private_write(&device, &json!({"base":server,"origin":server,"credential":"synthetic","tenant":"t","nodeId":"n"}).to_string());
+        private_write(&token, "synthetic");
+        let worker = HitlWorker::open(&device, &dir.path().join("grant"), &owner, &token, &journal).unwrap();
+        worker.server(&["hitl", "claim"], json!({})).unwrap();
+        worker.server(&["hitl", "read", "claim"], json!({})).unwrap();
+        worker.server(&["hitl", "read", "r", "response"], json!({"marker":"value"})).unwrap();
+        worker.owner(json!({"action":"inspect"})).unwrap();
+        for path in ["/hitl/claim", "/hitl/read/claim"] {
+            let raw = server_rx.recv().unwrap();
+            let (head, body) = raw.split_once("\r\n\r\n").unwrap();
+            assert!(head.lines().next().unwrap().contains(path));
+            assert!(body.is_empty());
+            assert!(!head.to_ascii_lowercase().contains("content-type: application/json"));
+        }
+        let raw = server_rx.recv().unwrap();
+        let (_, body) = raw.split_once("\r\n\r\n").unwrap();
+        assert_eq!(serde_json::from_str::<Value>(body).unwrap(), json!({"marker":"value"}));
+        let raw = owner_rx.recv().unwrap();
+        let (_, body) = raw.split_once("\r\n\r\n").unwrap();
+        assert_eq!(serde_json::from_str::<Value>(body).unwrap(), json!({"action":"inspect"}));
+        server_thread.join().unwrap();
+        owner_thread.join().unwrap();
     }
     #[test]
     fn restart_after_start_only_queries_receipt_and_never_dispatches_answer() {

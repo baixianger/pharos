@@ -6,7 +6,7 @@ summary: Pharos shares one CLI/Node core; platform quirks cover install ownershi
 
 **Quirks** means platform-specific behavior that the local client must accommodate: paths, permissions, processes, installation and startup. This file records those constraints; release support still requires native acceptance. Agent protocol and Session ownership quirks are maintained separately in [Session access quirks](providers/session-access-quirks.md). One core and version line serves every platform ([ADR-0023 §9](adr/0023-desktop-client-and-local-first-data-routing.md#9-三平台发布与非阻断升级提示2026-12-03-已接受待实现)).
 
-Installation status refreshed 2026-12-06: public local-client release 2.0.8, Apple Silicon macOS. Platform-specific acceptance rows retain their dated source boundaries; Linux and native Windows release acceptance remain open. See [installation and upgrade](node-installation.md) for current commands.
+Installation status refreshed 2026-12-07: public local-client release 2.0.13, Apple Silicon macOS. Platform-specific acceptance rows retain their dated source boundaries; Linux and native Windows release acceptance remain open. See [installation and upgrade](node-installation.md) for current commands.
 
 ## Shared installation and upgrade behavior
 
@@ -14,7 +14,7 @@ Installation status refreshed 2026-12-06: public local-client release 2.0.8, App
 | --- | --- |
 | Multiple installation channels can coexist on PATH | Record the installation owner and stable executable entry point. Upgrade Homebrew through Homebrew; standalone installs through their own updater. Reject ambiguous ownership. |
 | Package installation is not account authorization | Package managers install without opening a login flow. Explicit `pharos-node setup` handles user sign-in, Node enrollment and background startup. |
-| Background Node can be executing work | An update notice must preserve stdout, JSON and exit status and must not pause current work. Apply only after explicit consent; defer while Node holds its runtime lease. Public 2.0.8 applies upgrades with `pharos update --apply`; source `2388e62c` makes bare `pharos update` confirm and apply, but is not yet published. |
+| Background Node can be executing work | An update notice must preserve stdout, JSON and exit status and must not pause current work. Apply only after explicit consent; defer while Node holds its runtime lease. Use `pharos update` to confirm and apply; `pharos update --check` checks availability without applying. The former `--apply` flag remains accepted. |
 | Node data outlives an installed package | Preserve identity, policies, execution records and project files across upgrades and service removal. Never create a replacement identity merely because the package version changed. |
 | Login startup differs from boot without login | Default to the user's account. Unattended operation requires separate configuration and acceptance; do not silently switch to root or LocalSystem. |
 
@@ -30,6 +30,7 @@ Installation status refreshed 2026-12-06: public local-client release 2.0.8, App
 | LaunchAgents start in a user login domain | Shell setup uses `gui/<uid>`; Homebrew delegates to `brew services`. Background survival and forced reconnect passed; physical logout/login was not exercised. |
 | Publisher signature and Apple notarization are separate from Pharos login | Release Mach-O files require Developer ID Application and Apple Accepted notarization. Shell/JS helpers use package checksums. No `.pkg`/`.dmg` claim. |
 | GUI services do not inherit an interactive shell setup | Persist a usable service PATH. JavaScript quota readers need Node.js; provider CLIs need their own installed binaries and accounts. |
+| Setting a timeout on a closed socket can fail even after the Server handled a request | HITL command/read claim endpoints have no request body in OpenAPI; send them without JSON. Keep JSON on read responses, answers and owner actions. On macOS 27.2 with ureq 2.12.1, a real worker reached TCP CLOSED before setting SO_RCVTIMEO and received EINVAL; Hyper 1.12 can close when a handler drops an unread request body. This mechanism was reproduced locally, but the original CI failure's exact close branch was not traced. Never retry a possibly applied answer to conceal a transport error. |
 
 ## Linux — native service accepted; release pending
 
