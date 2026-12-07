@@ -26,7 +26,7 @@ pub struct PromptTerminal {
 
 struct SharedState {
     /// Completed JSON-RPC responses keyed by numeric id.
-    responses: HashMap<u64, Result<Value, String>>,
+    responses: HashMap<u64, Result<Value, AdapterError>>,
     /// In-flight prompt request id → accumulated assistant text.
     assistant_text: HashMap<u64, String>,
     /// Terminal prompt outcomes keyed by request id.
@@ -175,12 +175,13 @@ impl AcpTransport {
             "initialize",
             json!({
                 "protocolVersion": 1,
-                "clientCapabilities": {
-                    "fs": {"readTextFile": true, "writeTextFile": true}
-                },
+                "clientCapabilities": {},
                 "clientInfo": {"name": "pharos", "version": "0.1.0"}
             }),
         )?;
+        if result.get("protocolVersion").and_then(Value::as_u64) != Some(1) {
+            return Err(AdapterError::new("AGY did not negotiate ACP protocol version 1"));
+        }
         self.initialize_result = Some(result);
         self.notify("initialized", json!({}))?;
         Ok(())
@@ -190,6 +191,60 @@ impl AcpTransport {
     /// handshake completed. Additive accessor for surface ingestion.
     pub fn initialize_result(&self) -> Option<&Value> {
         self.initialize_result.as_ref()
+    }
+
+    pub fn supports_restore(&self) -> bool {
+        self.supports_load() || self.supports_resume()
+    }
+
+    fn supports_load(&self) -> bool {
+        self.initialize_result.as_ref().and_then(|v| v.pointer("/agentCapabilities/loadSession"))
+            .and_then(Value::as_bool) == Some(true)
+    }
+
+    fn supports_resume(&self) -> bool {
+        self.initialize_result.as_ref().and_then(|v| v.pointer("/agentCapabilities/sessionCapabilities/resume"))
+            .is_some_and(Value::is_object)
+    }
+
+    pub fn restore_session(&mut self, params: Value) -> Result<Value, AdapterError> {
+        if self.supports_load() {
+            match self.request("session/load", params.clone()) {
+                Err(error) if self.supports_resume()
+                    && error.code == Some("rpcMethodNotFound") => {
+                        self.request("session/resume", params)
+                    }
+                result => result,
+            }
+        } else if self.supports_resume() {
+            self.request("session/resume", params)
+        } else {
+            Err(AdapterError::new("AGY did not advertise session restoration")
+                .with_code("unsupportedOperation").with_pre_send(true))
+        }
+    }
+
+    fn reject_unsupported_requests(&mut self) -> Result<(), AdapterError> {
+        let failure = self.shared.lock().ok().and_then(|state| state.child_error.clone());
+        if let Some(error) = failure { self.close(); return Err(AdapterError::new(error)); }
+        let unsupported = {
+            let mut state = self.shared.lock().map_err(|_| AdapterError::new("agy shared lock poisoned"))?;
+            let mut unsupported = Vec::new();
+            state.notifications.retain(|message| {
+                let request = message.get("id").is_some() && message.get("method").is_some()
+                    && message.get("result").is_none() && message.get("error").is_none();
+                if request && message["method"] != "session/request_permission" {
+                    unsupported.push(message["id"].clone());
+                    false
+                } else { true }
+            });
+            unsupported
+        };
+        for id in unsupported {
+            self.write_json(&json!({"jsonrpc":"2.0", "id":id,
+                "error":{"code":-32601,"message":"Method not found"}}))?;
+        }
+        Ok(())
     }
 
     fn alloc_id(&mut self) -> u64 {
@@ -302,6 +357,7 @@ impl AcpTransport {
     ) -> Result<PromptTerminal, AdapterError> {
         let deadline = Instant::now() + timeout;
         loop {
+            self.reject_unsupported_requests()?;
             {
                 let state = self
                     .shared
@@ -333,7 +389,7 @@ impl AcpTransport {
                                 error: None,
                             });
                         }
-                        Err(message) => return Err(AdapterError::new(message.clone())),
+                        Err(error) => return Err(error.clone()),
                     }
                 }
                 if state.reader_done {
@@ -363,6 +419,21 @@ impl AcpTransport {
     fn wait_response(&mut self, id: u64, timeout: Duration) -> Result<Value, AdapterError> {
         let deadline = Instant::now() + timeout;
         loop {
+            self.reject_unsupported_requests()?;
+            // Setup RPCs have no registered Session to deliver approval UI to.
+            // Decline rather than hang or silently grant an unknown request.
+            let setup_permissions = {
+                let mut state = self.shared.lock().map_err(|_| AdapterError::new("agy shared lock poisoned"))?;
+                let mut ids = Vec::new();
+                state.notifications.retain(|message| {
+                    if is_permission_request(message) { ids.push(message["id"].clone()); false } else { true }
+                });
+                ids
+            };
+            for id in setup_permissions {
+                self.respond(id, json!({"outcome":{"outcome":"cancelled"}}))?;
+            }
+
             {
                 let state = self
                     .shared
@@ -371,7 +442,7 @@ impl AcpTransport {
                 if let Some(result) = state.responses.get(&id) {
                     return match result {
                         Ok(value) => Ok(value.clone()),
-                        Err(message) => Err(AdapterError::new(message.clone())),
+                        Err(error) => Err(error.clone()),
                     };
                 }
                 if let Some(err) = state.child_error.as_ref() {
@@ -402,6 +473,7 @@ impl AcpTransport {
     }
 
     pub fn take_notifications(&mut self) -> Vec<Value> {
+        if self.reject_unsupported_requests().is_err() { self.close(); return Vec::new(); }
         self.shared
             .lock()
             .map(|mut state| state.notifications.drain(..).collect())
@@ -451,6 +523,7 @@ fn read_loop(
                     continue;
                 };
                 handle_incoming(&shared, &cv, message);
+                if shared.lock().map(|state| state.reader_done).unwrap_or(true) { break; }
             }
             Err(_) => break,
         }
@@ -473,7 +546,7 @@ fn handle_incoming(shared: &Arc<Mutex<SharedState>>, cv: &Arc<Condvar>, message:
         && message.get("error").is_none()
     {
         // Reader cannot write stdin; stash the request for the adapter.
-        capture_notification(&mut state.notifications, &message);
+        capture_notification(&mut state, &message);
         cv.notify_all();
         return;
     }
@@ -494,7 +567,11 @@ fn handle_incoming(shared: &Arc<Mutex<SharedState>>, cv: &Arc<Condvar>, message:
                     error: Some(detail.clone()),
                 },
             );
-            state.responses.insert(id, Err(detail));
+            let mut adapter_error = AdapterError::new(detail);
+            if error.get("code").and_then(Value::as_i64) == Some(-32601) {
+                adapter_error = adapter_error.with_code("rpcMethodNotFound");
+            }
+            state.responses.insert(id, Err(adapter_error));
             clear_active_prompt(&mut state, id);
             cv.notify_all();
             return;
@@ -523,7 +600,7 @@ fn handle_incoming(shared: &Arc<Mutex<SharedState>>, cv: &Arc<Condvar>, message:
             accumulate_agent_chunk(&mut state, &message);
             capture_commands(&mut state, &message);
         }
-        capture_notification(&mut state.notifications, &message);
+        capture_notification(&mut state, &message);
         cv.notify_all();
     }
 }
@@ -592,11 +669,25 @@ fn accumulate_agent_chunk(state: &mut SharedState, message: &Value) {
     }
 }
 
-fn capture_notification(queue: &mut VecDeque<Value>, message: &Value) {
-    if queue.len() == MAX_PENDING_NOTIFICATIONS {
-        let _ = queue.pop_front();
+fn is_permission_request(message: &Value) -> bool {
+    message["method"] == "session/request_permission" && message.get("id").is_some()
+        && message.get("result").is_none() && message.get("error").is_none()
+}
+
+fn capture_notification(state: &mut SharedState, message: &Value) {
+    if state.notifications.len() == MAX_PENDING_NOTIFICATIONS {
+        // Stream replay must never evict a question that still needs a reply.
+        if let Some(index) = state.notifications.iter().position(|v| v.get("id").is_none()) {
+            state.notifications.remove(index);
+        } else if message.get("id").is_none() {
+            return;
+        } else {
+            state.child_error = Some("AGY pending request capacity exceeded".into());
+            state.reader_done = true;
+            return;
+        }
     }
-    queue.push_back(message.clone());
+    state.notifications.push_back(message.clone());
 }
 
 /// Seed an isolated gemini-dir with only the auth material the CLI needs.
@@ -656,6 +747,58 @@ mod command_tests {
     use super::*;
 
     #[test]
+    #[cfg(unix)]
+    fn handshake_is_honest_and_rejects_unimplemented_client_requests() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let executable = root.path().join("fake-agy");
+        std::fs::write(&executable, r#"#!/usr/bin/env python3
+import json,sys
+initial=json.loads(sys.stdin.readline())
+assert initial['params']['clientCapabilities'] == {}
+print(json.dumps({'jsonrpc':'2.0','id':initial['id'],'result':{
+ 'protocolVersion':1,'agentCapabilities':{'sessionCapabilities':{'resume':{}}}}}),flush=True)
+assert json.loads(sys.stdin.readline())['method']=='initialized'
+request=json.loads(sys.stdin.readline())
+assert request['method']=='session/resume'
+print(json.dumps({'jsonrpc':'2.0','id':'fs-request','method':'fs/read_text_file','params':{'path':'/unread'}}),flush=True)
+reply=json.loads(sys.stdin.readline())
+assert reply['id']=='fs-request' and reply['error']['code']==-32601
+print(json.dumps({'jsonrpc':'2.0','id':'setup-permission','method':'session/request_permission','params':{'sessionId':'same-id','options':[]}}),flush=True)
+permission=json.loads(sys.stdin.readline())
+assert permission['id']=='setup-permission' and permission['result']['outcome']['outcome']=='cancelled'
+print(json.dumps({'jsonrpc':'2.0','id':request['id'],'result':{'sessionId':'same-id'}}),flush=True)
+for line in sys.stdin: pass
+"#).unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut transport = AcpTransport::spawn(AcpSpawnOptions { executable, ..Default::default() }).unwrap();
+        assert!(transport.supports_restore());
+        assert!(!transport.supports_load());
+        let result = transport.restore_session(json!({"sessionId":"same-id","cwd":"/repo","mcpServers":[]})).unwrap();
+        assert_eq!(result["sessionId"], "same-id");
+        assert!(transport.take_notifications().is_empty());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn unsupported_protocol_is_rejected_before_initialized() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let executable = root.path().join("fake-v2");
+        std::fs::write(&executable, r#"#!/usr/bin/env python3
+import json,sys
+request=json.loads(sys.stdin.readline())
+print(json.dumps({'jsonrpc':'2.0','id':request['id'],'result':{'protocolVersion':2}}),flush=True)
+assert sys.stdin.readline()==''
+"#).unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let error = match AcpTransport::spawn(AcpSpawnOptions { executable, ..Default::default() }) {
+            Ok(_) => panic!("unsupported protocol must not initialize"), Err(error) => error,
+        };
+        assert!(error.message.contains("protocol version 1"));
+    }
+
+    #[test]
     fn acp_catalog_is_session_scoped_and_preserves_notifications() {
         let state = Arc::new(Mutex::new(SharedState {
             responses: HashMap::new(), assistant_text: HashMap::new(),
@@ -664,6 +807,17 @@ mod command_tests {
             child_error: None, reader_done: false,
         }));
         let cv = Arc::new(Condvar::new());
+        let permission = json!({"jsonrpc":"2.0","id":"pending-approval","method":"session/request_permission","params":{"sessionId":"native-a"}});
+        handle_incoming(&state, &cv, permission.clone());
+        for _ in 0..MAX_PENDING_NOTIFICATIONS + 5 {
+            handle_incoming(&state, &cv, json!({"jsonrpc":"2.0","method":"session/update","params":{}}));
+        }
+        {
+            let mut guard = state.lock().unwrap();
+            assert!(guard.notifications.iter().any(|frame| frame == &permission));
+            assert!(guard.child_error.is_none());
+            guard.notifications.clear();
+        }
         let update = json!({"jsonrpc":"2.0","method":"session/update","params":{
             "sessionId":"native-a","update":{"sessionUpdate":"available_commands_update",
                 "availableCommands":[{"name":"review","description":"Review changes", "input":{"hint":"target"}}]}}});

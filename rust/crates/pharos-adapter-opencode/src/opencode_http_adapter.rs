@@ -658,7 +658,6 @@ impl SessionAdapter for OpenCodeHttpAdapter {
                 "session.list".into(),
                 "message.send".into(),
                 "session.observe".into(),
-                "turn.interrupt".into(),
             ],
         }
     }
@@ -868,7 +867,8 @@ impl SessionAdapter for OpenCodeHttpAdapter {
     }
 
     fn supports_correlated_interrupt(&self, _session_id: &str) -> bool {
-        true
+        // Both HTTP versions cancel by Session, without an expected-turn fence.
+        false
     }
 
     fn interrupt(&mut self, session_id: &str) -> Result<InterruptOutcome, AdapterError> {
@@ -1322,13 +1322,23 @@ mod tests {
                 error: None,
             },
         );
-        assert!(adapter.supports_correlated_interrupt("s"));
+        assert!(!adapter.supports_correlated_interrupt("s"));
         assert_eq!(adapter.active_turn_id("s").as_deref(), Some("t1"));
         assert_eq!(adapter.active_turn_id("other"), None);
         let err = adapter
             .wait_turn("s", "t1", Duration::from_millis(200))
             .expect_err("dropped event stream must not fabricate completion");
         assert!(err.message.contains("unknown"), "{err}");
+    }
+
+    #[test]
+    fn session_only_abort_never_advertises_exact_turn_interrupt() {
+        for v1 in [true, false] {
+            let (_sender, events) = std::sync::mpsc::channel();
+            let adapter = unit_adapter(v1, events);
+            assert!(!adapter.supports_correlated_interrupt("s"));
+            assert!(!adapter.manifest().capabilities.iter().any(|cap| cap == "turn.interrupt"));
+        }
     }
 
     #[test]

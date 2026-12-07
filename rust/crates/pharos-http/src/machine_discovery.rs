@@ -127,7 +127,7 @@ pub fn resume_command_for(agent: &str, native_id: &str) -> Option<String> {
         "claude" | "claude-code" => Some(format!("claude --resume {trimmed}")),
         "dsh" => Some(format!("dsh --resume {trimmed}")),
         "cursor" | "cursor-acp" | "cursor-cli" => Some(format!("agent --resume {trimmed}")),
-        "agy" | "antigravity" | "gemini" | "gemini-cli" => {
+        "agy" | "antigravity" => {
             Some(format!("agy --conversation {trimmed}"))
         }
         "opencode" => Some(format!("opencode --session {trimmed}")),
@@ -1154,7 +1154,8 @@ fn normalize_agent(raw: &str) -> &str {
         "claude" | "claude-code" => "claude",
         "codex" => "codex",
         "dsh" => "dsh",
-        "agy" | "antigravity" | "gemini" | "gemini-cli" => "agy",
+        "agy" | "antigravity" => "agy",
+        "gemini" | "gemini-cli" => "gemini-cli",
         "opencode" => "opencode",
         _ => raw,
     }
@@ -1703,6 +1704,16 @@ Filesystem     1024-blocks      Used Available Capacity iused     ifree %iused  
         assert_eq!(used, 200_000_000 * 1024);
         assert_eq!(pct, 40.0);
         assert_eq!(parse_df_k_root("Filesystem\n"), None);
+    }
+
+    #[test]
+    fn gemini_identity_never_uses_an_antigravity_resume_command() {
+        for provider in ["gemini", "gemini-cli"] {
+            assert_eq!(normalize_agent(provider), "gemini-cli");
+            assert_eq!(resume_command_for(provider, "native-id"), None);
+            assert_ne!(normalize_agent(provider), normalize_agent("agy"));
+        }
+        assert_eq!(resume_command_for("antigravity", "native-id").as_deref(), Some("agy --conversation native-id"));
     }
 
     #[test]

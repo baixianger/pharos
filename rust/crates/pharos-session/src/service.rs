@@ -1579,12 +1579,12 @@ impl AdapterSessionService {
 fn normalize_agent_label(raw: &str) -> &str {
     match raw.trim().to_ascii_lowercase().as_str() {
         "claude" | "claude-code" => "claude",
-        "cursor" | "cursor-acp" | "cursor-cli" => "cursor",
+        "cursor-acp" | "cursor_acp" => "cursor-acp",
+        "cursor" | "cursor-argv" | "cursor-cli" => "cursor",
         "agy" | "antigravity" => "agy",
         "opencode" => "opencode",
         "codex" => "codex",
         "dsh" => "dsh",
-        other if other.starts_with("cursor") => "cursor",
         _ => raw.trim(),
     }
 }
@@ -4021,6 +4021,31 @@ mod tests {
         assert!(another_node.native_gate("alias").unwrap().unwrap().try_lock().is_ok());
         drop(held);
         second.revive_existing_session("alias", None).unwrap();
+    }
+
+    #[test]
+    fn historical_cursor_transport_mismatch_never_reaches_adapter() {
+        for (configured, stored) in [("cursor-acp", "cursor"), ("cursor", "cursor-acp")] {
+            let dir = tempdir().unwrap();
+            let store = Arc::new(LifecycleStore::open_in_memory().unwrap());
+            store.upsert_session_metadata(&crate::SessionMetadataRecord {
+                session_id: "old-cursor".into(), host_id: "local".into(), agent_type: stored.into(),
+                workspace_path: "/repo".into(), native_id: Some("native-chat".into()),
+                mode: None, model: None, title: "History".into(), created_at_ms: 1, updated_at_ms: 1,
+            }).unwrap();
+            let resumed = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let service = AdapterSessionService::new(Box::new(ResumableFakeAdapter {
+                resume_block: None, resumed: resumed.clone(),
+                rotated_native: Arc::new(std::sync::Mutex::new(None)),
+            }), pharos_goals::open_goals_db(dir.path()).unwrap(),
+                Arc::new(RecordingEventSink::new()), "local", configured).with_lifecycle_store(store);
+            assert!(matches!(service.revive_existing_session("old-cursor", None),
+                Err(SessionError::UnsupportedOperation { .. })), "{stored} must not resume through {configured}");
+            assert!(resumed.lock().unwrap().is_empty());
+        }
+        assert_eq!(normalize_agent_label("cursor_acp"), "cursor-acp");
+        assert_eq!(normalize_agent_label("cursor-cli"), "cursor");
+        assert_ne!(normalize_agent_label("cursor-external"), "cursor");
     }
 
     #[test]

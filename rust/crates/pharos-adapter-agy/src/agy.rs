@@ -326,7 +326,7 @@ impl SessionAdapter for AgySessionAdapter {
     }
 
     fn supports_resume(&self) -> bool {
-        true
+        self.transport.supports_restore()
     }
 
     fn resume_session(
@@ -349,7 +349,7 @@ impl SessionAdapter for AgySessionAdapter {
             "cwd": cwd.clone(),
             "mcpServers": [],
         });
-        let mut load_res = self.transport.request("session/load", params.clone());
+        let mut load_res = self.transport.restore_session(params.clone());
         if let Err(ref err) = load_res {
             let lower = err.message.to_ascii_lowercase();
             if lower.contains("broken pipe")
@@ -359,23 +359,10 @@ impl SessionAdapter for AgySessionAdapter {
                 || lower.contains("not running")
             {
                 self.transport = AcpTransport::spawn(self.spawn_options.clone())?;
-                load_res = self.transport.request("session/load", params.clone());
+                load_res = self.transport.restore_session(params.clone());
             }
         }
-        let result = match load_res {
-            Ok(value) => value,
-            Err(load_err) => {
-                let lower = load_err.message.to_ascii_lowercase();
-                if lower.contains("method not found")
-                    || lower.contains("-32601")
-                    || lower.contains("unsupported")
-                {
-                    self.transport.request("session/resume", params)?
-                } else {
-                    return Err(load_err);
-                }
-            }
-        };
+        let result = load_res?;
 
         let resolved_id = result
             .get("sessionId")
@@ -554,8 +541,7 @@ pub fn native_frame_from_message(
 ) -> Option<NativeQuestionRequest> {
     let method = message.get("method").and_then(Value::as_str)?;
     let id = message.get("id").cloned()?;
-    let lower = method.to_ascii_lowercase();
-    if !lower.contains("request_permission") {
+    if method != "session/request_permission" {
         return None;
     }
     let payload = message.get("params").cloned().unwrap_or(Value::Null);
@@ -732,7 +718,7 @@ for line in sys.stdin:
     if msg_id is None:
         continue
     if method == "initialize":
-        resp = {{"jsonrpc": "2.0", "id": msg_id, "result": {{"agentCapabilities": {{"loadSession": True}}}}}}
+        resp = {{"jsonrpc": "2.0", "id": msg_id, "result": {{"protocolVersion":1,"agentCapabilities": {{"loadSession": True}}}}}}
     elif method == "session/load":
         resp = {{"jsonrpc": "2.0", "id": msg_id, "result": {{"sessionId": params.get("sessionId")}}}}
     elif method == "session/prompt":
@@ -862,7 +848,7 @@ for line in sys.stdin:
     if msg_id is None:
         continue
     if method == "initialize":
-        resp = {"jsonrpc": "2.0", "id": msg_id, "result": {}}
+        resp = {"jsonrpc": "2.0", "id": msg_id, "result": {"protocolVersion":1}}
     elif method == "session/new":
         resp = {"jsonrpc": "2.0", "id": msg_id, "result": {"sessionId": "agy-steer-1"}}
     elif method == "session/prompt":
@@ -937,7 +923,7 @@ for line in sys.stdin:
     if msg_id is None:
         continue
     if method == "initialize":
-        resp = {{"jsonrpc": "2.0", "id": msg_id, "result": {{}}}}
+        resp = {{"jsonrpc": "2.0", "id": msg_id, "result": {{"protocolVersion":1,"agentCapabilities":{{"loadSession":True,"sessionCapabilities":{{"resume":{{}}}}}}}}}}
     elif method == "session/new":
         resp = {{"jsonrpc": "2.0", "id": msg_id, "result": {{"sessionId": "agy-cfg-1"}}}}
     elif method == "session/set_config_option":
@@ -945,7 +931,7 @@ for line in sys.stdin:
         assert params.get("value") == "gemini-3.8-flash-low"
         resp = {{"jsonrpc": "2.0", "id": msg_id, "result": {{}}}}
     elif method == "session/load":
-        resp = {{"jsonrpc": "2.0", "id": msg_id, "error": {{"code": -32601, "message": "Method not found"}}}}
+        resp = {{"jsonrpc": "2.0", "id": msg_id, "error": {{"code": -32601, "message": "unsupported"}}}}
     elif method == "session/resume":
         resp = {{"jsonrpc": "2.0", "id": msg_id, "result": {{"sessionId": params.get("sessionId")}}}}
     else:

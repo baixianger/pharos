@@ -164,9 +164,11 @@ impl MultiProviderAdapter {
 
 fn normalize_provider_key(raw: &str) -> String {
     match raw.trim().to_ascii_lowercase().as_str() {
-        "gemini" | "gemini-cli" | "antigravity" => "agy".to_string(),
+        "antigravity" => "agy".to_string(),
+        "gemini" | "gemini-cli" => "gemini-cli".to_string(),
         "claude-code" => "claude".to_string(),
         "cursor_acp" => "cursor-acp".to_string(),
+        "cursor-cli" | "cursor-argv" => "cursor".to_string(),
         other => other.to_string(),
     }
 }
@@ -1465,6 +1467,29 @@ mod tests {
         );
         assert_eq!(reopened.resolve_provider(&a.session_id).unwrap(), "acp:a");
         assert_eq!(reopened.resolve_provider(&b.session_id).unwrap(), "acp:b");
+    }
+
+    #[test]
+    fn historical_provider_aliases_do_not_cross_vendor_or_cursor_transport() {
+        let store = Arc::new(LifecycleStore::open_in_memory().unwrap());
+        for (id, provider) in [("gemini-old", "gemini"), ("gemini-cli-old", "gemini-cli"),
+            ("cursor-cli-old", "cursor-cli"), ("cursor-argv-old", "cursor-argv"), ("cursor-acp-old", "cursor_acp")] {
+            store.upsert_session_metadata(&SessionMetadataRecord {
+                session_id: id.into(), host_id: "local".into(), agent_type: provider.into(),
+                workspace_path: "/repo".into(), native_id: Some("native".into()), mode: None,
+                model: None, title: "History".into(), created_at_ms: 1, updated_at_ms: 1,
+            }).unwrap();
+        }
+        let mut adapters: HashMap<String, Box<dyn SessionAdapter>> = HashMap::new();
+        for (key, kind) in [("agy", AdapterKind::Agy), ("cursor", AdapterKind::Cursor), ("cursor-acp", AdapterKind::CursorAcp)] {
+            adapters.insert(key.into(), Box::new(StubAdapter { kind, label: "test" }));
+        }
+        let router = MultiProviderAdapter::new(adapters, "agy").with_lifecycle_store(store);
+        assert!(router.resolve_provider("gemini-old").is_err());
+        assert!(router.resolve_provider("gemini-cli-old").is_err());
+        assert_eq!(router.resolve_provider("cursor-cli-old").unwrap(), "cursor");
+        assert_eq!(router.resolve_provider("cursor-argv-old").unwrap(), "cursor");
+        assert_eq!(router.resolve_provider("cursor-acp-old").unwrap(), "cursor-acp");
     }
 
     #[test]
