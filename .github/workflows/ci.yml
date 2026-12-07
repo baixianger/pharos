@@ -122,6 +122,8 @@ jobs:
         run: |
           cargo test --locked -p pharos-adapter-claude --lib -- --list | tee "$RUNNER_TEMP/claude-adapter-tests.txt"
           grep -F 'tests::control_cancel_request_withdraws_pending_and_eof_fails_honestly: test' "$RUNNER_TEMP/claude-adapter-tests.txt"
+          grep -F 'history::tests::pages_follow_latest_branch_and_reject_foreign_source: test' "$RUNNER_TEMP/claude-adapter-tests.txt"
+          grep -F 'history::tests::replacing_same_size_transcript_invalidates_old_cursor: test' "$RUNNER_TEMP/claude-adapter-tests.txt"
           cargo test --locked -p pharos-adapter-claude --lib
           cargo test --locked -p pharos-http --lib services::claude_discovery_test::finds_user_installation_when_finder_path_omits_local_bin -- --list | tee "$RUNNER_TEMP/claude-discovery-tests.txt"
           grep -Fx "services::claude_discovery_test::finds_user_installation_when_finder_path_omits_local_bin: test" "$RUNNER_TEMP/claude-discovery-tests.txt"

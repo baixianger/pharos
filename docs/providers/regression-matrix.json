@@ -1186,6 +1186,7 @@
       },
       "implementationPaths": [
         "rust/crates/pharos-adapter-claude/src/lib.rs",
+        "rust/crates/pharos-adapter-claude/src/history.rs",
         "rust/crates/pharos-hitl/src/provider_questions.rs"
       ],
       "cells": {
@@ -2284,6 +2285,16 @@
       "cargoPackage": "pharos-adapter-cursor",
       "cargoTarget": "lib",
       "testFilter": "steer_is_explicitly_rejected_by_argv_adapter"
+    },
+    {
+      "id": "claude.session.native_history",
+      "provider": "claude",
+      "transport": "tool-callback",
+      "capability": "session",
+      "tier": "offline_contract",
+      "cargoPackage": "pharos-adapter-claude",
+      "cargoTarget": "lib",
+      "testFilter": "history::tests::"
     },
     {
       "id": "claude.session.control_protocol",

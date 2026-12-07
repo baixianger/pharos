@@ -4661,10 +4661,12 @@ dependencies = [
 name = "pharos-adapter-claude"
 version = "0.1.0"
 dependencies = [
+ "hex",
  "pharos-agent-session",
  "pharos-api",
  "pharos-protocol",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "uuid",
 ]

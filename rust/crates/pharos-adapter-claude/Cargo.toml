@@ -11,6 +11,8 @@ pharos-agent-session.workspace = true
 pharos-api.workspace = true
 pharos-protocol.workspace = true
 serde_json.workspace = true
+sha2 = "0.10"
+hex = "0.4"
 uuid.workspace = true
 
 [dev-dependencies]

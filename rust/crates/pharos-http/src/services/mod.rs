@@ -13,7 +13,6 @@ mod bindings;
 pub mod chat;
 #[cfg(test)]
 mod claude_discovery_test;
-mod claude_history;
 mod event_bus;
 pub mod fake;
 pub mod github;
