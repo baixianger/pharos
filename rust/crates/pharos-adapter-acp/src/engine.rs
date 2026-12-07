@@ -1620,7 +1620,7 @@ mod native_command_catalog_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod resume_capability_tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
@@ -1666,6 +1666,8 @@ for line in sys.stdin:
     if not method:
         continue
     log.write(method + "\n")
+    if mid is None:
+        continue
     if method == "initialize":
         print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1, "agentCapabilities": caps, "agentInfo": {"name": "mock"}, "authMethods": []}}), flush=True)
         continue
@@ -1709,11 +1711,18 @@ for line in sys.stdin:
             },
             "native-1",
         );
-        let methods = std::fs::read_to_string(&log)
-            .unwrap_or_default()
-            .lines()
-            .map(str::to_owned)
-            .collect();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let methods = loop {
+            let methods: Vec<String> = std::fs::read_to_string(&log).unwrap_or_default()
+                .lines().map(str::to_owned).collect();
+            // A pre-send rejection can return before the child reads the
+            // initialized notification; wait for its observed wire artifact.
+            if methods.iter().filter(|m| *m == "initialize").count()
+                == methods.iter().filter(|m| *m == "initialized").count()
+                && methods.iter().any(|m| m == "initialized") { break methods; }
+            assert!(Instant::now() < deadline, "mock did not observe initialized: {methods:?}");
+            thread::sleep(Duration::from_millis(5));
+        };
         (result, methods)
     }
 
@@ -1725,14 +1734,14 @@ for line in sys.stdin:
     fn load_only_uses_session_load_and_never_probes_resume() {
         let (result, methods) = resume(generic(), "load-only", &[]);
         assert!(result.is_ok(), "{result:?}");
-        assert_eq!(methods, ["initialize", "session/load"]);
+        assert_eq!(methods, ["initialize", "initialized", "session/load"]);
     }
 
     #[test]
     fn resume_only_goes_straight_to_session_resume() {
         let (result, methods) = resume(generic(), "resume-only", &[]);
         assert!(result.is_ok(), "{result:?}");
-        assert_eq!(methods, ["initialize", "session/resume"]);
+        assert_eq!(methods, ["initialize", "initialized", "session/resume"]);
     }
 
     #[test]
@@ -1741,21 +1750,21 @@ for line in sys.stdin:
         let error = result.expect_err("an agent without load/resume must not be resumed");
         assert_eq!(error.code.as_deref(), Some("unsupportedOperation"));
         assert!(error.is_pre_send());
-        assert_eq!(methods, ["initialize"]);
+        assert_eq!(methods, ["initialize", "initialized"]);
     }
 
     #[test]
     fn both_capabilities_prefer_load_and_do_not_probe_resume() {
         let (result, methods) = resume(generic(), "both", &[]);
         assert!(result.is_ok(), "{result:?}");
-        assert_eq!(methods, ["initialize", "session/load"]);
+        assert_eq!(methods, ["initialize", "initialized", "session/load"]);
     }
 
     #[test]
     fn failed_advertised_load_never_probes_unadvertised_resume() {
         let (result, methods) = resume(generic(), "load-only", &["fail-load"]);
         assert!(result.is_err());
-        assert_eq!(methods, ["initialize", "session/load"]);
+        assert_eq!(methods, ["initialize", "initialized", "session/load"]);
     }
 
     #[test]
@@ -1766,7 +1775,7 @@ for line in sys.stdin:
             &["fail-load"],
         );
         assert!(result.is_ok(), "{result:?}");
-        assert_eq!(methods, ["initialize", "session/load", "session/resume"]);
+        assert_eq!(methods, ["initialize", "initialized", "session/load", "session/resume"]);
     }
 
     #[test]
@@ -1775,7 +1784,7 @@ for line in sys.stdin:
         assert!(result.is_ok(), "{result:?}");
         assert_eq!(
             methods,
-            ["initialize", "session/load", "initialize", "session/resume"]
+            ["initialize", "initialized", "session/load", "initialize", "initialized", "session/resume"]
         );
     }
 
@@ -1787,7 +1796,7 @@ for line in sys.stdin:
             generic(),
             None,
         )
-        .unwrap_err();
+        .err().expect("missing command must fail");
         assert!(
             !error.message.to_ascii_lowercase().contains("cursor"),
             "{}",
