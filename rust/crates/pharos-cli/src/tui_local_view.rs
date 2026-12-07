@@ -797,6 +797,26 @@ mod tests {
         assert!(view.collapsed_projects.is_empty());
     }
     #[test]
+    fn session_machine_picker_and_long_title_keep_controls_visible() {
+        let (mut view, _, _, _) = test_view();
+        view.machine = false;
+        view.inventory = Some(LocalInventory { machine_id: "local".into(), machine_name: "This Mac".into(), stale: false, rows: vec![] });
+        view.opened_title = "A very long session 标题 ".repeat(12);
+        view.history_cursor = Some("older".into());
+        for (width, height) in [(80, 24), (120, 40), (158, 48)] {
+            let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
+            term.draw(|f| view.draw(f, f.area())).unwrap();
+            assert_eq!(view.node_rect.height, 1);
+            let line: String = (0..width).map(|x| term.backend().buffer()[(x, view.history_rect.y)].symbol()).collect();
+            assert!(line.contains("Older · Ctrl-O"), "{line}");
+            assert!(line.contains('…'), "{line}");
+            assert!(view.load_more_rect.x > view.history_rect.x + 1);
+        }
+        let point = view.node_rect;
+        view.handle(&Event::Mouse(crossterm::event::MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column: point.x + 1, row: point.y, modifiers: KeyModifiers::NONE }));
+        assert!(view.picker);
+    }
+    #[test]
     fn picker_switch_requires_saved_draft_and_cloud_is_explicit() {
         let (mut view, _, _, _) = test_view();
         view.machine = false; view.draft = "草稿".into(); view.nodes_loaded = false;
@@ -2638,7 +2658,7 @@ impl LocalView {
             crate::tui_layout::panes(area);
         frame.render_widget(crate::tui_style::sidebar(), panes[0]);
         let left = Layout::vertical([
-            Constraint::Length(3),
+            Constraint::Length(1),
             Constraint::Length(1),
             Constraint::Min(1),
         ])
@@ -2667,7 +2687,9 @@ impl LocalView {
         }
         self.options.draw(frame, options_bar, area, &self.draft);
         self.history_rect = history_parts[0];
-        self.load_more_rect = Rect::new(self.history_rect.right().saturating_sub(16), self.history_rect.y, self.history_rect.width.min(15), 1);
+        let show_older = self.history_cursor.is_some() && self.route == MachineRoute::Local && self.pending_status.is_empty();
+        let older_width = if show_older { self.history_rect.width.saturating_sub(2).min(15) } else { 0 };
+        self.load_more_rect = Rect::new(self.history_rect.right().saturating_sub(1 + older_width), self.history_rect.y, older_width, u16::from(older_width > 0));
         frame.render_widget(Paragraph::new("[Create]"), self.create_rect);
         frame.render_widget(Paragraph::new("[All Sessions]"), self.view_switch_rect);
         let machine = self
@@ -2676,8 +2698,8 @@ impl LocalView {
             .map(|v| single_line(&v.machine_name))
             .unwrap_or_else(|| "Local Node".into());
         frame.render_widget(
-            Paragraph::new(format!("{machine} ▾")).block(crate::tui_style::panel("")),
-            left[0],
+            Paragraph::new(format!("{machine} ▾")),
+            Rect::new(left[0].x.saturating_add(1), left[0].y, left[0].width.saturating_sub(2), left[0].height),
         );
         let rows = self
             .inventory
@@ -2725,6 +2747,10 @@ impl LocalView {
             let message=pending["text"].as_str().unwrap_or("");
             if self.queue_expanded { for line in message.lines() {text.lines.push(ratatui::text::Line::raw(safe(line)));} } else { text.lines.push(ratatui::text::Line::raw(truncate_line(&single_line(message.lines().next().unwrap_or("")),usize::from(self.history_rect.width.saturating_sub(2))))); }
         }
+        // Keep the title inside the same inset as transcript text and reserve
+        // the Older control's cells before truncating a long session name.
+        let title_width = self.history_rect.width.saturating_sub(2 + older_width + u16::from(older_width > 0));
+        let detail_title = format!(" {}", truncate_line(&detail_title, usize::from(title_width)));
         let p = Paragraph::new(text)
             .wrap(Wrap { trim: false })
             .block(crate::tui_layout::object_title(&detail_title));
@@ -2740,7 +2766,7 @@ impl LocalView {
             p.scroll((bottom.saturating_sub(self.scroll), 0)),
             self.history_rect,
         );
-        if self.history_cursor.is_some() && self.route == MachineRoute::Local && self.pending_status.is_empty() { frame.render_widget(Paragraph::new("Older · Ctrl-O").style(crate::tui_style::accent()), self.load_more_rect); }
+        if show_older { frame.render_widget(Paragraph::new("Older · Ctrl-O").style(crate::tui_style::accent()), self.load_more_rect); }
         crate::tui_style::draw_scrollbar(frame, self.history_rect, count, usize::from(bottom.saturating_sub(self.scroll)), usize::from(self.history_rect.height.saturating_sub(2)));
         if self.picker {
             self.draw_picker(frame, area);
