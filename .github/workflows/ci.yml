@@ -110,6 +110,13 @@ jobs:
             grep -F "services::node_sessions::tests::$test: test" "$RUNNER_TEMP/node-session-tests.txt"
           done
           cargo test --locked -p pharos-http --lib services::node_sessions::tests
+      - name: OpenCode adapter regression
+        working-directory: rust
+        run: |
+          cargo test --locked -p pharos-adapter-opencode --lib -- --list | tee "$RUNNER_TEMP/opencode-adapter-tests.txt"
+          grep -F 'opencode_adapter::tests::opencode_adapter_runs_json_turn_and_tracks_session_for_followup_and_resume: test' "$RUNNER_TEMP/opencode-adapter-tests.txt"
+          grep -F 'opencode_http_adapter::tests::steer_is_explicitly_rejected_pre_send: test' "$RUNNER_TEMP/opencode-adapter-tests.txt"
+          cargo test --locked -p pharos-adapter-opencode --lib
       - name: OpenAPI generator contract
         working-directory: rust
         run: cargo test --locked -p pharos-api --test openapi_contract

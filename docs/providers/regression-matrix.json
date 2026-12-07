@@ -1433,21 +1433,21 @@
         ]
       },
       "implementationPaths": [
-        "rust/crates/pharos-http/src/services/opencode_http_adapter.rs",
+        "rust/crates/pharos-adapter-opencode/src/opencode_http_adapter.rs",
         "rust/crates/pharos-agent-session/src/http_worker.rs",
         "rust/crates/pharos-agent-session/src/http_host.rs"
       ],
       "cells": {
         "session": {
           "implementationPaths": [
-            "rust/crates/pharos-http/src/services/opencode_http_adapter.rs",
+            "rust/crates/pharos-adapter-opencode/src/opencode_http_adapter.rs",
             "rust/crates/pharos-agent-session/src/http_worker.rs"
           ],
           "offlineTests": [
             {
-              "package": "pharos-http",
+              "package": "pharos-adapter-opencode",
               "target": "lib",
-              "filter": "services::opencode_http_adapter"
+              "filter": "opencode_http_adapter"
             }
           ],
           "offlineStatus": "passed",
@@ -1466,7 +1466,7 @@
         },
         "hitl": {
           "implementationPaths": [
-            "rust/crates/pharos-http/src/services/opencode_http_adapter.rs",
+            "rust/crates/pharos-adapter-opencode/src/opencode_http_adapter.rs",
             "rust/crates/pharos-http/src/services/real_session.rs"
           ],
           "offlineTests": [
@@ -1503,19 +1503,19 @@
         },
         "queue_steer_recovery": {
           "implementationPaths": [
-            "rust/crates/pharos-http/src/services/opencode_http_adapter.rs",
+            "rust/crates/pharos-adapter-opencode/src/opencode_http_adapter.rs",
             "rust/crates/pharos-http/src/services/multi_provider.rs"
           ],
           "offlineTests": [
             {
-              "package": "pharos-http",
+              "package": "pharos-adapter-opencode",
               "target": "lib",
-              "filter": "services::opencode_http_adapter::tests::steer_is_explicitly_rejected_pre_send"
+              "filter": "opencode_http_adapter::tests::steer_is_explicitly_rejected_pre_send"
             },
             {
-              "package": "pharos-http",
+              "package": "pharos-adapter-opencode",
               "target": "lib",
-              "filter": "services::opencode_http_adapter::tests::stream_disconnect_during_active_turn_fails_as_unknown_never_completed"
+              "filter": "opencode_http_adapter::tests::stream_disconnect_during_active_turn_fails_as_unknown_never_completed"
             }
           ],
           "offlineStatus": "passed",
@@ -1654,7 +1654,7 @@
       "implementationPaths": [
         "rust/crates/pharos-http/src/services/real.rs",
         "rust/crates/pharos-adapter-cursor/src/acp.rs",
-        "rust/crates/pharos-http/src/services/opencode_adapter.rs"
+        "rust/crates/pharos-adapter-opencode/src/opencode_adapter.rs"
       ],
       "cells": {
         "session": {
@@ -1786,15 +1786,15 @@
         "versionArgs": ["--version"]
       },
       "implementationPaths": [
-        "rust/crates/pharos-http/src/services/opencode_adapter.rs"
+        "rust/crates/pharos-adapter-opencode/src/opencode_adapter.rs"
       ],
       "cells": {
         "session": {
           "implementationPaths": [
-            "rust/crates/pharos-http/src/services/opencode_adapter.rs"
+            "rust/crates/pharos-adapter-opencode/src/opencode_adapter.rs"
           ],
           "offlineTests": [
-            { "package": "pharos-http", "target": "lib", "filter": "services::opencode_adapter" }
+            { "package": "pharos-adapter-opencode", "target": "lib", "filter": "opencode_adapter" }
           ],
           "offlineStatus": "passed",
           "liveStatus": "unverified",
@@ -1805,7 +1805,7 @@
         },
         "hitl": {
           "implementationPaths": [
-            "rust/crates/pharos-http/src/services/opencode_adapter.rs"
+            "rust/crates/pharos-adapter-opencode/src/opencode_adapter.rs"
           ],
           "offlineTests": [],
           "offlineStatus": "not_applicable",
@@ -1817,10 +1817,10 @@
         },
         "queue_steer_recovery": {
           "implementationPaths": [
-            "rust/crates/pharos-http/src/services/opencode_adapter.rs"
+            "rust/crates/pharos-adapter-opencode/src/opencode_adapter.rs"
           ],
           "offlineTests": [
-            { "package": "pharos-http", "target": "lib", "filter": "opencode_adapter_runs_json_turn_and_tracks_session_for_followup_and_resume" }
+            { "package": "pharos-adapter-opencode", "target": "lib", "filter": "opencode_adapter_runs_json_turn_and_tracks_session_for_followup_and_resume" }
           ],
           "offlineStatus": "passed",
           "liveStatus": "unverified",
@@ -2324,9 +2324,9 @@
       "transport": "http-sse",
       "capability": "session",
       "tier": "offline_contract",
-      "cargoPackage": "pharos-http",
+      "cargoPackage": "pharos-adapter-opencode",
       "cargoTarget": "lib",
-      "testFilter": "services::opencode_http_adapter"
+      "testFilter": "opencode_http_adapter"
     },
     {
       "id": "opencode.hitl.transport_tag",
@@ -2344,9 +2344,9 @@
       "transport": "http-sse",
       "capability": "queue_steer_recovery",
       "tier": "offline_contract",
-      "cargoPackage": "pharos-http",
+      "cargoPackage": "pharos-adapter-opencode",
       "cargoTarget": "lib",
-      "testFilter": "services::opencode_http_adapter::tests::steer_is_explicitly_rejected_pre_send"
+      "testFilter": "opencode_http_adapter::tests::steer_is_explicitly_rejected_pre_send"
     },
     {
       "id": "opencode-acp.hitl.acp_forms",
@@ -2364,9 +2364,9 @@
       "transport": "argv-json",
       "capability": "session",
       "tier": "offline_contract",
-      "cargoPackage": "pharos-http",
+      "cargoPackage": "pharos-adapter-opencode",
       "cargoTarget": "lib",
-      "testFilter": "services::opencode_adapter"
+      "testFilter": "opencode_adapter"
     },
     {
       "id": "acp.session.multi_provider_isolation",
