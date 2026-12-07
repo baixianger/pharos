@@ -11,7 +11,8 @@ mod approval;
 mod attachments;
 mod bindings;
 pub mod chat;
-mod claude_adapter;
+#[cfg(test)]
+mod claude_discovery_test;
 mod claude_history;
 mod event_bus;
 pub mod fake;
@@ -20,8 +21,6 @@ mod kanban;
 mod member_settings;
 pub mod multi_provider;
 pub mod node_sessions;
-pub mod opencode_adapter;
-pub mod opencode_http_adapter;
 mod persist;
 mod question;
 mod real;
@@ -44,8 +43,8 @@ pub use attachments::{
     AttachmentService, FileAttachmentService, InMemoryAttachmentService, UploadedAttachment,
 };
 pub use bindings::{LEGACY_BINDINGS_FILE, LegacyBindingView, import_legacy_bindings};
-pub use claude_adapter::ClaudeCliAdapter;
-pub(crate) use claude_adapter::resolve_claude_executable;
+pub use pharos_adapter_claude::ClaudeCliAdapter;
+pub(crate) use pharos_adapter_claude::resolve_claude_executable;
 pub use event_bus::{EventBus, EventSubscriber};
 pub use fake::{FakeEventBus, FakeSessionService};
 pub use kanban::{ChannelKanbanService, LifecycleChannelKanbanService};
@@ -55,7 +54,7 @@ pub use member_settings::{
     MemberSettingsView, StoredAvatar,
 };
 pub use node_sessions::{NodeSessionError, SessionAdapterChoice, build_node_sessions};
-pub use opencode_adapter::OpenCodeCliAdapter;
+pub use pharos_adapter_opencode::OpenCodeCliAdapter;
 pub use persist::{StoreError, decode_base64, encode_base64};
 pub use question::{
     FileQuestionService, InMemoryQuestionService, NativeQuestionService, QuestionListResponse, QuestionService,

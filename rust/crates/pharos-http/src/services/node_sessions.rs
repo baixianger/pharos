@@ -299,7 +299,7 @@ pub fn build_node_sessions(
             )
         }
         SessionAdapterChoice::OpenCode => {
-            let adapter = super::opencode_http_adapter::OpenCodeHttpAdapter::connect(&data_dir)
+            let adapter = pharos_adapter_opencode::OpenCodeHttpAdapter::connect(&data_dir)
                 .map_err(|error| NodeSessionError::Adapter(error.to_string()))?;
             RealSessionService::with_live_adapter_on_host(
                 owner_device_id,
@@ -310,7 +310,7 @@ pub fn build_node_sessions(
             )
         }
         SessionAdapterChoice::OpenCodeAcp => {
-            let executable = super::opencode_adapter::resolve_opencode_executable()
+            let executable = pharos_adapter_opencode::resolve_opencode_executable()
                 .map_err(NodeSessionError::Adapter)?;
             let adapter = pharos_adapter_cursor::CursorAcpSessionAdapter::connect_generic_for(
                 &executable,
@@ -368,11 +368,11 @@ pub fn build_node_sessions(
             if let Ok(a) = crate::services::ClaudeCliAdapter::connect() {
                 adapters.insert("claude".into(), Box::new(a));
             }
-            if let Ok(a) = super::opencode_http_adapter::OpenCodeHttpAdapter::connect(&data_dir) {
+            if let Ok(a) = pharos_adapter_opencode::OpenCodeHttpAdapter::connect(&data_dir) {
                 adapters.insert("opencode".into(), Box::new(a));
             }
             for id in configured_opencode_instances().map_err(NodeSessionError::Adapter)? {
-                let adapter = super::opencode_http_adapter::OpenCodeHttpAdapter::connect_instance(
+                let adapter = pharos_adapter_opencode::OpenCodeHttpAdapter::connect_instance(
                     &data_dir, &id,
                 )
                 .map_err(|error| NodeSessionError::Adapter(error.to_string()))?;

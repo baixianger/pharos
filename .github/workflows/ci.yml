@@ -121,6 +121,22 @@ jobs:
           cargo test --locked -p pharos-adapter-cursor --lib acp::tests -- --list | tee "$RUNNER_TEMP/cursor-acp-tests.txt"
           test "$(grep -c '^acp::tests::.*: test$' "$RUNNER_TEMP/cursor-acp-tests.txt")" -ge 11
           cargo test --locked -p pharos-adapter-cursor --lib acp::tests
+      - name: OpenCode adapter regression
+        working-directory: rust
+        run: |
+          cargo test --locked -p pharos-adapter-opencode --lib -- --list | tee "$RUNNER_TEMP/opencode-adapter-tests.txt"
+          grep -F 'opencode_adapter::tests::opencode_adapter_runs_json_turn_and_tracks_session_for_followup_and_resume: test' "$RUNNER_TEMP/opencode-adapter-tests.txt"
+          grep -F 'opencode_http_adapter::tests::steer_is_explicitly_rejected_pre_send: test' "$RUNNER_TEMP/opencode-adapter-tests.txt"
+          cargo test --locked -p pharos-adapter-opencode --lib
+      - name: Claude adapter regression
+        working-directory: rust
+        run: |
+          cargo test --locked -p pharos-adapter-claude --lib -- --list | tee "$RUNNER_TEMP/claude-adapter-tests.txt"
+          grep -F 'tests::control_cancel_request_withdraws_pending_and_eof_fails_honestly: test' "$RUNNER_TEMP/claude-adapter-tests.txt"
+          cargo test --locked -p pharos-adapter-claude --lib
+          cargo test --locked -p pharos-http --lib services::claude_discovery_test::finds_user_installation_when_finder_path_omits_local_bin -- --list | tee "$RUNNER_TEMP/claude-discovery-tests.txt"
+          grep -Fx "services::claude_discovery_test::finds_user_installation_when_finder_path_omits_local_bin: test" "$RUNNER_TEMP/claude-discovery-tests.txt"
+          cargo test --locked -p pharos-http --lib services::claude_discovery_test::finds_user_installation_when_finder_path_omits_local_bin -- --exact
       - name: OpenAPI generator contract
         working-directory: rust
         run: cargo test --locked -p pharos-api --test openapi_contract
