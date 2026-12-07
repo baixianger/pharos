@@ -4664,8 +4664,11 @@ dependencies = [
  "pharos-agent-session",
  "pharos-api",
  "pharos-protocol",
+ "rusqlite",
  "serde",
  "serde_json",
+ "tempfile",
+ "time",
  "uuid",
 ]
 

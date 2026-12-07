@@ -254,12 +254,28 @@ pub fn scan_local_sessions(
         if !db_path.is_file() {
             continue;
         }
-        match pharos_session::read_agy_conversation_summaries(&db_path, machine_id) {
-            Ok(db_records) => {
-                for parsed in db_records {
-                    if !seen_agy_ids.insert(parsed.native_id.clone()) {
+        match pharos_adapter_agy::discovery::read_conversation_summaries(&db_path) {
+            Ok(rows) => {
+                for row in rows {
+                    if !seen_agy_ids.insert(row.native_id.clone()) {
                         continue;
                     }
+                    let parsed = DiscoveredSessionRecord {
+                        agent: "agy".to_owned(),
+                        machine_id: machine_id.to_owned(),
+                        native_id: row.native_id,
+                        cwd: row.cwd,
+                        title: row.title,
+                        model: None,
+                        updated_at: row.updated_at,
+                        source_path: row.source_path,
+                        size: row.size,
+                        mtime: row.mtime,
+                        parse_offset: row.parse_offset,
+                        tokens_used: 0,
+                        resume_command: None,
+                        resume_command_known: false,
+                    };
                     if let Err(error) = store.upsert_discovered_session(&parsed) {
                         tracing::warn!(
                             ?error,

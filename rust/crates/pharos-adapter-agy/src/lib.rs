@@ -7,6 +7,7 @@
 
 pub mod agy;
 pub mod delivery;
+pub mod discovery;
 pub mod error;
 pub mod resolve;
 pub mod session;
@@ -15,6 +16,7 @@ pub mod transport;
 
 pub use agy::{AgySessionAdapter, msg_test_root};
 pub use delivery::{DeliveryDispatchResult, DeliveryJob, DeliveryWorker, format_delivery_prompt};
+pub use discovery::{AgyDiscoveredSession, read_conversation_summaries};
 pub use error::AdapterError;
 pub use resolve::resolve_agy_executable;
 pub use session::{
