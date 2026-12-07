@@ -5,6 +5,12 @@ summary: macOS 2.0.12 is published; the next local TUI revision integrates share
 # CLI / API / Core components
 
 
+## ACP process extraction (development)
+
+| Component | Implementation | Regression | Status |
+|---|---|---|---|
+| Shared ACP child | `rust/crates/pharos-adapter-acp` used by Cursor ACP | Isolated stdio framing and two independent mock children; Cursor ACP contract tests | Process lifecycle and frame writes extracted; session runtime, correlation and vendor behavior remain in Cursor. AGY remains independent. Not a complete generic ACP provider. |
+
 ## Local TUI revision (development, 2026-12-06)
 
 [ADR-0025](adr/0025-local-tui-client-and-provider-capabilities.md) is the accepted contract. These rows supersede older presentation choices below; a passing module check does not establish a deployed product capability.

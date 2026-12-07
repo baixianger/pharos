@@ -11,6 +11,7 @@ name = "pharos_adapter_cursor"
 path = "src/lib.rs"
 
 [dependencies]
+pharos-adapter-acp.workspace = true
 agent-client-protocol-schema.workspace = true
 # Traits live in S5a until Phase 0.x contract bump (see handoff).
 pharos-agent-session.workspace = true

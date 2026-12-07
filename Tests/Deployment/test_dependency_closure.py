@@ -11,7 +11,7 @@ class DependencyClosureTest(unittest.TestCase):
             "tenant", "pharos-server v0.1.0\nrig-core v0.44.0\npharos-codex-adapter v0.1.0\n"))
 
     def test_existing_provider_adapters_are_rejected_in_both_profiles(self):
-        providers = ["pharos-adapter-agy", "pharos-adapter-cursor", "pharos-adapter-dsh", "pharos-codex-adapter"]
+        providers = ["pharos-adapter-acp", "pharos-adapter-agy", "pharos-adapter-cursor", "pharos-adapter-dsh", "pharos-codex-adapter"]
         for profile, root in (("tenant", "pharos-server"), ("client", "pharos-cli")):
             tree = f"{root} v0.1.0\n" + "".join(f"{name} v0.1.0\n" for name in providers)
             with self.subTest(profile=profile):

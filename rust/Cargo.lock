@@ -4646,6 +4646,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "pharos-adapter-acp"
+version = "0.1.0"
+dependencies = [
+ "pharos-agent-session",
+ "serde_json",
+]
+
+[[package]]
 name = "pharos-adapter-agy"
 version = "0.1.0"
 dependencies = [
@@ -4662,6 +4670,7 @@ name = "pharos-adapter-cursor"
 version = "0.1.0"
 dependencies = [
  "agent-client-protocol-schema",
+ "pharos-adapter-acp",
  "pharos-agent-session",
  "pharos-api",
  "pharos-protocol",

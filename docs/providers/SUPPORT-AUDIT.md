@@ -73,6 +73,8 @@ availability and content hashes with `python3 Scripts/provider-regression.py evi
 | Context Summary | `not_applicable` | `not_applicable` | `—` / `—` | `rust/crates/pharos-cli/src/thread_summary_cli.rs` | — | Not applicable to bound Session adapter: context summaries use an independent configured Chat Completions endpoint. |
 | Machines Inventory / Quota | `passed` | `live_verified` | `agy-cli-0.1.96/magpie-88b65d75` / `2026-11-18` | `rust/crates/pharos-http/src/magpie_sessions.rs`, `rust/crates/pharos-http/src/magpie.rs` | `internal/evidence/2026-11-18_machines-core-api/native-quota-api/owned-d9e95a9c5c66/result.json` (`real_provider`); `internal/evidence/2026-11-18_machines-core-api/discovery-api/owned-native-6c9c2107b7be/result.json` (`real_provider`) | Local discovery (7 records) and local direct quota (5 pool windows, unknown identity/plan) verified on 2026-11-18; remote AGY quota unavailable on mac-mini and mac-air. |
 
+The shared child process and JSON framing for Cursor ACP now live in `rust/crates/pharos-adapter-acp/src/lib.rs`; its session/runtime and vendor behavior remain in Cursor. This extraction does not establish a new live-provider result.
+
 ### Cursor ACP (`cursor-acp` · `acp-stdio` · `--session-adapter cursor-acp`)
 
 | Capability | Offline | Live | Version / Date | Implementation | Evidence (with reachability) | Notes |

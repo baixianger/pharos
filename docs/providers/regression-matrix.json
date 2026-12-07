@@ -819,6 +819,7 @@
       },
       "implementationPaths": [
         "rust/crates/pharos-adapter-cursor/src/acp.rs",
+        "rust/crates/pharos-adapter-acp/src/lib.rs",
         "rust/crates/pharos-adapter-cursor/src/surface_ingest.rs",
         "rust/crates/pharos-hitl/src/provider_questions.rs"
       ],
@@ -2211,6 +2212,26 @@
       "capability": "session",
       "tier": "live_probe",
       "probeKind": "pharos_daemon_session_roundtrip"
+    },
+    {
+      "id": "cursor-acp.session.shared_process",
+      "provider": "cursor-acp",
+      "transport": "acp-stdio",
+      "capability": "session",
+      "tier": "offline_contract",
+      "cargoPackage": "pharos-adapter-acp",
+      "cargoTarget": "lib",
+      "testFilter": "stdio_instances_are_isolated_and_frames_roundtrip"
+    },
+    {
+      "id": "cursor-acp.session.shared_process_drop",
+      "provider": "cursor-acp",
+      "transport": "acp-stdio",
+      "capability": "session",
+      "tier": "offline_contract",
+      "cargoPackage": "pharos-adapter-acp",
+      "cargoTarget": "lib",
+      "testFilter": "drop_terminates_running_child"
     },
     {
       "id": "cursor-acp.session.unit_and_surface",

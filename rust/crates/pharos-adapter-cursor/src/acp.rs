@@ -23,6 +23,7 @@ use agent_client_protocol_schema::{
     ProtocolVersion,
     v1::{InitializeRequest, InitializeResponse},
 };
+use pharos_adapter_acp::AcpChild;
 use pharos_agent_session::{
     AdapterError, InterruptOutcome, PromptMode, SessionAdapter, StartSessionRequest,
     StartedSession, StartedTurn, TurnOutcome, TurnStatus,
@@ -34,9 +35,8 @@ use pharos_api::{
 use pharos_protocol::AdapterKind;
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
@@ -400,8 +400,7 @@ struct AcpStdio {
     /// Opaque identity of this stdio connection, never a provider RPC id.
     connection_id: String,
     retired_connections: Vec<String>,
-    child: Child,
-    stdin: ChildStdin,
+    child: AcpChild,
     shared: Arc<Mutex<Shared>>,
     cv: Arc<Condvar>,
     next_id: u64,
@@ -411,28 +410,10 @@ struct AcpStdio {
 
 impl AcpStdio {
     fn spawn(executable: &Path, args: &[String]) -> Result<Self, AdapterError> {
-        let mut child = Command::new(executable)
-            .args(args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            // Never leave a child's stderr pipe undrained: a verbose long
-            // turn can otherwise block the provider when the pipe fills.
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|error| {
-                AdapterError::new(format!(
-                    "start cursor agent acp ({}) failed: {error}; the Cursor CLI is not available",
-                    executable.display()
-                ))
-            })?;
-        let stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| AdapterError::new("cursor acp stdin unavailable"))?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| AdapterError::new("cursor acp stdout unavailable"))?;
+        let (child, stdout) = AcpChild::spawn(executable, args).map_err(|mut error| {
+            error.message = format!("Cursor ACP: {}; the Cursor CLI is not available", error.message);
+            error
+        })?;
         let shared = Arc::new(Mutex::new(Shared {
             native_commands: HashMap::new(),
             responses: HashMap::new(),
@@ -457,7 +438,6 @@ impl AcpStdio {
             connection_id: format!("acp-connection:{}", uuid::Uuid::new_v4()),
             retired_connections: Vec::new(),
             child,
-            stdin,
             shared,
             cv,
             next_id: 1,
@@ -493,33 +473,7 @@ impl AcpStdio {
     }
 
     fn write_json(&mut self, value: &Value) -> Result<(), AdapterError> {
-        let mut frame =
-            serde_json::to_vec(value).map_err(|error| AdapterError::new(error.to_string()))?;
-        frame.push(b'\n');
-        let first_written = loop {
-            match self.stdin.write(&frame) {
-                Ok(0) => {
-                    return Err(AdapterError::new("cursor acp write: zero bytes written")
-                        .with_pre_send(true));
-                }
-                Ok(n) => break n,
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(error) => {
-                    return Err(AdapterError::new(format!("cursor acp write: {error}"))
-                        .with_pre_send(error.kind() == std::io::ErrorKind::BrokenPipe));
-                }
-            }
-        };
-        if first_written < frame.len() {
-            self.stdin
-                .write_all(&frame[first_written..])
-                .map_err(|error| {
-                    AdapterError::new(format!("cursor acp write: {error}")).with_pre_send(false)
-                })?;
-        }
-        self.stdin.flush().map_err(|error| {
-            AdapterError::new(format!("cursor acp write: {error}")).with_pre_send(false)
-        })
+        self.child.write_json(value)
     }
 
     fn notify(&mut self, method: &str, params: Value) -> Result<(), AdapterError> {
@@ -687,8 +641,7 @@ impl AcpStdio {
         if self.closed.swap(true, Ordering::SeqCst) {
             return;
         }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        self.child.close();
         if let Ok(mut state) = self.shared.lock() {
             state.reader_done = true;
         }

@@ -110,6 +110,17 @@ jobs:
             grep -F "services::node_sessions::tests::$test: test" "$RUNNER_TEMP/node-session-tests.txt"
           done
           cargo test --locked -p pharos-http --lib services::node_sessions::tests
+      - name: Shared ACP child and Cursor ACP contracts
+        working-directory: rust
+        run: |
+          set -o pipefail
+          cargo test --locked -p pharos-adapter-acp --lib -- --list | tee "$RUNNER_TEMP/acp-child-tests.txt"
+          grep -Fx 'tests::stdio_instances_are_isolated_and_frames_roundtrip: test' "$RUNNER_TEMP/acp-child-tests.txt"
+          grep -Fx 'tests::drop_terminates_running_child: test' "$RUNNER_TEMP/acp-child-tests.txt"
+          cargo test --locked -p pharos-adapter-acp --lib
+          cargo test --locked -p pharos-adapter-cursor --lib acp::tests -- --list | tee "$RUNNER_TEMP/cursor-acp-tests.txt"
+          test "$(grep -c '^acp::tests::.*: test$' "$RUNNER_TEMP/cursor-acp-tests.txt")" -ge 11
+          cargo test --locked -p pharos-adapter-cursor --lib acp::tests
       - name: OpenAPI generator contract
         working-directory: rust
         run: cargo test --locked -p pharos-api --test openapi_contract
