@@ -674,22 +674,35 @@ fn should_poll_run(status: Option<&str>) -> bool {
 }
 /// Which views get the periodic reload. An Agent keeps following while its run
 /// is live; Channel and Thread have no run stream, so they poll on the same
-/// bounded tick to pick up messages other authors send. A reader who scrolled
-/// back or loaded older pages is never yanked to the bottom, and the caller's
-/// in-flight flag keeps at most one request outstanding.
+/// bounded tick to pick up messages other authors send.
+///
+/// Polling is tied to what is actually on screen: the target must belong to the
+/// current top-level tab, the cloud page must be signed in, and no modal may
+/// cover the conversation. Leaving the page (another tab, Settings, Help,
+/// Login, consent, details) pauses the reads; coming back resumes them on the
+/// next tick. A reader who scrolled back or loaded older pages is never yanked
+/// to the bottom, and the caller's in-flight flag keeps one request at a time.
 fn should_auto_refresh(
     target: Option<&Target>,
+    tab: usize,
     cloud_ready: bool,
+    overlay_open: bool,
     scroll_back: u16,
     history_extended: bool,
     run_status: Option<&str>,
 ) -> bool {
-    if !cloud_ready || scroll_back > 0 || history_extended {
+    if !cloud_ready || overlay_open || scroll_back > 0 || history_extended {
+        return false;
+    }
+    let Some(target) = target else {
+        return false;
+    };
+    if !target_in_tab(target, tab) {
         return false;
     }
     match target {
-        Some(Target::Agent(_)) => should_poll_run(run_status),
-        Some(Target::Channel(_) | Target::Thread(..)) => true,
+        Target::Agent(_) => should_poll_run(run_status),
+        Target::Channel(_) | Target::Thread(..) => true,
         _ => false,
     }
 }
@@ -844,6 +857,37 @@ fn record_cloud_error(
 /// means the caller may no longer see them (401/403/404) or nothing was loaded.
 fn keeps_messages_on_history_error(has_messages: bool, error: &str) -> bool {
     has_messages && !crate::tui_local_view::history_error_clears_content(error)
+}
+/// Drop everything a revoked or deleted Session may still be showing: text,
+/// context details, run state, cursor and live-follow state. Ordinary
+/// transport failures never call this; they keep the transcript.
+#[allow(clippy::too_many_arguments)]
+fn clear_cloud_history_state(
+    messages: &mut Option<Vec<Value>>,
+    context: &mut crate::tui_context::ContextUsage,
+    run_status: &mut Option<String>,
+    status_detail: &mut Vec<String>,
+    raw_context_detail: &mut Option<String>,
+    last_run: &mut Option<String>,
+    previous: &mut Option<String>,
+    history_extended: &mut bool,
+    scroll_back: &mut u16,
+    partial: &mut Option<(u64, String)>,
+    live_target: &mut Option<crate::tui_stream::StreamTarget>,
+    attempted_stream: &mut Option<crate::tui_stream::StreamTarget>,
+) {
+    *messages = None;
+    *context = crate::tui_context::ContextUsage::default();
+    *run_status = None;
+    status_detail.clear();
+    *raw_context_detail = None;
+    *last_run = None;
+    *previous = None;
+    *history_extended = false;
+    *scroll_back = 0;
+    *partial = None;
+    *live_target = None;
+    *attempted_stream = None;
 }
 /// One short, deduplicated status line instead of a growing pile of retries.
 fn push_cloud_notice(lines: &mut Vec<String>, notice: &str) {
@@ -1538,7 +1582,8 @@ fn run_ui(
                             if keeps_messages_on_history_error(cloud_messages.is_some(), &e) {
                                 push_cloud_notice(&mut lines, "Older messages unavailable · retry");
                             } else {
-                                cloud_messages = None;
+                                clear_cloud_history_state(&mut cloud_messages, &mut context_usage, &mut run_status, &mut status_detail, &mut raw_context_detail, &mut last_run, &mut previous, &mut history_extended, &mut scroll_back, &mut partial, &mut live_target, &mut attempted_stream);
+                                live_stream = None;
                                 record_cloud_error(&mut lines, &mut error_detail, e, false);
                             }
                         }
@@ -1551,11 +1596,8 @@ fn run_ui(
                         // tick can retry instead of freezing on one bad poll.
                         push_cloud_notice(&mut lines, "Refresh failed · showing last messages");
                     } else {
-                        cloud_messages = None;
-                        context_usage = Default::default();
-                        run_status = None;
-                        status_detail.clear();
-                        raw_context_detail = None;
+                        clear_cloud_history_state(&mut cloud_messages, &mut context_usage, &mut run_status, &mut status_detail, &mut raw_context_detail, &mut last_run, &mut previous, &mut history_extended, &mut scroll_back, &mut partial, &mut live_target, &mut attempted_stream);
+                        live_stream = None;
                         record_cloud_error(&mut lines, &mut error_detail, e, false);
                     }
                 }
@@ -1634,7 +1676,9 @@ fn run_ui(
             && last_refresh.elapsed() >= Duration::from_secs(5)
             && should_auto_refresh(
                 active.as_ref(),
+                tab,
                 cloud_ready,
+                settings.open || help_open || login_target.is_some() || consent_mode || details_open,
                 scroll_back,
                 history_extended,
                 run_status.as_deref(),
@@ -2830,6 +2874,42 @@ mod tests {
         assert!(!super::keeps_messages_on_history_error(false, "HTTP 503: busy"));
     }
     #[test]
+    fn ordinary_history_failure_keeps_state_that_revocation_clears() {
+        let mut messages = Some(vec![serde_json::json!({"id":"m","body":"secret"})]);
+        let mut context = crate::tui_context::ContextUsage::from_superagent(&serde_json::json!({"lastUsage":{"usage":{"inputTokens":10}},"contextWindow":100}));
+        assert!(context.ratio().is_some());
+        let mut run_status = Some("running".to_string());
+        let mut status_detail = vec!["detail".to_string()];
+        let mut raw_context_detail = Some("raw context".to_string());
+        let mut last_run = Some("run-1".to_string());
+        let mut previous = Some("cursor".to_string());
+        let mut extended = true;
+        let mut scroll_back = 7u16;
+        let mut partial = Some((1u64, "half".to_string()));
+        let mut live_target = Some(crate::tui_stream::StreamTarget { generation: 3, tenant: "t".into(), channel: "c".into(), run: "r".into() });
+        let mut attempted = live_target.clone();
+
+        // A transport failure keeps every piece of that state on screen.
+        assert!(super::keeps_messages_on_history_error(messages.is_some(), "HTTP 503: busy"));
+        assert!(messages.is_some() && raw_context_detail.is_some() && previous.is_some());
+
+        // A revoked Session clears text, context details, cursor and follow state.
+        assert!(!super::keeps_messages_on_history_error(messages.is_some(), "HTTP 403: forbidden"));
+        super::clear_cloud_history_state(&mut messages, &mut context, &mut run_status, &mut status_detail, &mut raw_context_detail, &mut last_run, &mut previous, &mut extended, &mut scroll_back, &mut partial, &mut live_target, &mut attempted);
+        assert!(messages.is_none());
+        assert!(context.ratio().is_none());
+        assert!(run_status.is_none());
+        assert!(status_detail.is_empty());
+        assert!(raw_context_detail.is_none());
+        assert!(last_run.is_none());
+        assert!(previous.is_none());
+        assert!(!extended);
+        assert_eq!(scroll_back, 0);
+        assert!(partial.is_none());
+        assert!(live_target.is_none());
+        assert!(attempted.is_none());
+    }
+    #[test]
     fn repeated_history_failure_keeps_one_short_notice() {
         let mut lines = Vec::new();
         super::push_cloud_notice(&mut lines, "Refresh failed · showing last messages");
@@ -2838,18 +2918,27 @@ mod tests {
         assert_eq!(lines[0], "Refresh failed · showing last messages");
     }
     #[test]
-    fn channel_and_thread_views_auto_refresh_while_agent_runs_only_when_live() {
+    fn polling_follows_the_visible_cloud_page_and_pauses_behind_overlays() {
         let channel = Target::Channel("c".into());
         let thread = Target::Thread("c".into(), "t".into());
         let agent = Target::Agent("c".into());
-        assert!(super::should_auto_refresh(Some(&channel), true, 0, false, None));
-        assert!(super::should_auto_refresh(Some(&thread), true, 0, false, None));
-        assert!(super::should_auto_refresh(Some(&agent), true, 0, false, Some("running")));
-        assert!(!super::should_auto_refresh(Some(&agent), true, 0, false, Some("completed")));
-        assert!(!super::should_auto_refresh(Some(&channel), false, 0, false, None));
-        assert!(!super::should_auto_refresh(Some(&channel), true, 3, false, None));
-        assert!(!super::should_auto_refresh(Some(&channel), true, 0, true, None));
-        assert!(!super::should_auto_refresh(None, true, 0, false, None));
+        // The page that owns the target is visible and signed in.
+        assert!(super::should_auto_refresh(Some(&channel), 1, true, false, 0, false, None));
+        assert!(super::should_auto_refresh(Some(&thread), 1, true, false, 0, false, None));
+        assert!(super::should_auto_refresh(Some(&agent), 0, true, false, 0, false, Some("running")));
+        // A finished Agent run keeps its ordinary 5 s poll off.
+        assert!(!super::should_auto_refresh(Some(&agent), 0, true, false, 0, false, Some("completed")));
+        // Leaving the page pauses the reads: local tabs and the other cloud tab.
+        assert!(!super::should_auto_refresh(Some(&channel), 2, true, false, 0, false, None));
+        assert!(!super::should_auto_refresh(Some(&channel), 3, true, false, 0, false, None));
+        assert!(!super::should_auto_refresh(Some(&channel), 0, true, false, 0, false, None));
+        assert!(!super::should_auto_refresh(Some(&agent), 1, true, false, 0, false, Some("running")));
+        // Overlays, signed-out state, scrolled-back and older-page readers.
+        assert!(!super::should_auto_refresh(Some(&channel), 1, false, false, 0, false, None));
+        assert!(!super::should_auto_refresh(Some(&channel), 1, true, true, 0, false, None));
+        assert!(!super::should_auto_refresh(Some(&channel), 1, true, false, 3, false, None));
+        assert!(!super::should_auto_refresh(Some(&channel), 1, true, false, 0, true, None));
+        assert!(!super::should_auto_refresh(None, 1, true, false, 0, false, None));
     }
     #[test]
     fn thread_refresh_keeps_the_highlighted_entry() {
