@@ -62,6 +62,12 @@ pub fn discovery_spec() -> pharos_agent_session::DiscoverySourceSpec {
     }
 }
 
+/// Display-only resume command for a discovered session. The core trims and
+/// validates the id and owns the agent/alias routing; this never executes.
+pub fn resume_command(native_id: &str) -> String {
+    format!("agent --resume {native_id}")
+}
+
 #[cfg(test)]
 mod discovery_spec_tests {
     use super::*;
@@ -87,5 +93,10 @@ mod discovery_spec_tests {
         )));
         assert!(keep_discovery_path(Path::new("/home/u/.cursor/chats/h/meta.json")));
         assert!(!keep_discovery_path(Path::new("/tmp/meta.json")));
+    }
+
+    #[test]
+    fn resume_command_renders_the_existing_string() {
+        assert_eq!(super::resume_command("native-1"), "agent --resume native-1");
     }
 }

@@ -20,6 +20,12 @@ pub use opencode_http_adapter::OpenCodeHttpAdapter;
         }
     }
 
+/// Display-only resume command for a discovered session. The core trims and
+/// validates the id and owns the agent/alias routing; this never executes.
+pub fn resume_command(native_id: &str) -> String {
+    format!("opencode --session {native_id}")
+}
+
 #[cfg(test)]
 mod discovery_spec_tests {
     #[test]
@@ -32,5 +38,10 @@ mod discovery_spec_tests {
         ].as_slice());
         assert_eq!(spec.extensions, ["json", "jsonl"].as_slice());
         assert_eq!(spec.max_depth, 3);
+    }
+
+    #[test]
+    fn resume_command_renders_the_existing_string() {
+        assert_eq!(super::resume_command("native-1"), "opencode --session native-1");
     }
 }

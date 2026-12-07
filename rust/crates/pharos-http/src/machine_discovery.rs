@@ -71,22 +71,28 @@ struct LocalUsageOverrideFile {
 }
 
 /// CLI resume command for a discovered vendor session (P10).
+///
+/// The agent names and aliases are core routing; the provider crates own the
+/// exact display string. Gemini has no Pharos resume path of its own and must
+/// never be routed to the Antigravity command.
 pub fn resume_command_for(agent: &str, native_id: &str) -> Option<String> {
     let trimmed = native_id.trim();
     if trimmed.is_empty() {
         return None;
     }
-    match agent.to_ascii_lowercase().as_str() {
-        "codex" => Some(format!("codex resume {trimmed}")),
-        "claude" | "claude-code" => Some(format!("claude --resume {trimmed}")),
-        "dsh" => Some(format!("dsh --resume {trimmed}")),
-        "cursor" | "cursor-acp" | "cursor-cli" => Some(format!("agent --resume {trimmed}")),
-        "agy" | "antigravity" => {
-            Some(format!("agy --conversation {trimmed}"))
-        }
-        "opencode" => Some(format!("opencode --session {trimmed}")),
-        _ => None,
-    }
+    let rendered = match agent.to_ascii_lowercase().as_str() {
+        "codex" => pharos_codex_adapter::resume_command(trimmed),
+        "claude" | "claude-code" => pharos_adapter_claude::resume_command(trimmed),
+        "dsh" => pharos_adapter_dsh::resume_command(trimmed),
+        "cursor" | "cursor-acp" | "cursor-cli" => pharos_adapter_cursor::resume_command(trimmed),
+        "agy" | "antigravity" => pharos_adapter_agy::resume_command(trimmed),
+        // Gemini is a separate vendor with no resume contract here. It must
+        // stay unsupported rather than borrowing AGY's conversation command.
+        "gemini" | "gemini-cli" => return None,
+        "opencode" => pharos_adapter_opencode::resume_command(trimmed),
+        _ => return None,
+    };
+    Some(rendered)
 }
 
 /// Scan bounded known agent session directories under `root` (or `home_dir` + env
@@ -200,11 +206,8 @@ pub fn scan_local_sessions(
         .filter(|rec| rec.agent == "agy")
         .map(|rec| rec.native_id.clone())
         .collect();
-    for rel_db in [
-        ".gemini/antigravity-cli/conversation_summaries.db",
-        ".gemini/antigravity/conversation_summaries.db",
-    ] {
-        let db_path = base_root.join(rel_db);
+    for rel_db in pharos_adapter_agy::SUMMARY_DATABASE_PATHS {
+        let db_path = base_root.join(*rel_db);
         if !db_path.is_file() {
             continue;
         }
@@ -1466,6 +1469,37 @@ fn unavailable_telemetry(reason: &str) -> MachineSystemMetrics {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn resume_commands_come_from_provider_crates_and_gemini_stays_unsupported() {
+        for (agent, expected) in [
+            ("codex", "codex resume id-1"),
+            ("claude", "claude --resume id-1"),
+            ("claude-code", "claude --resume id-1"),
+            ("dsh", "dsh --resume id-1"),
+            ("cursor", "agent --resume id-1"),
+            ("cursor-acp", "agent --resume id-1"),
+            ("agy", "agy --conversation id-1"),
+            ("antigravity", "agy --conversation id-1"),
+            ("opencode", "opencode --session id-1"),
+        ] {
+            assert_eq!(
+                super::resume_command_for(agent, "id-1").as_deref(),
+                Some(expected),
+                "{agent}"
+            );
+        }
+        // Trimmed ids still render the exact display string.
+        assert_eq!(
+            super::resume_command_for("codex", "  id-1  ").as_deref(),
+            Some("codex resume id-1")
+        );
+        // No resume path: empty ids, unknown vendors and Gemini.
+        assert_eq!(super::resume_command_for("codex", "   "), None);
+        assert_eq!(super::resume_command_for("unknown-vendor", "id-1"), None);
+        assert_eq!(super::resume_command_for("gemini", "id-1"), None);
+        assert_eq!(super::resume_command_for("gemini-cli", "id-1"), None);
+    }
+
     #[test]
     fn discovery_specs_cover_each_parsed_agent_once() {
         let specs = super::discovery_specs();
