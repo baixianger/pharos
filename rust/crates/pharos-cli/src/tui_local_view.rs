@@ -234,6 +234,20 @@ fn prepend_history(mut older: Vec<serde_json::Value>, current: &mut Vec<serde_js
     older.append(current);
     older
 }
+/// Ordinary history-read failures (transport, timeout, 5xx) are not evidence
+/// that the Session or its transcript disappeared, so the reader keeps what is
+/// already on screen. Authentication, authorization and deleted-Session
+/// failures are the exception: that content may no longer be the caller's to
+/// display, so it is cleared instead of cached behind an error line.
+pub(crate) fn history_error_clears_content(error: &str) -> bool {
+    matches!(
+        error
+            .strip_prefix("HTTP ")
+            .and_then(|v| v.get(..3))
+            .and_then(|v| v.parse::<u16>().ok()),
+        Some(401 | 403 | 404)
+    )
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -488,6 +502,8 @@ mod tests {
             pending_send: false,
             pending_status: String::new(),
             forget_scope: None,
+            pending_scope: None,
+            drafts: Default::default(),
             forget_armed: false,
             refresh_rect: Rect::default(),
             machine_scroll: 0,
@@ -584,6 +600,7 @@ mod tests {
     fn native_queue_options_are_independent_of_history_and_receipt_is_not_completion() {
         let (mut view, _commands, replies, _) = test_view();
         view.machine = false;
+        view.local_machine_id = Some("local-machine".into());
         view.opened_session = Some("session-1".into());
         view.generation = 4;
         replies.send(Reply::History(4, None, Err("history unavailable".into()))).unwrap();
@@ -594,7 +611,7 @@ mod tests {
         replies.send(Reply::DeliveryOptions(3, "session-1".into(), Ok(serde_json::json!({"sessionId":"session-1","provider":"codex","mode":"live"})))).unwrap();
         view.update(); assert_eq!(view.delivery_mode, "nativeQueue");
         view.pending_send = true; view.draft = "queued text".into();
-        replies.send(Reply::Receipt(4, Ok(serde_json::json!({"receipt":{"state":"queued"},"pending":{"sessionId":"session-1","text":"queued text","transport":"nativeQueue"}})))).unwrap();
+        replies.send(Reply::Receipt(4, Ok(serde_json::json!({"receipt":{"state":"queued"},"pending":{"machineId":"local-machine","sessionId":"session-1","text":"queued text","transport":"nativeQueue"}})))).unwrap();
         view.update(); assert!(!view.pending_send && view.draft.is_empty());
         assert!(view.pending_status.contains("Queued")); assert!(!view.pending_status.contains("complete"));
     }
@@ -629,6 +646,50 @@ mod tests {
         view.refresh_history_at(true, now + std::time::Duration::from_secs(20)); assert!(commands.try_recv().is_err());
     }
     #[test]
+    fn history_error_classification_keeps_ordinary_failures_and_clears_revocations() {
+        assert!(!history_error_clears_content("HTTP 503: busy"));
+        assert!(!history_error_clears_content("HTTP 502: provider unavailable"));
+        assert!(!history_error_clears_content("HTTP transport failed (timeout); action outcome is unknown. Inspect owner state before any retry."));
+        assert!(!history_error_clears_content("Invalid history page"));
+        assert!(history_error_clears_content("HTTP 401: unauthorized"));
+        assert!(history_error_clears_content("HTTP 403"));
+        assert!(history_error_clears_content("HTTP 404: session not found"));
+    }
+    #[test]
+    fn older_page_transport_failure_keeps_loaded_turns_cursor_and_scroll() {
+        let (mut view, _, replies, _) = test_view();
+        view.machine = false; view.generation = 4; view.body.clear();
+        view.opened_session = Some("session-1".into());
+        view.history_turns = vec![test_turn("zero", "older"), test_turn("one", "current")];
+        view.history_cursor = Some("c:binding:older".into());
+        view.history_has_older_pages = true;
+        view.scroll = 3;
+        view.history_loading = true;
+        replies.send(Reply::History(4, Some("c:binding:older".into()), Err("HTTP 503: busy".into()))).unwrap();
+        view.update();
+        assert_eq!(view.history_turns.iter().map(|t|t["turnId"].as_str().unwrap()).collect::<Vec<_>>(), ["zero", "one"]);
+        assert_eq!(view.history_cursor.as_deref(), Some("c:binding:older"));
+        assert_eq!(view.scroll, 3);
+        assert!(view.body.is_empty());
+        assert!(view.history_refresh_failed);
+        assert!(!view.history_loading);
+    }
+    #[test]
+    fn revoked_history_failure_clears_turns_and_cursor() {
+        let (mut view, _, replies, _) = test_view();
+        view.machine = false; view.generation = 4; view.body.clear();
+        view.opened_session = Some("session-1".into());
+        view.history_turns = vec![test_turn("zero", "secret")];
+        view.history_cursor = Some("c:binding:older".into());
+        view.history_loading = true;
+        replies.send(Reply::History(4, Some("c:binding:older".into()), Err("HTTP 403: forbidden".into()))).unwrap();
+        view.update();
+        assert!(view.history_turns.is_empty());
+        assert!(view.history_cursor.is_none());
+        assert!(!view.body.is_empty());
+        assert!(!view.history_refresh_failed);
+    }
+    #[test]
     fn background_refresh_preserves_explicit_older_pages_and_updates_same_turn() {
         let (mut view, commands, replies, _) = test_view();
         view.machine = false; view.generation = 4; view.scroll = 0; view.body.clear();
@@ -645,13 +706,14 @@ mod tests {
         for older_page_in_flight in [false, true] {
             let (mut view, commands, replies, _) = test_view();
             view.machine = false; view.generation = 4; view.scroll = 0;
+            view.local_machine_id = Some("local-machine".into());
             view.opened_session = Some("session-1".into());
             view.history_has_older_pages = true;
             view.history_cursor = Some("old-boundary".into());
             view.history_turns = vec![test_turn("zero", "older"), test_turn("one", "partial")];
             view.history_loading = true;
             view.history_refreshing = !older_page_in_flight;
-            let receipt = || Reply::Receipt(4, Ok(serde_json::json!({"receipt":{"state":"terminal","turn":{"status":"completed"}},"pending":{"sessionId":"session-1","text":"sent","transport":"live"}})));
+            let receipt = || Reply::Receipt(4, Ok(serde_json::json!({"receipt":{"state":"terminal","turn":{"status":"completed"}},"pending":{"machineId":"local-machine","sessionId":"session-1","text":"sent","transport":"live"}})));
             replies.send(receipt()).unwrap(); view.update();
             assert!(commands.try_recv().is_err(), "receipt must not issue an overlapping read");
             assert!(view.history_loading);
@@ -663,6 +725,24 @@ mod tests {
             replies.send(receipt()).unwrap(); view.update();
             assert!(matches!(commands.try_recv(), Ok(Command::History(4, _, None))));
             assert!(view.history_refreshing, "latest read must retain explicitly loaded older pages");
+        }
+    }
+    #[test]
+    fn confirmed_receipt_without_a_matching_machine_keeps_draft_and_skips_refresh() {
+        for pending_machine in [None, Some("other-machine")] {
+            let (mut view, commands, replies, _) = test_view();
+            view.machine = false; view.generation = 4;
+            view.local_machine_id = Some("local-machine".into());
+            view.opened_session = Some("session-1".into());
+            view.pending_send = true;
+            view.draft = "unsent text".into();
+            let mut pending = serde_json::json!({"sessionId":"session-1","text":"sent","transport":"live"});
+            if let Some(machine) = pending_machine { pending["machineId"] = serde_json::json!(machine); }
+            replies.send(Reply::Receipt(4, Ok(serde_json::json!({"receipt":{"state":"terminal","turn":{"status":"completed"}},"pending":pending})))).unwrap();
+            view.update();
+            assert!(!view.pending_send, "the send outcome itself is resolved");
+            assert_eq!(view.draft, "unsent text", "an unowned receipt must not clear this Session's draft");
+            assert!(commands.try_recv().is_err(), "an unowned receipt must not refresh the browsed Session");
         }
     }
     #[test]
@@ -826,6 +906,153 @@ mod tests {
         view.draft.clear(); view.pick(1);
         assert!(matches!(view.take_action(), Some(LocalAction::NeedCloud)));
         assert_eq!(view.route, route);
+    }
+    fn two_session_inventory(view: &mut LocalView) {
+        let row = |id: &str, updated: &str| SessionRow { id: id.into(), title: id.into(), project: "/p".into(), provider: "codex".into(), updated_at: updated.into() };
+        view.inventory = Some(LocalInventory { machine_id: "m".into(), machine_name: "Local".into(), stale: false, rows: vec![row("s1","2026-01-02T00:00:00Z"), row("s2","2026-01-01T00:00:00Z")] });
+    }
+    fn select_session(view: &mut LocalView, id: &str) {
+        let index = {
+            let rows = &view.inventory.as_ref().unwrap().rows;
+            session_groups(rows, "", &view.collapsed_projects, false, None)
+                .iter()
+                .position(|item| matches!(item, SessionItem::Row(row) if row.id == id))
+                .unwrap()
+        };
+        view.selected = index;
+    }
+    #[test]
+    fn pending_receipt_failure_keeps_scope_and_allows_readonly_browsing() {
+        let (mut view, commands, replies, _) = test_view();
+        view.machine = false; view.generation = 4; view.local_machine_id = Some("m".into());
+        two_session_inventory(&mut view);
+        view.opened_session = Some("s1".into());
+        view.pending_send = true;
+        view.pending_scope = Some(["m".into(), "s1".into(), "r1".into(), "live".into()]);
+        view.draft = "unsent tail".into();
+        replies.send(Reply::Receipt(4, Err("HTTP transport failed (timeout)".into()))).unwrap();
+        view.update();
+        assert!(view.pending_send, "an unknown outcome stays pending");
+        assert_eq!(view.forget_scope.as_ref().and_then(|s| s.get(2)).map(String::as_str), Some("r1"));
+
+        select_session(&mut view, "s2");
+        view.open_selected();
+        assert_eq!(view.opened_session.as_deref(), Some("s2"));
+        assert!(view.draft.is_empty(), "the draft must not follow the reader");
+
+        select_session(&mut view, "s1");
+        view.open_selected();
+        assert_eq!(view.opened_session.as_deref(), Some("s1"));
+        assert_eq!(view.draft, "unsent tail", "the original draft comes back with its Session");
+
+        while let Ok(command) = commands.try_recv() {
+            assert!(!matches!(command, Command::Send(..)), "an unknown receipt must never resend");
+        }
+    }
+    #[test]
+    fn receipt_check_uses_the_pending_scope_not_the_browsed_session() {
+        let (mut view, commands, _, _) = test_view();
+        view.generation = 2;
+        view.local_machine_id = Some("current-machine".into());
+        view.opened_session = Some("other-session".into());
+        view.pending_send = true;
+        view.pending_scope = Some(["orig-machine".into(), "s1".into(), "r1".into(), "live".into()]);
+        view.check_receipt();
+        match commands.try_recv() {
+            Ok(Command::Receipt(generation, machine)) => { assert_eq!(generation, 2); assert_eq!(machine, "orig-machine"); }
+            _ => panic!("expected a receipt check for the original pending machine"),
+        }
+        assert_eq!(view.forget_scope.as_ref().and_then(|s| s.first()).map(String::as_str), Some("orig-machine"));
+    }
+    #[test]
+    fn confirmed_receipt_clears_pending_scope_and_parked_draft() {
+        let (mut view, _, replies, _) = test_view();
+        view.machine = false; view.generation = 4;
+        view.local_machine_id = Some("m".into());
+        view.opened_session = Some("s1".into());
+        view.pending_send = true;
+        view.pending_scope = Some(["m".into(), "s1".into(), "r1".into(), "live".into()]);
+        view.draft = "parked text".into();
+        view.drafts.insert(LocalView::draft_key("local:m", "s1"), "parked text".into());
+        replies.send(Reply::Receipt(4, Ok(serde_json::json!({"receipt":{"state":"terminal","turn":{"status":"completed"}},"pending":{"machineId":"m","sessionId":"s1","requestId":"r1","text":"parked text","transport":"live"}})))).unwrap();
+        view.update();
+        assert!(!view.pending_send);
+        assert!(view.pending_scope.is_none());
+        assert!(view.drafts.is_empty());
+        assert!(view.draft.is_empty());
+    }
+    #[test]
+    fn two_machines_with_the_same_session_id_do_not_share_drafts() {
+        let (mut view, commands, _, _) = test_view();
+        view.machine = false; view.generation = 4;
+        view.local_machine_id = Some("m1".into());
+        two_session_inventory(&mut view);
+        view.opened_session = Some("s1".into());
+        view.pending_send = true;
+        view.draft = "local draft".into();
+        view.stash_draft();
+        assert!(view.draft.is_empty());
+
+        // The same native Session id on another machine starts empty.
+        view.set_route(MachineRoute::Lan("peer".into()));
+        view.opened_session = None;
+        select_session(&mut view, "s1");
+        view.open_selected();
+        assert_eq!(view.opened_session.as_deref(), Some("s1"));
+        assert!(view.draft.is_empty(), "another machine must not receive this draft");
+
+        // Returning to the original machine restores its own text.
+        view.set_route(MachineRoute::Local);
+        view.opened_session = None;
+        select_session(&mut view, "s1");
+        view.open_selected();
+        assert_eq!(view.draft, "local draft");
+
+        while let Ok(command) = commands.try_recv() {
+            assert!(!matches!(command, Command::Send(..)), "browsing must never send");
+        }
+    }
+    #[test]
+    fn receipt_completion_keeps_other_text_and_other_machines_drafts() {
+        let (mut view, _, replies, _) = test_view();
+        view.machine = false; view.generation = 4;
+        view.local_machine_id = Some("m1".into());
+        view.opened_session = Some("s1".into());
+        view.pending_send = true;
+        view.pending_scope = Some(["m1".into(), "s1".into(), "r1".into(), "live".into()]);
+        view.draft = "different unsent".into();
+        view.drafts.insert(LocalView::draft_key("local:m1", "s1"), "other parked text".into());
+        view.drafts.insert(LocalView::draft_key("lan:peer", "s1"), "parked text".into());
+        replies.send(Reply::Receipt(4, Ok(serde_json::json!({"receipt":{"state":"terminal","turn":{"status":"completed"}},"pending":{"machineId":"m1","sessionId":"s1","requestId":"r1","text":"parked text","transport":"live"}})))).unwrap();
+        view.update();
+        assert_eq!(view.draft, "different unsent", "unsent text that was never sent is kept");
+        assert_eq!(view.drafts.len(), 2, "neither the other text nor the other machine is cleared");
+        assert!(view.drafts.contains_key(&LocalView::draft_key("local:m1", "s1")));
+        assert!(view.drafts.contains_key(&LocalView::draft_key("lan:peer", "s1")));
+    }
+    #[test]
+    fn pending_picker_switch_and_return_keeps_the_draft() {
+        let (mut view, commands, _, _) = test_view();
+        view.machine = false; view.generation = 4;
+        view.local_machine_id = Some("m1".into());
+        two_session_inventory(&mut view);
+        view.opened_session = Some("s1".into());
+        view.pending_send = true;
+        view.draft = "keep me".into();
+        view.lan_peers = vec!["peer".into()];
+        view.picker = true;
+        view.pick(1);
+        assert!(matches!(view.route, MachineRoute::Lan(_)));
+        assert!(view.draft.is_empty());
+        view.pick(0);
+        assert_eq!(view.route, MachineRoute::Local);
+        two_session_inventory(&mut view);
+        select_session(&mut view, "s1");
+        view.open_selected();
+        assert_eq!(view.draft, "keep me");
+        while let Ok(command) = commands.try_recv() {
+            assert!(!matches!(command, Command::Send(..)), "switching machines must never send");
+        }
     }
     #[test]
     fn composer_click_focus_uses_live_rect_after_resize_and_preserves_cjk_paste() {
@@ -1163,6 +1390,13 @@ pub(crate) struct LocalView {
     pending_send: bool,
     pending_status: String,
     forget_scope: Option<[String; 4]>,
+    /// Identity of the persisted pending send: machine, session, request, transport.
+    /// Kept while the outcome is unknown so a receipt is always checked against
+    /// the original send, never against the Session being browsed.
+    pending_scope: Option<[String; 4]>,
+    /// Unsent text per Session, so browsing away and back never moves a draft
+    /// into another Session.
+    drafts: std::collections::HashMap<String, String>,
     forget_armed: bool,
     refresh_rect: Rect,
     machine_scroll: u16,
@@ -1353,6 +1587,8 @@ impl LocalView {
             pending_send: false,
             pending_status: String::new(),
             forget_scope: None,
+            pending_scope: None,
+            drafts: Default::default(),
             forget_armed: false,
             refresh_rect: Rect::default(),
             machine_scroll: 0,
@@ -1436,6 +1672,85 @@ impl LocalView {
         let selected_hidden = hidden.is_some_and(|id| matches!(&self.route, MachineRoute::Server(selected) if selected == id));
         self.nodes = self.all_nodes.iter().filter(|(id,_)| Some(id.as_str()) != hidden).cloned().collect();
         if selected_hidden { self.pick(0); }
+    }
+    /// Drafts belong to one machine and one Session: the same native Session id
+    /// can exist on two machines (a copied Session), and text typed against one
+    /// must never appear, or be sent, on the other.
+    fn draft_key(machine: &str, session: &str) -> String {
+        format!("{machine}\u{0}{session}")
+    }
+    /// The machine identity of the route currently being browsed.
+    fn route_machine_key(&self) -> String {
+        match &self.route {
+            MachineRoute::Local => format!("local:{}", self.local_machine_id.as_deref().unwrap_or("")),
+            MachineRoute::Lan(id) => format!("lan:{id}"),
+            MachineRoute::Server(id) => format!("server:{id}"),
+        }
+    }
+    /// Keep the current Session's unsent text before the view moves elsewhere.
+    fn stash_draft(&mut self) {
+        if let Some(session) = self.opened_session.clone()
+            && !self.draft.is_empty()
+        {
+            let machine = self.route_machine_key();
+            let text = std::mem::take(&mut self.draft);
+            self.drafts.insert(Self::draft_key(&machine, &session), text);
+        }
+    }
+    /// Put back the text that belongs to the Session being opened on this
+    /// machine. A Session with no saved text starts empty; text never follows
+    /// the reader to another machine or another Session.
+    fn restore_draft(&mut self, session: &str) {
+        let machine = self.route_machine_key();
+        let key = Self::draft_key(&machine, session);
+        self.draft = self.drafts.remove(&key).unwrap_or_default();
+    }
+    /// Drop the parked draft for this pending send only when it is the same
+    /// text that was sent. A different unsent text, or the same Session id on
+    /// another machine, is left alone.
+    fn forget_parked_draft(&mut self, pending: &serde_json::Value) {
+        let (Some(machine), Some(session), Some(text)) = (
+            pending["machineId"].as_str(),
+            pending["sessionId"].as_str(),
+            pending["text"].as_str(),
+        ) else {
+            return;
+        };
+        let key = Self::draft_key(&format!("local:{machine}"), session);
+        if self.drafts.get(&key).is_some_and(|parked| parked.as_str() == text) {
+            self.drafts.remove(&key);
+        }
+    }
+    /// True when the receipt's pending send belongs to the Session on screen,
+    /// on this same local machine. Comparing the Session id alone would match a
+    /// same-named Session from another machine.
+    fn receipt_matches_view(&self, pending: &serde_json::Value) -> bool {
+        let machine = pending["machineId"].as_str().unwrap_or("");
+        !machine.is_empty()
+            && self.route == MachineRoute::Local
+            && self.local_machine_id.as_deref() == Some(machine)
+            && self.opened_session.as_deref() == pending["sessionId"].as_str()
+    }
+    fn learn_pending_scope(&mut self, record: &serde_json::Value) {
+        let (Some(machine), Some(session), Some(request)) = (
+            record["machineId"].as_str(),
+            record["sessionId"].as_str(),
+            record["requestId"].as_str(),
+        ) else {
+            return;
+        };
+        let scope = [
+            machine.to_owned(),
+            session.to_owned(),
+            request.to_owned(),
+            record.get("transport").and_then(serde_json::Value::as_str).unwrap_or("live").to_owned(),
+        ];
+        self.pending_scope = Some(scope.clone());
+        self.forget_scope = Some(scope);
+    }
+    fn clear_pending_scope(&mut self) {
+        self.pending_scope = None;
+        self.forget_scope = None;
     }
     fn set_route(&mut self, route: MachineRoute) {
         self.remote = match &route {
@@ -1615,7 +1930,9 @@ impl LocalView {
         self.create.open(host, label, local, remote);
     }
     fn pick(&mut self, index: usize) {
-        if !self.draft.is_empty() || self.pending_send { self.pending_status = "Finish or inspect Session draft first".into(); return; }
+        // An unresolved send must not trap the reader: browsing other Machines
+        // stays read-only, and the draft is parked with its own Session.
+        if !self.draft.is_empty() && !self.pending_send { self.pending_status = "Finish or inspect Session draft first".into(); return; }
         self.picker_offset = 0;
         let server_start = 1 + self.lan_peers.len();
         if index >= server_start + self.nodes.len() {
@@ -1627,7 +1944,9 @@ impl LocalView {
         }
         self.picker = false;
         self.create.invalidate();
+        self.stash_draft();
         self.opened_session = None;
+        self.draft.clear();
         self.options.reset(); self.dormant_consent = false;
         self.pinned_session = None;
         self.opened_title.clear();
@@ -1756,7 +2075,9 @@ impl LocalView {
         }
     }
     fn open_selected(&mut self) {
-        if !self.draft.is_empty() || self.pending_send { self.pending_status = "Finish or inspect Session draft first".into(); return; }
+        // While a send outcome is unknown, opening another Session is a
+        // read-only action; the draft stays with the Session that owns it.
+        if !self.draft.is_empty() && !self.pending_send { self.pending_status = "Finish or inspect Session draft first".into(); return; }
         let project = self.inventory.as_ref().and_then(|v| match session_groups_limited(&v.rows, &self.query, &self.collapsed_projects, self.machine && self.machine_sessions, self.pinned_session.as_ref(), self.recent_limits).get(self.selected) { Some(SessionItem::Project(name)) => Some(name.clone()), _ => None });
         if let Some(name) = project {
             if !self.collapsed_projects.remove(&name) { self.collapsed_projects.insert(name); }
@@ -1772,7 +2093,9 @@ impl LocalView {
             let pinned = row.clone();
             let opened_id = pinned.id.clone();
             self.opened_title = single_line(&row.title);
+            self.stash_draft();
             self.opened_session = Some(opened_id.clone());
+            self.restore_draft(&opened_id);
             self.pinned_session = Some(pinned);
             if self.machine_sessions { self.machine = false; }
             self.sync_opened_selection();
@@ -1827,8 +2150,17 @@ impl LocalView {
             }
         }
     }
-    fn history_error(&mut self, message: String, background: bool) {
-        if background {
+    fn history_error(&mut self, message: String, background: bool, older: bool, clears: bool) {
+        if clears {
+            self.history_turns.clear();
+            self.history_cursor = None;
+            self.history_refresh_failed = false;
+            self.body = message;
+            return;
+        }
+        if background || older {
+            // Keep the transcript, cursor and scroll position. A transport
+            // hiccup while paging is not a reason to throw away what was read.
             self.history_refresh_failed = true;
             // Node's bounded provider call can outlive an HTTP timeout; do not pile on retries.
             self.history_next_refresh = std::time::Instant::now() + std::time::Duration::from_secs(125);
@@ -2011,38 +2343,48 @@ impl LocalView {
                 Reply::Queued(g, result) if g == self.generation => { match result { Ok((rows,total))=>{self.queued_records=rows;self.queued_total=total}, Err(e)=>self.pending_status=self.error_info(&e) } }
                 Reply::Pending(g, result) if g == self.generation => {
                     match result {
-                        Ok(Some(v)) => { self.pending_send = true; if self.draft.is_empty() && self.opened_session.as_deref() == v["sessionId"].as_str() { self.draft = v["text"].as_str().unwrap_or("").to_string(); } self.pending_status = "Pending send · Ctrl-G".into(); }
-                        Ok(None) => { self.pending_send = false; }
-                        Err(e) => { self.pending_send = true; self.pending_status = self.error_info(&e); }
+                        Ok(Some(v)) => {
+                            self.pending_send = true;
+                            self.learn_pending_scope(&v);
+                            if self.draft.is_empty() && self.opened_session.as_deref() == v["sessionId"].as_str() { self.draft = v["text"].as_str().unwrap_or("").to_string(); }
+                            self.pending_status = "Pending send · Ctrl-G".into();
+                        }
+                        Ok(None) => { self.pending_send = false; self.clear_pending_scope(); }
+                        Err(e) => { self.pending_send = true; if self.forget_scope.is_none() { self.forget_scope = self.pending_scope.clone(); } self.pending_status = self.error_info(&e); }
                     }
                 }
                 Reply::Send(g, result) if g == self.generation => {
                     match result {
-                        Ok(_) => { self.pending_send = true; self.pending_status = "Checking receipt…".into(); if let Some(id) = self.opened_session.clone() { let _ = self.work.send(Command::Config(self.generation, id)); } if let Some(machine) = self.local_machine_id.clone() { let _ = self.work.send(Command::Receipt(self.generation, machine)); } }
-                        Err((true, _e)) => { self.pending_send = true; self.pending_status = "Outcome unknown · checking receipt".into(); if let Some(id) = self.opened_session.clone() { let _ = self.work.send(Command::Config(self.generation, id)); } if let Some(machine) = self.local_machine_id.clone() { let _ = self.work.send(Command::Receipt(self.generation, machine)); } }
-                        Err((false, e)) => { self.pending_send = false; self.pending_status = self.error_info(&e); let _ = self.work.send(Command::Pending(self.generation)); }
+                        Ok(_) => { self.pending_send = true; self.pending_status = "Checking receipt…".into(); if let Some(id) = self.opened_session.clone() { let _ = self.work.send(Command::Config(self.generation, id)); } if let Some(machine) = self.local_machine_id.clone() { let _ = self.work.send(Command::Receipt(self.generation, machine)); } let _ = self.work.send(Command::Pending(self.generation)); }
+                        Err((true, _e)) => { self.pending_send = true; self.pending_status = "Outcome unknown · checking receipt".into(); if let Some(id) = self.opened_session.clone() { let _ = self.work.send(Command::Config(self.generation, id)); } if let Some(machine) = self.local_machine_id.clone() { let _ = self.work.send(Command::Receipt(self.generation, machine)); } let _ = self.work.send(Command::Pending(self.generation)); }
+                        Err((false, e)) => { self.pending_send = false; self.clear_pending_scope(); self.pending_status = self.error_info(&e); let _ = self.work.send(Command::Pending(self.generation)); }
                     }
                 }
                 Reply::Forget(g, result) if g == self.generation => {
-                    self.forget_scope = None; self.forget_armed = false;
-                    match result { Ok(()) => { self.pending_send = false; self.pending_status = "Forgot pending · draft kept".into(); }, Err(e) => { self.pending_send = true; self.pending_status = self.error_info(&e); } }
+                    self.forget_armed = false;
+                    match result {
+                        Ok(()) => { self.pending_send = false; self.clear_pending_scope(); self.pending_status = "Forgot pending · draft kept".into(); },
+                        Err(e) => { self.pending_send = true; if self.forget_scope.is_none() { self.forget_scope = self.pending_scope.clone(); } self.pending_status = self.error_info(&e); }
+                    }
                 }
                 Reply::Receipt(g, result) if g == self.generation => {
                     match result {
                         Ok(v) if v["receipt"]["state"] == "not_dispatched" && matches!(v["pending"]["transport"].as_str(), Some("live" | "dormant" | "nativeCommand")) => {
-                            self.pending_send = false; self.forget_scope = None; self.forget_armed = false;
+                            self.pending_send = false; self.clear_pending_scope(); self.forget_armed = false;
                             self.pending_status = "Not sent · draft kept".into();
                         },
                         Ok(v) if v["pending"]["transport"] == "nativeQueue" && v["receipt"]["state"] == "queued" => {
-                            self.pending_send = false; self.forget_scope = None; self.forget_armed = false;
-                            let same_target = self.opened_session.as_deref() == v["pending"]["sessionId"].as_str();
+                            self.pending_send = false; self.clear_pending_scope(); self.forget_armed = false;
+                            let same_target = self.receipt_matches_view(&v["pending"]);
+                            self.forget_parked_draft(&v["pending"]);
                             if same_target && v["pending"]["text"].as_str() == Some(self.draft.as_str()) { self.draft.clear(); }
                             self.pending_status = "Queued · execution status unknown".into();
-                            if let (Some(machine),Some(session))=(self.local_machine_id.clone(),self.opened_session.clone()) { let _=self.refresh_work.send(Command::Queued(self.generation,machine,session)); }
+                            if same_target && let (Some(machine),Some(session))=(self.local_machine_id.clone(),self.opened_session.clone()) { let _=self.refresh_work.send(Command::Queued(self.generation,machine,session)); }
                         },
                         Ok(v) if v["receipt"]["state"] == "terminal" && matches!(v["receipt"]["turn"]["status"].as_str(), Some("completed" | "failed" | "cancelled")) => {
-                            self.pending_send = false;
-                            let same_target = self.opened_session.as_deref() == v["pending"]["sessionId"].as_str();
+                            self.pending_send = false; self.clear_pending_scope();
+                            let same_target = self.receipt_matches_view(&v["pending"]);
+                            self.forget_parked_draft(&v["pending"]);
                             if same_target && v["pending"]["text"].as_str() == Some(self.draft.as_str()) { self.draft.clear(); }
                             self.pending_status = if same_target { "Receipt complete" } else { "Other Session complete · draft preserved" }.into();
                             // Keep one history request in flight across both workers. The
@@ -2058,10 +2400,17 @@ impl LocalView {
                         },
                         Ok(v) => {
                             self.pending_send = true; self.forget_armed = false;
-                            self.forget_scope = match (v["pending"]["machineId"].as_str(), v["pending"]["sessionId"].as_str(), v["pending"]["requestId"].as_str()) { (Some(m), Some(s), Some(r)) => Some([m.into(), s.into(), r.into(), v["pending"].get("transport").and_then(serde_json::Value::as_str).unwrap_or("live").into()]), _ => None };
+                            self.learn_pending_scope(&v["pending"]);
                             self.pending_status = format!("{} · Ctrl-X twice to forget", single_line(v["receipt"]["state"].as_str().unwrap_or("unknown")));
                         },
-                        Err(e) => { self.pending_send = true; self.forget_scope = None; self.forget_armed = false; self.pending_status = self.error_info(&e); },
+                        Err(e) => {
+                            // The receipt itself failed: keep the original pending
+                            // identity so it can still be checked and released, and
+                            // never infer that the message was not sent.
+                            self.pending_send = true; self.forget_armed = false;
+                            if self.forget_scope.is_none() { self.forget_scope = self.pending_scope.clone(); }
+                            self.pending_status = self.error_info(&e);
+                        },
                     }
                 }
                 Reply::Config(g, id, result) if g == self.generation && self.route == MachineRoute::Local && self.opened_session.as_deref() == Some(id.as_str()) => {
@@ -2110,11 +2459,11 @@ impl LocalView {
                                     self.body.clear();
 
                                 }
-                                Ok(_) => self.history_error("History unavailable".into(), background),
-                                Err(_) => self.history_error("Invalid history page".into(), background),
+                                Ok(_) => self.history_error("History unavailable".into(), background, cursor.is_some(), false),
+                                Err(_) => self.history_error("Invalid history page".into(), background, cursor.is_some(), false),
                             }
                         }
-                        Err(e) => { let reason = self.error_info(&e); self.history_error(format!("History unavailable: {reason}"), background); },
+                        Err(e) => { let clears = history_error_clears_content(&e); let reason = self.error_info(&e); self.history_error(format!("History unavailable: {reason}"), background, cursor.is_some(), clears); },
                     }
                 }
                 _ => {}
@@ -2128,8 +2477,12 @@ impl LocalView {
         self.scroll = bottom.saturating_sub(old_top); self.history_bottom = bottom;
     }
     fn check_receipt(&mut self) {
-        self.forget_scope=None;
-        if let Some(machine)=self.local_machine_id.clone() {
+        // Always check the original send: its machine comes from the pending
+        // record, and the worker re-reads that record for session and request.
+        let scope = self.pending_scope.clone().or_else(|| self.forget_scope.clone());
+        self.forget_scope = scope;
+        let machine = self.pending_scope.as_ref().map(|scope| scope[0].clone()).or_else(|| self.local_machine_id.clone());
+        if let Some(machine)=machine {
             if !self.pending_send { if let (Some(session),Some(id))=(self.opened_session.clone(),self.queued_records.last().and_then(|r|r["pending"]["requestId"].as_str())) {let _=self.work.send(Command::QueueCheck(self.generation,machine,session,id.to_string()));return;} }
             let _=self.work.send(Command::Receipt(self.generation,machine));
         }

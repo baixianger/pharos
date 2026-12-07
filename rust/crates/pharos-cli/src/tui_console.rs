@@ -200,6 +200,26 @@ struct Entry {
     title: String,
     target: Target,
 }
+/// Replace one Channel's thread rows without moving the highlighted row.
+/// Periodic Channel refresh must not re-point the reader's cursor, and a
+/// Channel that disappeared from the directory is left alone instead of
+/// panicking on a missing row.
+fn splice_threads(entries: &mut Vec<Entry>, channel: &str, threads: Vec<Entry>, selected: &mut usize) {
+    let highlighted = entries.get(*selected).map(|e| e.target.clone());
+    entries.retain(|e| !matches!(&e.target, Target::Thread(c, _) if c == channel));
+    let Some(pos) = entries
+        .iter()
+        .position(|e| e.target == Target::Channel(channel.to_owned()))
+    else {
+        return;
+    };
+    entries.splice(pos + 1..pos + 1, threads);
+    if let Some(target) = highlighted
+        && let Some(index) = entries.iter().position(|e| e.target == target)
+    {
+        *selected = index;
+    }
+}
 fn thread_reply_matches(g: u64, current: u64, channel: &str, active: Option<&Target>) -> bool {
     g == current && matches!(active,Some(Target::Channel(id)) if id==channel)
 }
@@ -652,6 +672,46 @@ impl Client {
 fn should_poll_run(status: Option<&str>) -> bool {
     matches!(status, Some("accepted" | "running" | "waiting" | "blocked"))
 }
+/// Which views get the periodic reload. An Agent keeps following while its run
+/// is live; Channel and Thread have no run stream, so they poll on the same
+/// bounded tick to pick up messages other authors send.
+///
+/// Polling is tied to what is actually on screen: the target must belong to the
+/// current top-level tab, the cloud page must be signed in, and no modal may
+/// cover the conversation. Leaving the page (another tab, Settings, Help,
+/// Login, consent, details) pauses the reads; coming back resumes them on the
+/// next tick. A reader who scrolled back or loaded older pages is never yanked
+/// to the bottom, and the caller's in-flight flag keeps one request at a time.
+fn should_auto_refresh(
+    target: Option<&Target>,
+    tab: usize,
+    cloud_ready: bool,
+    overlay_open: bool,
+    scroll_back: u16,
+    history_extended: bool,
+    run_status: Option<&str>,
+) -> bool {
+    if !cloud_ready || overlay_open || scroll_back > 0 || history_extended {
+        return false;
+    }
+    let Some(target) = target else {
+        return false;
+    };
+    if !target_in_tab(target, tab) {
+        return false;
+    }
+    match target {
+        Target::Agent(_) => should_poll_run(run_status),
+        Target::Channel(_) | Target::Thread(..) => true,
+        _ => false,
+    }
+}
+/// Reaching the bottom of an older-page window restores live follow, so the
+/// view cannot stay frozen with no visible way back. The older pages stay one
+/// Ctrl-O away.
+fn returns_to_latest(scroll_back: u16, history_extended: bool) -> bool {
+    history_extended && scroll_back == 0
+}
 fn observed_timestamp(status: &Value) -> Option<String> {
     status["lastUsage"]["observedAtMs"]
         .as_i64()
@@ -792,6 +852,48 @@ fn record_cloud_error(
     };
     *detail = Some(safe_text(&error).chars().take(2000).collect());
     *lines = vec![format!("{} · F9 Details", error_title(kind))];
+}
+/// A failed refresh keeps the messages already on screen unless the failure
+/// means the caller may no longer see them (401/403/404) or nothing was loaded.
+fn keeps_messages_on_history_error(has_messages: bool, error: &str) -> bool {
+    has_messages && !crate::tui_local_view::history_error_clears_content(error)
+}
+/// Drop everything a revoked or deleted Session may still be showing: text,
+/// context details, run state, cursor and live-follow state. Ordinary
+/// transport failures never call this; they keep the transcript.
+#[allow(clippy::too_many_arguments)]
+fn clear_cloud_history_state(
+    messages: &mut Option<Vec<Value>>,
+    context: &mut crate::tui_context::ContextUsage,
+    run_status: &mut Option<String>,
+    status_detail: &mut Vec<String>,
+    raw_context_detail: &mut Option<String>,
+    last_run: &mut Option<String>,
+    previous: &mut Option<String>,
+    history_extended: &mut bool,
+    scroll_back: &mut u16,
+    partial: &mut Option<(u64, String)>,
+    live_target: &mut Option<crate::tui_stream::StreamTarget>,
+    attempted_stream: &mut Option<crate::tui_stream::StreamTarget>,
+) {
+    *messages = None;
+    *context = crate::tui_context::ContextUsage::default();
+    *run_status = None;
+    status_detail.clear();
+    *raw_context_detail = None;
+    *last_run = None;
+    *previous = None;
+    *history_extended = false;
+    *scroll_back = 0;
+    *partial = None;
+    *live_target = None;
+    *attempted_stream = None;
+}
+/// One short, deduplicated status line instead of a growing pile of retries.
+fn push_cloud_notice(lines: &mut Vec<String>, notice: &str) {
+    if lines.last().map(String::as_str) != Some(notice) {
+        lines.push(notice.to_owned());
+    }
 }
 fn safe_text(value: &str) -> String {
     value
@@ -1442,12 +1544,7 @@ fn run_ui(
                 Reply::Threads(g, channel, Ok(v))
                     if thread_reply_matches(g, generation, &channel, active.as_ref()) =>
                 {
-                    entries.retain(|e| !matches!(&e.target,Target::Thread(c,_) if c==&channel));
-                    let pos = entries
-                        .iter()
-                        .position(|e| e.target == Target::Channel(channel.clone()))
-                        .unwrap();
-                    entries.splice(pos + 1..pos + 1, v);
+                    splice_threads(&mut entries, &channel, v, &mut selected);
                 }
                 Reply::Threads(g, channel, Err(e))
                     if thread_reply_matches(g, generation, &channel, active.as_ref()) =>
@@ -1474,6 +1571,7 @@ fn run_ui(
                     match result {
                         Ok(mut page) => {
                             history_extended = true;
+                            push_cloud_notice(&mut lines, "Older pages · End: latest");
                             if let Some(old) = cloud_messages.take() {
                                 page.messages.extend(old);
                             }
@@ -1481,19 +1579,27 @@ fn run_ui(
                             previous = page.previous;
                         }
                         Err(e) => {
-                            cloud_messages = None;
-                            record_cloud_error(&mut lines, &mut error_detail, e, false);
+                            if keeps_messages_on_history_error(cloud_messages.is_some(), &e) {
+                                push_cloud_notice(&mut lines, "Older messages unavailable · retry");
+                            } else {
+                                clear_cloud_history_state(&mut cloud_messages, &mut context_usage, &mut run_status, &mut status_detail, &mut raw_context_detail, &mut last_run, &mut previous, &mut history_extended, &mut scroll_back, &mut partial, &mut live_target, &mut attempted_stream);
+                                live_stream = None;
+                                record_cloud_error(&mut lines, &mut error_detail, e, false);
+                            }
                         }
                     }
                 }
                 Reply::Messages(g, Err(e)) if g == generation => {
                     loading = false;
-                    cloud_messages = None;
-                    context_usage = Default::default();
-                    run_status = None;
-                    status_detail.clear();
-                    raw_context_detail = None;
-                    record_cloud_error(&mut lines, &mut error_detail, e, false);
+                    if keeps_messages_on_history_error(cloud_messages.is_some(), &e) {
+                        // Keep the transcript and the last run status so the next
+                        // tick can retry instead of freezing on one bad poll.
+                        push_cloud_notice(&mut lines, "Refresh failed · showing last messages");
+                    } else {
+                        clear_cloud_history_state(&mut cloud_messages, &mut context_usage, &mut run_status, &mut status_detail, &mut raw_context_detail, &mut last_run, &mut previous, &mut history_extended, &mut scroll_back, &mut partial, &mut live_target, &mut attempted_stream);
+                        live_stream = None;
+                        record_cloud_error(&mut lines, &mut error_detail, e, false);
+                    }
                 }
                 _ => {}
             }
@@ -1567,11 +1673,16 @@ fn run_ui(
         }
         if !sending
             && !loading
-            && scroll_back == 0
-            && !history_extended
             && last_refresh.elapsed() >= Duration::from_secs(5)
-            && matches!(active, Some(Target::Agent(_)))
-            && should_poll_run(run_status.as_deref())
+            && should_auto_refresh(
+                active.as_ref(),
+                tab,
+                cloud_ready,
+                settings.open || help_open || login_target.is_some() || consent_mode || details_open,
+                scroll_back,
+                history_extended,
+                run_status.as_deref(),
+            )
         {
             if let Some(target) = active.clone() {
                 loading = true;
@@ -2337,6 +2448,13 @@ fn run_ui(
                         if cloud_history_rect.contains(pos) =>
                     {
                         scroll_back = scroll_back.saturating_sub(3);
+                        if returns_to_latest(scroll_back, history_extended) && !loading && !sending {
+                            if let Some(target) = active.clone() {
+                                loading = true;
+                                history_extended = false;
+                                let _ = work_tx.send(Work::Load(generation, target));
+                            }
+                        }
                         continue;
                     }
                     _ => {
@@ -2517,7 +2635,24 @@ fn run_ui(
                         let _ = work_tx.send(Work::Recover(generation));
                     }
                     KeyCode::PageUp => scroll_back = scroll_back.saturating_add(10),
-                    KeyCode::PageDown => scroll_back = scroll_back.saturating_sub(10),
+                    KeyCode::PageDown => {
+                        scroll_back = scroll_back.saturating_sub(10);
+                        if returns_to_latest(scroll_back, history_extended) && !loading && !sending {
+                            if let Some(target) = active.clone() {
+                                loading = true;
+                                history_extended = false;
+                                let _ = work_tx.send(Work::Load(generation, target));
+                            }
+                        }
+                    }
+                    KeyCode::End if !loading && !sending => {
+                        scroll_back = 0;
+                        if let Some(target) = active.clone() {
+                            loading = true;
+                            history_extended = false;
+                            let _ = work_tx.send(Work::Load(generation, target));
+                        }
+                    }
                     KeyCode::Char('o')
                         if k.modifiers.contains(KeyModifiers::CONTROL) && !older_pending =>
                     {
@@ -2730,6 +2865,111 @@ fn execute(args: Vec<String>) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn history_errors_keep_loaded_messages_only_for_ordinary_failures() {
+        assert!(super::keeps_messages_on_history_error(true, "HTTP 503: busy"));
+        assert!(super::keeps_messages_on_history_error(true, "HTTP transport failed (timeout)"));
+        assert!(!super::keeps_messages_on_history_error(true, "HTTP 403: forbidden"));
+        assert!(!super::keeps_messages_on_history_error(true, "HTTP 404"));
+        assert!(!super::keeps_messages_on_history_error(false, "HTTP 503: busy"));
+    }
+    #[test]
+    fn ordinary_history_failure_keeps_state_that_revocation_clears() {
+        let mut messages = Some(vec![serde_json::json!({"id":"m","body":"secret"})]);
+        let mut context = crate::tui_context::ContextUsage::from_superagent(&serde_json::json!({"lastUsage":{"usage":{"inputTokens":10}},"contextWindow":100}));
+        assert!(context.ratio().is_some());
+        let mut run_status = Some("running".to_string());
+        let mut status_detail = vec!["detail".to_string()];
+        let mut raw_context_detail = Some("raw context".to_string());
+        let mut last_run = Some("run-1".to_string());
+        let mut previous = Some("cursor".to_string());
+        let mut extended = true;
+        let mut scroll_back = 7u16;
+        let mut partial = Some((1u64, "half".to_string()));
+        let mut live_target = Some(crate::tui_stream::StreamTarget { generation: 3, tenant: "t".into(), channel: "c".into(), run: "r".into() });
+        let mut attempted = live_target.clone();
+
+        // A transport failure keeps every piece of that state on screen.
+        assert!(super::keeps_messages_on_history_error(messages.is_some(), "HTTP 503: busy"));
+        assert!(messages.is_some() && raw_context_detail.is_some() && previous.is_some());
+
+        // A revoked Session clears text, context details, cursor and follow state.
+        assert!(!super::keeps_messages_on_history_error(messages.is_some(), "HTTP 403: forbidden"));
+        super::clear_cloud_history_state(&mut messages, &mut context, &mut run_status, &mut status_detail, &mut raw_context_detail, &mut last_run, &mut previous, &mut extended, &mut scroll_back, &mut partial, &mut live_target, &mut attempted);
+        assert!(messages.is_none());
+        assert!(context.ratio().is_none());
+        assert!(run_status.is_none());
+        assert!(status_detail.is_empty());
+        assert!(raw_context_detail.is_none());
+        assert!(last_run.is_none());
+        assert!(previous.is_none());
+        assert!(!extended);
+        assert_eq!(scroll_back, 0);
+        assert!(partial.is_none());
+        assert!(live_target.is_none());
+        assert!(attempted.is_none());
+    }
+    #[test]
+    fn repeated_history_failure_keeps_one_short_notice() {
+        let mut lines = Vec::new();
+        super::push_cloud_notice(&mut lines, "Refresh failed · showing last messages");
+        super::push_cloud_notice(&mut lines, "Refresh failed · showing last messages");
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0], "Refresh failed · showing last messages");
+    }
+    #[test]
+    fn polling_follows_the_visible_cloud_page_and_pauses_behind_overlays() {
+        let channel = Target::Channel("c".into());
+        let thread = Target::Thread("c".into(), "t".into());
+        let agent = Target::Agent("c".into());
+        // The page that owns the target is visible and signed in.
+        assert!(super::should_auto_refresh(Some(&channel), 1, true, false, 0, false, None));
+        assert!(super::should_auto_refresh(Some(&thread), 1, true, false, 0, false, None));
+        assert!(super::should_auto_refresh(Some(&agent), 0, true, false, 0, false, Some("running")));
+        // A finished Agent run keeps its ordinary 5 s poll off.
+        assert!(!super::should_auto_refresh(Some(&agent), 0, true, false, 0, false, Some("completed")));
+        // Leaving the page pauses the reads: local tabs and the other cloud tab.
+        assert!(!super::should_auto_refresh(Some(&channel), 2, true, false, 0, false, None));
+        assert!(!super::should_auto_refresh(Some(&channel), 3, true, false, 0, false, None));
+        assert!(!super::should_auto_refresh(Some(&channel), 0, true, false, 0, false, None));
+        assert!(!super::should_auto_refresh(Some(&agent), 1, true, false, 0, false, Some("running")));
+        // Overlays, signed-out state, scrolled-back and older-page readers.
+        assert!(!super::should_auto_refresh(Some(&channel), 1, false, false, 0, false, None));
+        assert!(!super::should_auto_refresh(Some(&channel), 1, true, true, 0, false, None));
+        assert!(!super::should_auto_refresh(Some(&channel), 1, true, false, 3, false, None));
+        assert!(!super::should_auto_refresh(Some(&channel), 1, true, false, 0, true, None));
+        assert!(!super::should_auto_refresh(None, 1, true, false, 0, false, None));
+    }
+    #[test]
+    fn thread_refresh_keeps_the_highlighted_entry() {
+        let thread = |id: &str| Entry {
+            title: id.into(),
+            target: Target::Thread("c".into(), id.into()),
+        };
+        let mut entries = vec![
+            Entry { title: "chan".into(), target: Target::Channel("c".into()) },
+            thread("t1"),
+            Entry { title: "agent".into(), target: Target::Agent("a".into()) },
+        ];
+        let mut selected = 2;
+        super::splice_threads(&mut entries, "c", vec![thread("t1"), thread("t2")], &mut selected);
+        assert_eq!(entries.len(), 4);
+        assert_eq!(entries[selected].target, Target::Agent("a".into()));
+    }
+    #[test]
+    fn thread_refresh_for_a_missing_channel_is_ignored() {
+        let mut entries = vec![Entry { title: "agent".into(), target: Target::Agent("a".into()) }];
+        let mut selected = 0;
+        super::splice_threads(&mut entries, "gone", Vec::new(), &mut selected);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(selected, 0);
+    }
+    #[test]
+    fn reaching_the_bottom_of_older_pages_returns_to_live_follow() {
+        assert!(super::returns_to_latest(0, true));
+        assert!(!super::returns_to_latest(1, true));
+        assert!(!super::returns_to_latest(0, false));
+    }
     #[test]
     fn image_policy_respects_terminal_and_no_color() {
         assert!(super::image_policy(true, false, Some("xterm-256color")));
