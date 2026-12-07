@@ -1316,7 +1316,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(LifecycleStore::open_in_memory().unwrap());
         for record in [
-            historical_record("codex", "history", false),
+            historical_record("codex", "http-history", false),
             historical_record("codex", "readonly", true),
             historical_record("claude", "unavailable", false),
             historical_record("codex", "ambiguous", false),
@@ -1338,7 +1338,7 @@ mod tests {
             Arc::new(service),
             events,
         ));
-        let id = "discovered:codex:owner:history";
+        let id = "discovered:codex:owner:http-history";
         let response = app
             .clone()
             .oneshot(
@@ -1351,15 +1351,16 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
+        let actual_status = response.status();
         let body: serde_json::Value =
             serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes())
                 .unwrap();
+        assert_eq!(actual_status, StatusCode::OK, "{body}");
         assert_eq!(body["sessionId"], id);
         let meta = store.get_session_metadata(id).unwrap().unwrap();
         assert_eq!(meta.agent_type, "codex");
         assert_eq!(meta.host_id, "owner");
-        assert_eq!(meta.native_id.as_deref(), Some("history"));
+        assert_eq!(meta.native_id.as_deref(), Some("http-history"));
         for (target, status, code) in [
             (
                 "discovered:codex:owner:readonly",
