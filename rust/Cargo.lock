@@ -4846,6 +4846,7 @@ dependencies = [
  "pharos-surface-probe",
  "serde",
  "serde_json",
+ "tempfile",
  "time",
  "tungstenite 0.26.2",
  "uuid",

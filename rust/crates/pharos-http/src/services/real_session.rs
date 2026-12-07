@@ -1097,7 +1097,7 @@ impl SessionService for RealSessionService {
         let prefix = format!("c:{binding}:");
         let vendor_cursor = cursor.map(|c| c.strip_prefix(&prefix).filter(|s| !s.is_empty()).ok_or_else(|| PharosApiError::InvalidRequest { message: "invalid history cursor".into() })).transpose()?.map(str::to_owned);
         let session = session_id.to_owned();
-        let (turns, next) = tokio::task::spawn_blocking(move || super::codex_history::page(
+        let (turns, next) = tokio::task::spawn_blocking(move || pharos_codex_adapter::history::page(
             std::path::Path::new(&source), &native, &session, vendor_cursor.as_deref(), limit,
         )).await.map_err(|_| unsupported_operation("history", "Codex history reader unavailable"))?
             .map_err(|reason| unsupported_operation("history", reason))?;

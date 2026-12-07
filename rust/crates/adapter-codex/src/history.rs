@@ -1,10 +1,10 @@
 //! Owner-local, read-only Codex history. Never resumes or starts a turn.
 use pharos_api::{CanonicalTurn, ToolCallStatus, TurnPart, TurnStatus};
-use pharos_codex_adapter::{AppServerTransport, StdioAppServer};
+use crate::{AppServerTransport, StdioAppServer};
 use serde_json::{Value, json};
 use std::path::Path;
 
-pub(super) fn page(
+pub fn page(
     source: &Path,
     native_id: &str,
     session_id: &str,
@@ -24,7 +24,7 @@ pub(super) fn page(
     {
         return Err("Codex history source belongs to a different home");
     }
-    let executable = pharos_codex_adapter::resolve::resolve_codex_executable()
+    let executable = crate::resolve::resolve_codex_executable()
         .map_err(|_| "Codex unavailable")?;
     let extra = [("CODEX_HOME".to_owned(), home.to_string_lossy().into_owned())];
     let mut transport = StdioAppServer::connect_with_env(&executable, Some(&extra))
@@ -271,7 +271,7 @@ fn read_page(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pharos_codex_adapter::RecordedAppServer;
+    use crate::RecordedAppServer;
     #[test]
     fn verifies_source_and_reads_page_without_resuming() {
         let dir = tempfile::tempdir().unwrap();
@@ -370,7 +370,7 @@ mod tests {
             reasoning
         );
         assert!(tools > 0, "expected real tool parts");
-        let executable = pharos_codex_adapter::resolve::resolve_codex_executable().unwrap();
+        let executable = crate::resolve::resolve_codex_executable().unwrap();
         let mut rpc = StdioAppServer::connect_with_env(&executable, None).unwrap();
         let response = rpc.request(json!("inspect"), "thread/turns/list", json!({"threadId":id,"cursor":null,"limit":30,"sortDirection":"desc","itemsView":"full"})).unwrap();
         let mut items = 0usize;

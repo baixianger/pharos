@@ -54,6 +54,7 @@
       },
       "implementationPaths": [
         "rust/crates/adapter-codex/src/codex.rs",
+        "rust/crates/adapter-codex/src/history.rs",
         "rust/crates/adapter-codex/src/transport/stdio.rs",
         "rust/crates/pharos-hitl/src/provider_questions.rs"
       ],
@@ -2074,6 +2075,16 @@
     }
   ],
   "checks": [
+    {
+      "id": "codex.session.native_history",
+      "provider": "codex",
+      "transport": "json-rpc-stdio",
+      "capability": "session",
+      "tier": "offline_contract",
+      "cargoPackage": "pharos-codex-adapter",
+      "cargoTarget": "lib",
+      "testFilter": "history::tests::"
+    },
     {
       "id": "codex.session.unit_and_recorded",
       "provider": "codex",

@@ -25,7 +25,6 @@ mod question;
 mod real;
 pub mod real_chat;
 mod real_session;
-mod codex_history;
 mod codex_external_queue;
 pub mod remote_session;
 mod session;
