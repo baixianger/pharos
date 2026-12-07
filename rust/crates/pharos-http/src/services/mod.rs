@@ -13,7 +13,6 @@ mod bindings;
 pub mod chat;
 #[cfg(test)]
 mod claude_discovery_test;
-mod claude_history;
 mod event_bus;
 pub mod fake;
 pub mod github;
@@ -26,7 +25,6 @@ mod question;
 mod real;
 pub mod real_chat;
 mod real_session;
-mod codex_history;
 mod codex_external_queue;
 pub mod remote_session;
 mod session;

@@ -15,6 +15,8 @@
 //! `pharos-hitl::provider_questions::outbound_claude`); secrets are not a Claude
 //! question feature and are never invented.
 
+pub mod history;
+
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};

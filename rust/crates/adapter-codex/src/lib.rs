@@ -8,6 +8,7 @@
 pub mod codex;
 pub mod delivery;
 pub mod error;
+pub mod history;
 pub mod reply;
 pub mod resolve;
 pub mod session;

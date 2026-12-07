@@ -40,7 +40,7 @@ fn file_identity(meta: &fs::Metadata) -> String {
 }
 static CACHE: OnceLock<Mutex<Option<Snapshot>>> = OnceLock::new();
 
-pub(super) fn page(
+pub fn page(
     source: &Path,
     native: &str,
     cwd: &str,

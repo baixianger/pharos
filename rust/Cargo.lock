@@ -4670,10 +4670,12 @@ dependencies = [
 name = "pharos-adapter-claude"
 version = "0.1.0"
 dependencies = [
+ "hex",
  "pharos-agent-session",
  "pharos-api",
  "pharos-protocol",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "uuid",
 ]
@@ -4854,6 +4856,7 @@ dependencies = [
  "pharos-surface-probe",
  "serde",
  "serde_json",
+ "tempfile",
  "time",
  "tungstenite 0.26.2",
  "uuid",
