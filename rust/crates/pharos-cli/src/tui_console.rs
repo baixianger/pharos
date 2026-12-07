@@ -1173,6 +1173,7 @@ fn run_ui(
         local.refresh_history_if_due(
             tab >= 2 && !settings.open && !help_open && login_target.is_none(),
         );
+        local.refresh_machine_if_due(tab == 3 && !settings.open && !help_open && login_target.is_none());
         if let Some(action) = local.take_action() {
             if !cloud_ready
                 && !matches!(
