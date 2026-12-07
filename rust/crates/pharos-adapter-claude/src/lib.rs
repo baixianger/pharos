@@ -960,7 +960,7 @@ pub fn native_frame(message: &Value, session_id: &str) -> Option<NativeQuestionR
     })
 }
 
-pub(crate) fn resolve_claude_executable() -> Result<PathBuf, String> {
+pub fn resolve_claude_executable() -> Result<PathBuf, String> {
     if let Some(raw) = std::env::var_os("PHAROS_CLAUDE_BIN") {
         let path = PathBuf::from(raw);
         if path.is_file() {
@@ -1105,7 +1105,7 @@ mod tests {
         for index in 0..2 {
             let path = dir.path().join(index.to_string());
             let status = Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "services::claude_adapter::tests::generated_identities_are_unique_across_fresh_processes"])
+                .args(["--exact", "tests::generated_identities_are_unique_across_fresh_processes"])
                 .env(CHILD, &path).status().unwrap();
             assert!(status.success());
             let ids: Vec<String> = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
@@ -1117,43 +1117,6 @@ mod tests {
             samples.push(ids);
         }
         assert!(samples[0].iter().zip(&samples[1]).all(|(a, b)| a != b));
-    }
-
-    #[test]
-    fn finds_user_installation_when_finder_path_omits_local_bin() {
-        const PROBE: &str = "PHAROS_TEST_CLAUDE_HOME";
-        if let Some(home) = std::env::var_os(PROBE) {
-            assert_eq!(
-                resolve_claude_executable().unwrap(),
-                PathBuf::from(home).join(".local/bin/claude")
-            );
-            let agents = crate::hosts::HostRegistry::with_local_host()
-                .host_agents("local", true)
-                .unwrap();
-            assert!(
-                agents
-                    .iter()
-                    .any(|agent| agent.provider == "claude" && agent.installed),
-                "the session picker must discover the same Claude executable as the adapter"
-            );
-            return;
-        }
-        let root = tempfile::tempdir().unwrap();
-        let directory = root.path().join(".local/bin");
-        std::fs::create_dir_all(&directory).unwrap();
-        std::fs::write(directory.join("claude"), b"test fixture").unwrap();
-        let output = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "services::claude_adapter::tests::finds_user_installation_when_finder_path_omits_local_bin", "--nocapture"])
-            .env("HOME", root.path())
-            .env("PATH", "/usr/bin:/bin")
-            .env(PROBE, root.path())
-            .env_remove("PHAROS_CLAUDE_BIN")
-            .output().unwrap();
-        assert!(
-            output.status.success(),
-            "resolver probe failed: {}",
-            String::from_utf8_lossy(&output.stdout)
-        );
     }
 
     #[test]
