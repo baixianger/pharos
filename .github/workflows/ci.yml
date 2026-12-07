@@ -467,6 +467,9 @@ jobs:
           if [ "$pairing_status" -ne 0 ]; then
             # Compare a fresh isolated discovery run without replacing the original failure.
             cargo test --locked --manifest-path rust/Cargo.toml -p pharos-cli --test pairing_live ordinary_bonjour_discovery_does_not_enroll_or_select_routes -- --exact --nocapture 2>&1 | tee "$RUNNER_TEMP/native-bonjour-isolated.log" || true
+            # Separate core mDNS discovery from the pairing/runtime lifecycle.
+            # This diagnostic cannot replace or turn the original gate green.
+            cargo test --locked --manifest-path rust/Cargo.toml -p pharos-mesh --lib lan_discovery::tests::native_standard_port_browse_cancel_and_shutdown -- --exact --ignored --nocapture 2>&1 | tee "$RUNNER_TEMP/native-bonjour-core.log" || true
           fi
           exit "$pairing_status"
 
@@ -478,6 +481,7 @@ jobs:
           path: |
             ${{ runner.temp }}/native-pairing.log
             ${{ runner.temp }}/native-bonjour-isolated.log
+            ${{ runner.temp }}/native-bonjour-core.log
           if-no-files-found: ignore
 
       - name: Native typed Node joint gate
