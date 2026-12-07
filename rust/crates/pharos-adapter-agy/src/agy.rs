@@ -931,7 +931,7 @@ for line in sys.stdin:
         assert params.get("value") == "gemini-3.8-flash-low"
         resp = {{"jsonrpc": "2.0", "id": msg_id, "result": {{}}}}
     elif method == "session/load":
-        resp = {{"jsonrpc": "2.0", "id": msg_id, "error": {{"code": -32601, "message": "Method not found"}}}}
+        resp = {{"jsonrpc": "2.0", "id": msg_id, "error": {{"code": -32601, "message": "unsupported"}}}}
     elif method == "session/resume":
         resp = {{"jsonrpc": "2.0", "id": msg_id, "result": {{"sessionId": params.get("sessionId")}}}}
     else:
