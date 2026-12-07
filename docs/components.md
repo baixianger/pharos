@@ -10,8 +10,9 @@ summary: macOS 2.0.12 is published; the next local TUI revision integrates share
 | Component | Implementation | Decision | Regression checks | Status |
 | --- | --- | --- | --- | --- |
 | OpenCode Session adapter | `pharos-adapter-opencode` → `pharos-agent-session::SessionAdapter`; Node `pharos-http::services::node_sessions` assembles instances | **adopt now** move existing HTTP runtime, CLI driver and executable resolution together; preserve core ownership and receipts | `cargo test -p pharos-adapter-opencode`; compile `pharos-http` | **passed** isolated adapter tests (8) and offline HTTP/CLI compile checks; real provider execution **unverified**. This is one extraction, not complete provider isolation |
+| Claude native Session adapter | `pharos-adapter-claude` → `pharos-agent-session::SessionAdapter`; Node `pharos-http::services::node_sessions` assembles it | **adopt now** keep CLI process and native protocol together; preserve core ownership and receipts | `cargo test -p pharos-adapter-claude`; HTTP discovery integration test and CLI compile | **passed** isolated adapter tests (13), HTTP discovery integration test (1) and CLI compile; real provider execution **unverified** |
 
-Claude, generic ACP and shared discovery/history remain elsewhere. This change does not add dynamic plugins, a separate updater, or claim new provider capabilities.
+The existing `pharos_http::services::ClaudeCliAdapter` re-export remains available; new direct Rust callers may use `pharos_adapter_claude`. The former adapter module was private. Generic ACP and shared discovery/history remain elsewhere; Claude history is still in HTTP. This change does not add dynamic plugins, a separate updater, or claim new provider capabilities.
 
 ## Local TUI revision (development, 2026-12-06)
 

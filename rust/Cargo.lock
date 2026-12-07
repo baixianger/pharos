@@ -4658,6 +4658,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "pharos-adapter-claude"
+version = "0.1.0"
+dependencies = [
+ "pharos-agent-session",
+ "pharos-api",
+ "pharos-protocol",
+ "serde_json",
+ "tempfile",
+ "uuid",
+]
+
+[[package]]
 name = "pharos-adapter-cursor"
 version = "0.1.0"
 dependencies = [
@@ -4931,6 +4943,7 @@ dependencies = [
  "libc",
  "mach2",
  "pharos-adapter-agy",
+ "pharos-adapter-claude",
  "pharos-adapter-cursor",
  "pharos-adapter-dsh",
  "pharos-adapter-opencode",

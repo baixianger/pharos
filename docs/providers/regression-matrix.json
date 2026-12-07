@@ -1185,19 +1185,24 @@
         ]
       },
       "implementationPaths": [
-        "rust/crates/pharos-http/src/services/claude_adapter.rs",
+        "rust/crates/pharos-adapter-claude/src/lib.rs",
         "rust/crates/pharos-hitl/src/provider_questions.rs"
       ],
       "cells": {
         "session": {
           "implementationPaths": [
-            "rust/crates/pharos-http/src/services/claude_adapter.rs"
+            "rust/crates/pharos-adapter-claude/src/lib.rs"
           ],
           "offlineTests": [
             {
+              "package": "pharos-adapter-claude",
+              "target": "lib",
+              "filter": "tests::"
+            },
+            {
               "package": "pharos-http",
               "target": "lib",
-              "filter": "services::claude_adapter"
+              "filter": "services::claude_discovery_test::finds_user_installation_when_finder_path_omits_local_bin"
             }
           ],
           "offlineStatus": "passed",
@@ -1234,14 +1239,14 @@
         },
         "hitl": {
           "implementationPaths": [
-            "rust/crates/pharos-http/src/services/claude_adapter.rs",
+            "rust/crates/pharos-adapter-claude/src/lib.rs",
             "rust/crates/pharos-hitl/src/provider_questions.rs"
           ],
           "offlineTests": [
             {
-              "package": "pharos-http",
+              "package": "pharos-adapter-claude",
               "target": "lib",
-              "filter": "services::claude_adapter::tests::control_"
+              "filter": "tests::control_"
             },
             {
               "package": "pharos-hitl",
@@ -1277,19 +1282,19 @@
         },
         "queue_steer_recovery": {
           "implementationPaths": [
-            "rust/crates/pharos-http/src/services/claude_adapter.rs",
+            "rust/crates/pharos-adapter-claude/src/lib.rs",
             "rust/crates/pharos-session/src/service.rs"
           ],
           "offlineTests": [
             {
-              "package": "pharos-http",
+              "package": "pharos-adapter-claude",
               "target": "lib",
-              "filter": "services::claude_adapter::tests::yolo_mode_passes_bypass_permissions"
+              "filter": "tests::yolo_mode_passes_bypass_permissions"
             },
             {
-              "package": "pharos-http",
+              "package": "pharos-adapter-claude",
               "target": "lib",
-              "filter": "services::claude_adapter::tests::control_cancel_request_withdraws_pending_and_eof_fails_honestly"
+              "filter": "tests::control_cancel_request_withdraws_pending_and_eof_fails_honestly"
             },
             {
               "package": "pharos-session",
@@ -2286,9 +2291,19 @@
       "transport": "tool-callback",
       "capability": "session",
       "tier": "offline_contract",
+      "cargoPackage": "pharos-adapter-claude",
+      "cargoTarget": "lib",
+      "testFilter": "tests::"
+    },
+    {
+      "id": "claude.session.host_discovery",
+      "provider": "claude",
+      "transport": "tool-callback",
+      "capability": "session",
+      "tier": "offline_contract",
       "cargoPackage": "pharos-http",
       "cargoTarget": "lib",
-      "testFilter": "services::claude_adapter"
+      "testFilter": "services::claude_discovery_test::finds_user_installation_when_finder_path_omits_local_bin"
     },
     {
       "id": "claude.hitl.mapper",
@@ -2306,7 +2321,7 @@
       "transport": "tool-callback",
       "capability": "queue_steer_recovery",
       "tier": "offline_contract",
-      "cargoPackage": "pharos-http",
+      "cargoPackage": "pharos-adapter-claude",
       "cargoTarget": "lib",
       "testFilter": "control_cancel_request_withdraws_pending_and_eof_fails_honestly"
     },

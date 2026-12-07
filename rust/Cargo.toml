@@ -28,6 +28,7 @@ members = [
     "crates/pharos-adapter-agy",
     "crates/pharos-adapter-cursor",
     "crates/pharos-adapter-opencode",
+    "crates/pharos-adapter-claude",
     # S2 session-hitl
     "crates/pharos-session",
     "crates/pharos-hitl",
@@ -58,6 +59,7 @@ pharos-adapter-dsh = { path = "crates/pharos-adapter-dsh" }
 pharos-adapter-agy = { path = "crates/pharos-adapter-agy" }
 pharos-adapter-cursor = { path = "crates/pharos-adapter-cursor" }
 pharos-adapter-opencode = { path = "crates/pharos-adapter-opencode" }
+pharos-adapter-claude = { path = "crates/pharos-adapter-claude" }
 pharos-session = { path = "crates/pharos-session" }
 pharos-hitl = { path = "crates/pharos-hitl" }
 pharos-goals = { path = "crates/pharos-goals" }
