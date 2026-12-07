@@ -37,13 +37,14 @@ pub(super) fn binding(store: &LifecycleStore, session: &str) -> Result<NativeSes
     })
 }
 
-fn identity(binding: &NativeSessionBinding) -> CodexSourceIdentity {
-    CodexSourceIdentity {
+fn identity(binding: &NativeSessionBinding) -> Result<CodexSourceIdentity, &'static str> {
+    if binding.provider != "codex" { return Err("sourceUnsupported"); }
+    Ok(CodexSourceIdentity {
         native_id: binding.native_id.clone(),
         home: PathBuf::from(&binding.home),
         source_path: PathBuf::from(&binding.source_path),
         cwd: PathBuf::from(&binding.cwd),
-    }
+    })
 }
 
 pub(super) fn binding_hash(binding: &NativeSessionBinding) -> String {
@@ -53,12 +54,12 @@ pub(super) fn binding_hash(binding: &NativeSessionBinding) -> String {
 }
 
 pub(super) fn connect(binding: &NativeSessionBinding) -> Result<DaemonProxyAppServer, &'static str> {
-    external_queue::connect(&identity(binding))
+    external_queue::connect(&identity(binding)?)
 }
 
 /// Read-only identity probe; it does not resume a thread or determine ownership.
 pub(super) fn verify_dormant_source(binding: &NativeSessionBinding) -> Result<(), &'static str> {
-    external_queue::verify_dormant_source(&identity(binding))
+    external_queue::verify_dormant_source(&identity(binding)?)
 }
 
 fn client_id(binding: &NativeSessionBinding, request_id: &str) -> String {
@@ -68,12 +69,12 @@ fn client_id(binding: &NativeSessionBinding, request_id: &str) -> String {
 
 pub(super) fn submit(rpc: &mut dyn AppServerTransport, binding: &NativeSessionBinding, text: &str, request_id: &str) -> Option<String> {
     let client = client_id(binding, request_id);
-    external_queue::submit(rpc, &identity(binding), text, &client)
+    external_queue::submit(rpc, &identity(binding).ok()?, text, &client)
 }
 
 pub(super) fn find_queued(rpc: &mut dyn AppServerTransport, binding: &NativeSessionBinding, request_id: &str) -> Option<String> {
     let client = client_id(binding, request_id);
-    external_queue::find_queued(rpc, &identity(binding), &client)
+    external_queue::find_queued(rpc, &identity(binding).ok()?, &client)
 }
 
 #[cfg(test)]
@@ -81,6 +82,19 @@ mod tests {
     use super::*;
     use pharos_codex_adapter::RecordedAppServer;
     use serde_json::json;
+    #[test]
+    fn every_native_queue_entry_rejects_non_codex_bindings_before_io() {
+        let binding = NativeSessionBinding { session_id:"s".into(), provider:"claude".into(),
+            native_id:"00000000-0000-4000-8000-000000000001".into(), home:"/missing".into(),
+            source_path:"/missing/sessions/file".into(), cwd:"/missing/work".into() };
+        assert_eq!(connect(&binding).err(), Some("sourceUnsupported"));
+        assert_eq!(verify_dormant_source(&binding), Err("sourceUnsupported"));
+        let mut rpc = RecordedAppServer::new();
+        assert!(submit(&mut rpc, &binding, "never send", "r").is_none());
+        assert!(find_queued(&mut rpc, &binding, "r").is_none());
+        assert!(rpc.methods().is_empty());
+    }
+
     #[test]
     fn uncertain_add_is_never_repeated_and_can_reconcile_only_matching_id() {
         let store=LifecycleStore::open_in_memory().unwrap();
