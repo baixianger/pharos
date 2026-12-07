@@ -27,7 +27,7 @@ impl Provider {
     pub(crate) fn from_name(name: &str) -> Option<Self> {
         match name.to_ascii_lowercase().as_str() {
             "codex" => Some(Self::Codex),
-            "claude" | "claude code" => Some(Self::Claude),
+            "claude" | "claude code" | "claude-code" | "claudecode" => Some(Self::Claude),
             "dsh" | "deepseek" => Some(Self::Dsh),
             "agy" | "antigravity" => Some(Self::Antigravity),
             _ => None,
@@ -187,6 +187,8 @@ mod tests {
         assert!(images.load(b"not an image").is_none());
         assert!(images.load(&vec![0; MAX_BYTES + 1]).is_none());
         assert!(Provider::from_name("Claude Code").is_some());
+        assert!(Provider::from_name("claude-code").is_some());
+        assert!(Provider::from_name("claudecode").is_some());
         assert!(Provider::from_name("Gemini").is_none());
     }
 

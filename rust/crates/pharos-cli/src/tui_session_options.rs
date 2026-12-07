@@ -15,6 +15,7 @@ pub(crate) struct Options {
     pub notice: String,
     pub bar: Rect,
     pub modal: Rect,
+    bar_hint_active: bool,
 }
 impl Options {
     const FIELDS: [&'static str; 5] = ["model", "reasoningEffort", "approvalPolicy", "sandbox", "mode"];
@@ -51,7 +52,7 @@ impl Options {
             if !(0..Self::FIELDS.len()).any(|i| self.known_field(i)) { return None; }
             if matches!(event, Event::Key(k) if k.kind==KeyEventKind::Press && k.code==KeyCode::Char('e') && k.modifiers.contains(crossterm::event::KeyModifiers::CONTROL)) { self.selected=(0..Self::FIELDS.len()).find(|&i| self.known_field(i)).unwrap_or(0); self.open=true; self.choice=0; self.scroll=0; }
             if let Event::Mouse(m) = event {
-                if m.kind==MouseEventKind::Down(MouseButton::Left) && self.bar.contains(Position::new(m.column,m.row)) && self.bar.width >= 3 {
+                if !self.bar_hint_active && m.kind==MouseEventKind::Down(MouseButton::Left) && self.bar.contains(Position::new(m.column,m.row)) && self.bar.width >= 3 {
                     let fields: Vec<_> = (0..Self::FIELDS.len()).filter(|&i| self.known_field(i)).collect();
                     let offset = u32::from(m.column - self.bar.x);
                     // Match the exact integer partitions used while drawing.
@@ -75,7 +76,8 @@ impl Options {
             },
             Event::Mouse(m) if m.kind==MouseEventKind::Down(MouseButton::Left) && self.modal.contains(Position::new(m.column,m.row)) => {
                 if m.row < self.options_y || m.row >= self.options_y.saturating_add(self.visible_options as u16) || m.column <= self.modal.x || m.column >= self.modal.right().saturating_sub(1) { return None; }
-                self.choice=self.scroll + usize::from(m.row-self.options_y); return self.choose();
+                let choice=self.scroll + usize::from(m.row-self.options_y);
+                if choice < self.values().len() { self.choice=choice; return self.choose(); }
             },
             Event::Mouse(m) if m.kind==MouseEventKind::Down(MouseButton::Left) => { self.open=false; },
             _=>{}
@@ -107,6 +109,7 @@ impl Options {
     pub fn draw(&mut self, frame:&mut ratatui::Frame<'_>, bar:Rect, area:Rect, draft:&str) {
         self.bar=bar;
         let hint = if draft.starts_with('/') { self.complete_command(draft).map(|name| format!("{name} · Tab")) } else { None };
+        self.bar_hint_active = hint.is_some();
         if let Some(hint) = hint { let hint: String=hint.chars().filter(|c| !c.is_control() && !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')).collect(); frame.render_widget(Paragraph::new(hint).style(crate::tui_style::muted()), bar); }
         else if !self.config["inputConfig"].is_null() {
             let fields: Vec<_> = (0..Self::FIELDS.len()).filter(|&i| self.known_field(i)).collect();
@@ -145,6 +148,22 @@ impl Options {
 mod tests {
     use super::*;
     use crossterm::event::{KeyEvent, KeyModifiers};
+    #[test]
+    fn blank_modal_rows_and_command_hints_are_not_click_targets() {
+        let mut o=Options::default();
+        o.config=json!({"inputConfig":{"model":{"current":"one","options":["one"],"writable":true}},"nativeCommands":[{"name":"clear"}]});
+        let mut term=ratatui::Terminal::new(ratatui::backend::TestBackend::new(80,24)).unwrap();
+        let click=|column,row| Event::Mouse(crossterm::event::MouseEvent {kind:MouseEventKind::Down(MouseButton::Left),column,row,modifiers:KeyModifiers::NONE});
+        term.draw(|f|o.draw(f,Rect::new(0,20,60,1),f.area(),"/cle")).unwrap();
+        o.handle(&click(3,20)); assert!(!o.open);
+        term.draw(|f|o.draw(f,Rect::new(0,20,60,1),f.area(),"")).unwrap();
+        o.handle(&click(3,20)); assert!(o.open);
+        term.draw(|f|o.draw(f,Rect::new(0,20,60,1),f.area(),"")).unwrap();
+        assert!(o.visible_options > 1);
+        assert!(o.handle(&click(o.modal.x+2,o.options_y+1)).is_none());
+        assert!(o.open); assert_eq!(o.choice,0);
+        assert_eq!(o.handle(&Event::Key(KeyEvent::new(KeyCode::Enter,KeyModifiers::NONE))),Some(json!({"model":"one"})));
+    }
     #[test]
     fn sparse_fields_click_and_outside_cancel() {
         let mut o = Options::default();

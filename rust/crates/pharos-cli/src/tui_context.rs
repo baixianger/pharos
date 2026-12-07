@@ -18,8 +18,10 @@ impl ContextUsage {
     }
     pub(crate) fn from_turns(value: &Value) -> Self {
         let turns = value.as_array().or_else(|| value["turns"].as_array());
-        turns
-            .and_then(|ts| ts.iter().rev().flat_map(|t| t["parts"].as_array().into_iter().flatten().rev()).find(|p| p["type"] == "usage"))
+        turns.map(|ts| Self::from_turn_rows(ts)).unwrap_or_default()
+    }
+    pub(crate) fn from_turn_rows(turns: &[Value]) -> Self {
+        turns.iter().rev().flat_map(|t| t["parts"].as_array().into_iter().flatten().rev()).find(|p| p["type"] == "usage")
             .map(|p| Self::new(p["usedTokens"].as_u64().or_else(|| p["inputTokens"].as_u64()), p["contextWindow"].as_u64()))
             .unwrap_or_default()
     }

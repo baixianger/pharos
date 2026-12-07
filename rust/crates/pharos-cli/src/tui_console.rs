@@ -31,6 +31,43 @@ fn cloud_input_panel(title: &str) -> Block<'_> {
         .padding(ratatui::widgets::Padding::new(1, 1, 0, 1))
 }
 
+fn cloud_composer_inner(area: ratatui::layout::Rect) -> ratatui::layout::Rect {
+    let mut inner = cloud_input_panel("Message").inner(area);
+    inner.height = inner.height.min(area.height.saturating_sub(2));
+    inner
+}
+fn cloud_composer_click(
+    text: &str,
+    cursor: &mut crate::tui_input::EditorCursor,
+    area: ratatui::layout::Rect,
+    pos: ratatui::layout::Position,
+) -> bool {
+    let inner = cloud_composer_inner(area);
+    if !inner.contains(pos) {
+        return false;
+    }
+    let layout = crate::tui_input::layout(text, usize::from(inner.width), cursor);
+    let byte = layout.byte_at(
+        usize::from(pos.x - inner.x),
+        usize::from(pos.y - inner.y),
+        layout.visible_start(usize::from(inner.height)),
+    );
+    cursor.set_byte(text, byte);
+    true
+}
+fn end_goes_to_latest(modifiers: KeyModifiers, directory: bool) -> bool {
+    modifiers.contains(KeyModifiers::CONTROL) || directory
+}
+fn details_consumes(event: &Event, details_open: &mut bool) -> bool {
+    if !*details_open {
+        return false;
+    }
+    if matches!(event, Event::Key(k) if k.kind == KeyEventKind::Press && matches!(k.code, KeyCode::Esc | KeyCode::F(9)))
+    {
+        *details_open = false;
+    }
+    true
+}
 fn navigation_tab(event: &Event) -> Option<usize> {
     let Event::Key(key) = event else {
         return None;
@@ -788,7 +825,7 @@ fn should_auto_refresh(
     tab: usize,
     cloud_ready: bool,
     overlay_open: bool,
-    scroll_back: u16,
+    scroll_back: usize,
     history_extended: bool,
     run_status: Option<&str>,
 ) -> bool {
@@ -810,7 +847,22 @@ fn should_auto_refresh(
 /// Reaching the bottom of an older-page window restores live follow, so the
 /// view cannot stay frozen with no visible way back. The older pages stay one
 /// Ctrl-O away.
-fn returns_to_latest(scroll_back: u16, history_extended: bool) -> bool {
+fn dedup_message_ids(messages: &mut Vec<Value>) {
+    let mut ids = std::collections::HashSet::new();
+    messages.reverse();
+    messages.retain(|message| {
+        message
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .is_none_or(|id| ids.insert(id.to_owned()))
+    });
+    messages.reverse();
+}
+fn transcript_scroll(total: usize, height: usize, back: usize) -> usize {
+    total.saturating_sub(height).saturating_sub(back)
+}
+fn returns_to_latest(scroll_back: usize, history_extended: bool) -> bool {
     history_extended && scroll_back == 0
 }
 fn observed_timestamp(status: &Value) -> Option<String> {
@@ -972,7 +1024,7 @@ fn clear_cloud_history_state(
     last_run: &mut Option<String>,
     previous: &mut Option<String>,
     history_extended: &mut bool,
-    scroll_back: &mut u16,
+    scroll_back: &mut usize,
     partial: &mut Option<(u64, String)>,
     live_target: &mut Option<crate::tui_stream::StreamTarget>,
     attempted_stream: &mut Option<crate::tui_stream::StreamTarget>,
@@ -1370,11 +1422,13 @@ fn run_ui(
     let mut older_pending = false;
     let mut previous: Option<String> = None;
     let mut history_extended = false;
-    let mut scroll_back: u16 = 0;
+    let mut scroll_back: usize = 0;
     let mut cloud_messages: Option<Vec<Value>> = None;
     let mut transcript_state = crate::tui_conversation::TranscriptState::default();
     let mut cloud_cache = crate::tui_conversation::TranscriptCache::default();
     let mut cloud_cache_dirty = true;
+    let mut tail_cache = crate::tui_conversation::TranscriptCache::default();
+    let mut tail_cache_dirty = true;
     let mut cache_generation = generation;
     let mut cloud_scroll = 0usize;
     let mut context_usage = crate::tui_context::ContextUsage::default();
@@ -1796,7 +1850,8 @@ fn run_ui(
                 {
                     record_cloud_error(&mut lines, &mut error_detail, e, false)
                 }
-                Reply::Messages(g, Ok(page)) if g == generation => {
+                Reply::Messages(g, Ok(mut page)) if g == generation => {
+                    dedup_message_ids(&mut page.messages);
                     loading = false;
                     if scroll_back > 0 || history_extended {
                         continue;
@@ -1835,9 +1890,8 @@ fn run_ui(
                             if let Some(old) = cloud_messages.take() {
                                 page.messages.extend(old);
                             }
-                            if cloud_messages.as_ref() != Some(&page.messages) {
-                                cloud_cache_dirty = true;
-                            }
+                            dedup_message_ids(&mut page.messages);
+                            cloud_cache_dirty = true;
                             cloud_messages = Some(page.messages);
                             previous = page.previous;
                         }
@@ -1907,6 +1961,9 @@ fn run_ui(
             accepted_run = None;
         }
         if cache_generation != generation {
+            partial = None;
+            tail_cache.clear();
+            tail_cache_dirty = true;
             cloud_cache.clear();
             cloud_cache_dirty = true;
             cache_generation = generation;
@@ -1936,8 +1993,9 @@ fn run_ui(
         if live_target.is_some() && wanted != live_target {
             live_stream = None;
             live_target = None;
-            cloud_cache_dirty |= partial.is_some();
+            tail_cache_dirty |= partial.is_some();
             partial = None;
+            tail_cache.clear();
         }
         if wanted.is_none() {
             attempted_stream = None;
@@ -1969,13 +2027,14 @@ fn run_ui(
                     crate::tui_stream::StreamEvent::Partial { turn, text } => {
                         let next = Some((turn, safe_text(&text)));
                         if partial != next {
-                            cloud_cache_dirty = true;
+                            tail_cache_dirty = true;
                         }
                         partial = next;
                     }
                     crate::tui_stream::StreamEvent::Reset => {
-                        cloud_cache_dirty |= partial.is_some();
+                        tail_cache_dirty |= partial.is_some();
                         partial = None;
+                        tail_cache.clear();
                     }
                     crate::tui_stream::StreamEvent::Terminal => {
                         if let Some(run) = &accepted_run {
@@ -1986,7 +2045,8 @@ fn run_ui(
                             ));
                         }
                         partial = None;
-                        cloud_cache_dirty = true;
+                        tail_cache.clear();
+                        tail_cache_dirty = true;
                         live_stream = None;
                         live_target = None;
                         if let Some(target) = active.clone() {
@@ -1996,7 +2056,8 @@ fn run_ui(
                     }
                     crate::tui_stream::StreamEvent::Unavailable => {
                         partial = None;
-                        cloud_cache_dirty = true;
+                        tail_cache.clear();
+                        tail_cache_dirty = true;
                         live_stream = None;
                         live_target = None;
                         if let Some(delay) = retry_delay(retry_count) {
@@ -2009,7 +2070,8 @@ fn run_ui(
                         generation += 1;
                         loading = false;
                         partial = None;
-                        cloud_cache_dirty = true;
+                        tail_cache.clear();
+                        tail_cache_dirty = true;
                         live_stream = None;
                         live_target = None;
                         accepted_run = None;
@@ -2075,6 +2137,8 @@ fn run_ui(
                                 "codex",
                                 "claude",
                                 "claude code",
+                                "claude-code",
+                                "claudecode",
                                 "dsh",
                                 "deepseek",
                                 "agy",
@@ -2198,47 +2262,31 @@ fn run_ui(
                         }
                         if cloud_messages.is_some() || partial.is_some() {
                             if cloud_cache_dirty {
-                                let mut display_messages =
-                                    cloud_messages.clone().unwrap_or_default();
-                                if let Some((_, text)) = &partial {
-                                    let mut author = json!({"kind":"superagent"});
-                                    if active_title != "Super Agent"
-                                        && active_title != "Conversation"
-                                    {
-                                        author["displayName"] = json!(active_title);
-                                    }
-                                    display_messages.push(
-                                        json!({"role":"assistant", "author":author, "body":text}),
-                                    );
-                                }
-                                let _ = cloud_cache.replace_messages(&display_messages);
+                                let _ = cloud_cache.replace_messages(cloud_messages.as_deref().unwrap_or(&[]));
                                 cloud_cache_dirty = false;
+                            }
+                            if tail_cache_dirty {
+                                tail_cache.clear();
+                                if let Some((_, text)) = &partial {
+                                    let message = json!({"role":"assistant", "author":{"kind":"superagent"}, "body":text});
+                                    let _ = tail_cache.replace_messages(std::slice::from_ref(&message));
+                                }
+                                tail_cache_dirty = false;
                             }
                             if let Some(rendered) = cloud_cache.render(
                                 &transcript_state,
                                 cloud_transcript_rect.width,
                                 crate::tui_conversation::theme_key(),
                             ) {
-                                let mut text = crate::tui_conversation::borrow_text(&rendered.text);
-                                for notice in &lines {
-                                    text.lines.push(ratatui::text::Line::raw(safe_text(notice)));
-                                }
-                                let visual_lines = rendered.line_count
-                                    + if lines.is_empty() {
-                                        0
-                                    } else {
-                                        Paragraph::new(lines.join("\n"))
-                                            .wrap(Wrap { trim: false })
-                                            .line_count(cloud_transcript_rect.width)
-                                    };
-                                let bottom =
-                                    visual_lines.saturating_sub(height).min(u16::MAX as usize)
-                                        as u16;
-                                cloud_scroll = usize::from(bottom.saturating_sub(scroll_back));
+                                let tail = tail_cache.render(&transcript_state, cloud_transcript_rect.width, crate::tui_conversation::theme_key());
+                                let notices: Vec<_> = lines.iter().map(|notice| ratatui::text::Line::raw(safe_text(notice))).collect();
+                                let visual_lines = crate::tui_conversation::combined_viewport(rendered, tail, &[], &notices, 0, height, cloud_transcript_rect.width).line_count;
+                                cloud_scroll = transcript_scroll(visual_lines, height, scroll_back);
+                                let view = crate::tui_conversation::combined_viewport(rendered, tail, &[], &notices, cloud_scroll, height, cloud_transcript_rect.width);
                                 f.render_widget(
-                                    Paragraph::new(text)
+                                    Paragraph::new(view.text)
                                         .wrap(Wrap { trim: false })
-                                        .scroll((cloud_scroll as u16, 0)),
+                                        .scroll((view.scroll, 0)),
                                     cloud_transcript_rect,
                                 );
                                 crate::tui_style::draw_scrollbar(
@@ -2251,13 +2299,15 @@ fn run_ui(
                             }
                         } else {
                             cloud_cache.clear();
+                            tail_cache.clear();
                             cloud_cache_dirty = true;
+                            tail_cache_dirty = true;
                             let paragraph =
                                 Paragraph::new(lines.join("\n\n")).wrap(Wrap { trim: false });
                             let visual_lines = paragraph.line_count(cloud_transcript_rect.width);
                             let bottom =
                                 visual_lines.saturating_sub(height).min(u16::MAX as usize) as u16;
-                            cloud_scroll = usize::from(bottom.saturating_sub(scroll_back));
+                            cloud_scroll = usize::from(bottom).saturating_sub(scroll_back);
                             f.render_widget(
                                 paragraph.scroll((cloud_scroll as u16, 0)),
                                 cloud_transcript_rect,
@@ -2309,7 +2359,7 @@ fn run_ui(
                     } else {
                         action_label.as_str()
                     });
-                    let composer_inner = composer.inner(right[2]);
+                    let composer_inner = cloud_composer_inner(right[2]);
                     f.render_widget(Paragraph::new(draft_display).block(composer), right[2]);
                     if has_context && right[2].height >= 3 && right[2].width > 2 {
                         let footer = ratatui::layout::Rect::new(
@@ -2470,6 +2520,9 @@ fn run_ui(
                 }
                 continue;
             }
+            if details_consumes(&event, &mut details_open) {
+                continue;
+            }
             if consent_mode {
                 if let Event::Mouse(mouse) = &event {
                     if mouse.kind
@@ -2561,13 +2614,6 @@ fn run_ui(
                     confirm_forget = false;
                     continue;
                 }
-            }
-            if details_open {
-                if matches!(&event, Event::Key(k) if k.kind == KeyEventKind::Press && matches!(k.code, KeyCode::Esc | KeyCode::F(9)))
-                {
-                    details_open = false;
-                }
-                continue;
             }
             if matches!(&event, Event::Key(k) if k.kind == KeyEventKind::Press && k.code == KeyCode::F(9))
                 && tab < 2
@@ -2857,22 +2903,7 @@ fn run_ui(
                         if cloud_input_rect.contains(pos) && !consent_mode =>
                     {
                         show_directory = false;
-                        let inner = cloud_input_panel("").inner(cloud_input_rect);
-                        let visible_height =
-                            cloud_input_rect.height.saturating_sub(2).min(inner.height) as usize;
-                        if inner.contains(pos) && usize::from(pos.y - inner.y) < visible_height {
-                            let layout = crate::tui_input::layout(
-                                &input,
-                                usize::from(inner.width),
-                                &input_cursor,
-                            );
-                            let byte = layout.byte_at(
-                                usize::from(pos.x - inner.x),
-                                usize::from(pos.y - inner.y),
-                                layout.visible_start(visible_height),
-                            );
-                            input_cursor.set_byte(&input, byte);
-                        }
+                        cloud_composer_click(&input, &mut input_cursor, cloud_input_rect, pos);
                         continue;
                     }
                     crossterm::event::MouseEventKind::ScrollUp
@@ -3118,14 +3149,18 @@ fn run_ui(
                             }
                         }
                     }
-                    KeyCode::End if !loading && !sending => {
+                    KeyCode::End if end_goes_to_latest(k.modifiers, show_directory) => {
+                        let needs_latest = history_extended;
                         scroll_back = 0;
-                        if let Some(target) = active.clone() {
-                            loading = true;
-                            history_extended = false;
-                            let _ = work_tx.send(Work::Load(generation, target));
+                        if needs_latest && !loading && !sending {
+                            if let Some(target) = active.clone() {
+                                loading = true;
+                                history_extended = false;
+                                let _ = work_tx.send(Work::Load(generation, target));
+                            }
                         }
                     }
+                    KeyCode::End => input_cursor.move_end(&input),
                     KeyCode::Char('o')
                         if k.modifiers.contains(KeyModifiers::CONTROL) && !older_pending =>
                     {
@@ -3342,6 +3377,94 @@ fn execute(args: Vec<String>) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn history_overlap_deduplicates_only_real_ids_and_keeps_newest_projection() {
+        let mut messages = vec![
+            serde_json::json!({"id":"a","body":"old"}),
+            serde_json::json!({"body":"one"}),
+            serde_json::json!({"id":"a","body":"new"}),
+            serde_json::json!({"body":"two"}),
+        ];
+        super::dedup_message_ids(&mut messages);
+        assert_eq!(messages.len(), 3);
+        assert_eq!(messages[1]["body"], "new");
+        assert_eq!(messages[0]["body"], "one");
+        assert_eq!(messages[2]["body"], "two");
+    }
+
+    #[test]
+    fn end_in_editor_moves_within_line_without_switching_history() {
+        let text = "你好世界\n第二行";
+        let mut cursor = crate::tui_input::EditorCursor::default();
+        cursor.set_byte(text, 3);
+        assert!(!super::end_goes_to_latest(
+            crossterm::event::KeyModifiers::NONE,
+            false
+        ));
+        cursor.move_end(text);
+        assert_eq!(cursor.byte(text), "你好世界".len());
+        assert!(super::end_goes_to_latest(
+            crossterm::event::KeyModifiers::CONTROL,
+            false
+        ));
+        assert!(super::end_goes_to_latest(
+            crossterm::event::KeyModifiers::NONE,
+            true
+        ));
+    }
+
+    #[test]
+    fn cloud_composer_click_uses_rendered_text_rows_including_last() {
+        use ratatui::layout::{Position, Rect};
+        let area = Rect::new(10, 4, 14, 5);
+        let inner = super::cloud_composer_inner(area);
+        assert_eq!(inner.y, 5);
+        let mut text = "你好\n世界\n再见".to_owned();
+        let mut cursor = crate::tui_input::EditorCursor::default();
+        assert!(super::cloud_composer_click(
+            &text,
+            &mut cursor,
+            area,
+            Position::new(inner.x + 2, inner.y + 2)
+        ));
+        assert!(cursor.insert(&mut text, "美", 16384));
+        assert_eq!(text, "你好\n世界\n再美见");
+        assert!(!super::cloud_composer_click(
+            &text,
+            &mut cursor,
+            area,
+            Position::new(inner.x, inner.bottom())
+        ));
+    }
+    #[test]
+    fn details_modal_consumes_click_and_closes_only_on_escape() {
+        use crossterm::event::{
+            Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+        };
+        let mut open = true;
+        let click = Event::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 1,
+            row: 1,
+            modifiers: KeyModifiers::NONE,
+        });
+        assert!(super::details_consumes(&click, &mut open));
+        assert!(open);
+        assert!(super::details_consumes(
+            &Event::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
+            &mut open
+        ));
+        assert!(!open);
+        assert!(!super::details_consumes(&click, &mut open));
+    }
+
+    #[test]
+    fn cloud_scroll_keeps_global_offset_beyond_terminal_u16() {
+        assert_eq!(super::transcript_scroll(140_000, 30, 0), 139_970);
+        assert_eq!(super::transcript_scroll(140_000, 30, 70_000), 69_970);
+        assert_eq!(super::transcript_scroll(140_000, 30, usize::MAX), 0);
+    }
+
+    #[test]
     fn accepted_run_survives_empty_and_previous_projection_and_retries_are_bounded() {
         assert!(!super::reconcile_run_projection(Some("new"), None));
         assert!(!super::reconcile_run_projection(Some("new"), Some("old")));
@@ -3401,7 +3524,7 @@ mod tests {
         let mut last_run = Some("run-1".to_string());
         let mut previous = Some("cursor".to_string());
         let mut extended = true;
-        let mut scroll_back = 7u16;
+        let mut scroll_back = 7usize;
         let mut partial = Some((1u64, "half".to_string()));
         let mut live_target = Some(crate::tui_stream::StreamTarget {
             generation: 3,

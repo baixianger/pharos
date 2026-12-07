@@ -551,6 +551,8 @@ pub(crate) fn draw_usage(
     // rather than resetting their background to the terminal default.
     buf.set_style(buf.area, crate::tui_style::base());
     let g = groups(rows);
+    let hardware_height = (usize::from(summary_status(&g).is_some()) + 1 + hardware_rows(area.width)).min(usize::from(height)) as u16;
+    buf.set_style(Rect::new(0, 0, area.width, hardware_height), crate::tui_style::surface());
     let mut y = 0u16;
     if let Some(line) = summary_status(&g) {
         let updated = g.metadata.iter().find_map(|line| {
@@ -700,17 +702,24 @@ mod layout_tests {
     #[test]
     fn virtual_dashboard_preserves_the_active_theme_background() {
         crate::tui_style::configure(Some("latte")).unwrap();
-        let expected = crate::tui_style::base().bg.unwrap();
-        let rows = usage_rows("Node", &serde_json::json!({"machineId":"local","displayName":"Node","reachable":true,"updatedAt":"now","providers":[]})).unwrap();
-        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
-        terminal
-            .draw(|frame| {
-                draw_usage(frame, frame.area(), &rows, 0, false);
-            })
-            .unwrap();
+        let base = crate::tui_style::base().bg.unwrap();
+        let surface = crate::tui_style::surface().bg.unwrap();
+        assert_ne!(base, surface, "fixture must distinguish the two surfaces");
+        let rows = vec![
+            UsageRow::Metric { label: "CPU".into(), ratio: 0.5, value: "50%".into() },
+            UsageRow::Text("Provider: Codex · connected".into()),
+            UsageRow::Text("Provider: Claude · connected".into()),
+        ];
+        let width = 80;
+        let mut terminal = Terminal::new(TestBackend::new(width, 24)).unwrap();
+        terminal.draw(|frame| { draw_usage(frame, frame.area(), &rows, 0, false); }).unwrap();
         let buffer = terminal.backend().buffer();
-        assert_eq!(buffer[(1, 1)].bg, expected);
-        assert_eq!(buffer[(20, 3)].bg, expected);
+        let card_y = (usize::from(summary_status(&groups(&rows)).is_some()) + 1 + hardware_rows(width)) as u16;
+        let gap_x = provider_card_width(width);
+        assert_eq!(buffer[(1, 1)].bg, surface, "hardware shares the heading surface");
+        assert_eq!(buffer[(1, card_y)].bg, surface, "provider card uses a surface");
+        assert_eq!(buffer[(width-1, card_y)].bg, surface, "second provider card uses a surface");
+        assert_eq!(buffer[(gap_x, card_y)].bg, base, "gap between provider cards stays base");
         crate::tui_style::configure(Some("mocha")).unwrap();
     }
 

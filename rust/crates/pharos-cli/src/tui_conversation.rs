@@ -6,6 +6,7 @@ use ratatui::{
 };
 use serde_json::Value;
 use std::collections::HashSet;
+use unicode_segmentation::UnicodeSegmentation;
 
 #[derive(Default)]
 pub(crate) struct Transcript {
@@ -40,6 +41,8 @@ pub(crate) struct RenderedTranscript {
     pub line_count: usize,
     hits: Vec<(usize, usize, String)>,
     authors: Vec<(usize, usize, AuthorRef)>,
+    line_starts: Vec<usize>,
+    width: u16,
 }
 
 /// Build lightweight text metadata while borrowing cached span strings.
@@ -137,10 +140,11 @@ impl TranscriptCache {
                 self.blocks.resize_with(t.blocks.len(), || None);
                 let mut lines = Vec::new(); let mut hits = Vec::new(); let mut authors = Vec::new();
                 let mut visual = 0usize; let mut prior_collapsed = false;
+                let mut line_starts = vec![0usize];
                 for (i, block) in t.blocks.iter().enumerate() {
                     let open = block.fold && state.open(&block.id);
                     let collapsed = block.fold && !open;
-                    if !lines.is_empty() && !(collapsed && prior_collapsed) { lines.push(Line::default()); visual += 1; }
+                    if !lines.is_empty() && !(collapsed && prior_collapsed) { lines.push(Line::default()); visual += 1; line_starts.push(visual); }
                     let refresh = self.blocks[i].as_ref().is_none_or(|(w, theme, was_open, _)| *w != width || *theme != theme_key || *was_open != open);
                     if refresh {
                         let one = Transcript { blocks: vec![block.clone()], kind: t.kind };
@@ -150,9 +154,10 @@ impl TranscriptCache {
                     hits.extend(rendered.hits.iter().map(|(a,b,id)| (a+visual,b+visual,id.clone())));
                     authors.extend(rendered.authors.iter().map(|(a,b,author)| (a+visual,b+visual,author.clone())));
                     lines.extend(rendered.text.lines.iter().cloned());
+                    line_starts.extend(rendered.line_starts.iter().skip(1).map(|row| visual + row));
                     visual += rendered.line_count; prior_collapsed = collapsed;
                 }
-                RenderedTranscript { text: Text::from(lines), line_count: visual, hits, authors }
+                RenderedTranscript { text: Text::from(lines), line_count: visual, hits, authors, line_starts, width: width.max(1) }
             });
             self.key = Some(key);
         }
@@ -169,7 +174,136 @@ impl TranscriptState {
         self.all ^ self.expanded.contains(id)
     }
 }
+pub(crate) struct TranscriptViewport<'a> {
+    pub(crate) text: Text<'a>,
+    pub(crate) scroll: u16,
+    pub(crate) line_count: usize,
+    pub(crate) prefix_rows: usize,
+}
+
+/// Compose independent canonical and transient layouts without rebuilding either.
+/// The separator exists only when both layouts contain visible logical lines.
+pub(crate) fn combined_viewport<'a>(
+    canonical: &'a RenderedTranscript, tail: Option<&'a RenderedTranscript>,
+    prefix: &'a [Line<'_>], suffix: &'a [Line<'_>],
+    scroll: usize, height: usize, width: u16,
+) -> TranscriptViewport<'a> {
+    let Some(tail) = tail.filter(|tail| tail.line_count > 0) else {
+        return canonical.viewport(prefix, suffix, scroll, height, width);
+    };
+    assert_eq!(width.max(1), tail.width, "viewport width must match cached layout");
+    let prefix_rows: usize = prefix.iter().map(|line| wrapped_rows(line, width)).sum();
+    let separator = usize::from(canonical.line_count > 0);
+    let tail_start = prefix_rows + canonical.line_count + separator;
+    let end = scroll.saturating_add(height);
+    let left = canonical.viewport(prefix, &[], scroll, height, width);
+    let mut lines = left.text.lines;
+    let mut local = left.scroll;
+    let mut has_first = !lines.is_empty();
+    let sep_row = tail_start.saturating_sub(1);
+    if separator != 0 && sep_row >= scroll && sep_row < end {
+        if !has_first { local = 0; has_first = true; }
+        lines.push(Line::default());
+    }
+    let right = tail.viewport(&[], suffix, scroll.saturating_sub(tail_start), height, width);
+    if end > tail_start && !right.text.lines.is_empty() {
+        if !has_first { local = right.scroll; }
+        lines.extend(right.text.lines);
+    }
+    let suffix_rows: usize = suffix.iter().map(|line| wrapped_rows(line, width)).sum();
+    TranscriptViewport {
+        text: Text { lines, style: canonical.text.style, alignment: canonical.text.alignment },
+        scroll: local,
+        line_count: tail_start + tail.line_count + suffix_rows,
+        prefix_rows,
+    }
+}
+
+fn borrowed_line<'a>(line: &'a Line<'_>) -> Line<'a> {
+    Line { style: line.style, alignment: line.alignment, spans: line.spans.iter().map(|s| Span::styled(s.content.as_ref(), s.style)).collect() }
+}
+fn wrapped_rows(line: &Line<'_>, width: u16) -> usize {
+    Paragraph::new(borrowed_line(line)).wrap(Wrap { trim: false }).line_count(width.max(1)).max(1)
+}
+
 impl RenderedTranscript {
+    fn new(mut text: Text<'static>, width: u16, mut hits: Vec<(usize,usize,String)>, mut authors: Vec<(usize,usize,AuthorRef)>) -> Self {
+        let width = width.max(1);
+        let mut lines = Vec::new();
+        let mut old_pos = 0usize;
+        let mut new_pos = 0usize;
+        let mut shifts = Vec::new();
+        for line in text.lines.drain(..) {
+            let old_len = wrapped_rows(&line, width);
+            let start = new_pos;
+            if old_len > u16::MAX as usize {
+                // Extreme lines are hard-broken at grapheme boundaries; all text
+                // and span styling remain intact, without u16 scroll overflow.
+                let mut chunk = Line { style: line.style, alignment: line.alignment, spans: Vec::new() };
+                let mut count = 0usize;
+                for span in line.spans {
+                    let mut part = String::new();
+                    for g in span.content.graphemes(true) {
+                        if count == 4096 {
+                            if !part.is_empty() { chunk.spans.push(Span::styled(std::mem::take(&mut part), span.style)); }
+                            new_pos += wrapped_rows(&chunk, width); lines.push(chunk);
+                            chunk = Line { style: line.style, alignment: line.alignment, spans: Vec::new() }; count = 0;
+                        }
+                        part.push_str(g); count += 1;
+                    }
+                    if !part.is_empty() { chunk.spans.push(Span::styled(part, span.style)); }
+                }
+                if !chunk.spans.is_empty() { new_pos += wrapped_rows(&chunk, width); lines.push(chunk); }
+            } else { new_pos += old_len; lines.push(line); }
+            shifts.push((old_pos, old_pos + old_len, start, new_pos));
+            old_pos += old_len;
+        }
+        let remap = |row: usize| -> usize {
+            let i = shifts.partition_point(|&(_, b, _, _)| b < row);
+            if let Some(&(a,b,c,d)) = shifts.get(i) {
+                if row == b { d } else { c + row.saturating_sub(a).min(d-c) }
+            } else { new_pos }
+        };
+        for (a,b,_) in &mut hits { *a = remap(*a); *b = remap(*b); }
+        for (a,b,_) in &mut authors { *a = remap(*a); *b = remap(*b); }
+        text.lines = lines;
+        let mut starts = Vec::with_capacity(text.lines.len()+1); starts.push(0usize);
+        for line in &text.lines { starts.push(starts.last().copied().unwrap() + wrapped_rows(line, width)); }
+        let line_count = *starts.last().unwrap();
+        Self { text, line_count, hits, authors, line_starts: starts, width }
+    }
+    pub(crate) fn viewport<'a>(&'a self, prefix: &'a [Line<'_>], suffix: &'a [Line<'_>], scroll: usize, height: usize, width: u16) -> TranscriptViewport<'a> {
+        assert_eq!(width.max(1), self.width, "viewport width must match cached layout");
+        let prefix_rows: usize = prefix.iter().map(|line| wrapped_rows(line, self.width)).sum();
+        let suffix_rows: usize = suffix.iter().map(|line| wrapped_rows(line, self.width)).sum();
+        let total = prefix_rows + self.line_count + suffix_rows;
+        let end = scroll.saturating_add(height).min(total);
+        let mut selected = Vec::new(); let mut first_start = None;
+        let mut position = 0usize;
+        for line in prefix {
+            let next = position + wrapped_rows(line, self.width);
+            if position < end && next > scroll { first_start.get_or_insert(position); selected.push(borrowed_line(line)); }
+            position = next;
+        }
+        let body_start = prefix_rows;
+        if end > body_start && scroll < body_start + self.line_count {
+            let start_row = scroll.saturating_sub(body_start);
+            let index = self.line_starts.partition_point(|&v| v <= start_row).saturating_sub(1).min(self.text.lines.len());
+            for i in index..self.text.lines.len() {
+                let start = body_start + self.line_starts[i];
+                if start >= end { break; }
+                first_start.get_or_insert(start); selected.push(borrowed_line(&self.text.lines[i]));
+            }
+        }
+        position = body_start + self.line_count;
+        for line in suffix {
+            let next = position + wrapped_rows(line, self.width);
+            if position < end && next > scroll { first_start.get_or_insert(position); selected.push(borrowed_line(line)); }
+            position = next;
+        }
+        let local = first_start.map(|start| scroll.saturating_sub(start)).unwrap_or(0);
+        TranscriptViewport { text: Text { lines: selected, style: self.text.style, alignment: self.text.alignment }, scroll: u16::try_from(local).expect("bounded transcript line"), line_count: total, prefix_rows }
+    }
     pub(crate) fn author_at(&self, visual_row: usize) -> Option<AuthorRef> {
         self.authors.iter().find(|(a,b,_)| visual_row >= *a && visual_row < *b).map(|(_,_,author)| author.clone())
     }
@@ -277,6 +411,17 @@ fn tool_details(p: &Value) -> String {
             details.push_str(&format!("{label}:\n{s}\n"));
         }
     }
+    if let Some(children) = p.pointer("/subagent/children").and_then(Value::as_array) {
+        for (index, child) in children.iter().enumerate() {
+            if !details.is_empty() { details.push('\n'); }
+            let status = child.get("status").and_then(Value::as_str).filter(|s| !s.is_empty()).unwrap_or("Unknown");
+            details.push_str(&format!("Agent {} · {}", index + 1, clean(status)));
+            if let Some(message) = child.get("message").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                details.push('\n'); details.push_str(&clean(message));
+            }
+            details.push('\n');
+        }
+    }
     clean(&details)
 }
 fn add(blocks: &mut Vec<Block>, id: String, title: &str, body: &str, fold: bool) {
@@ -337,12 +482,20 @@ impl Transcript {
                                 "interrupted" => Some("Interrupted"),
                                 _ => None,
                             };
-                            let title =
+                            let mut title =
                                 status.map_or_else(|| name.to_owned(), |s| format!("{name} · {s}"));
+                            if let Some(children) = p.pointer("/subagent/children").and_then(Value::as_array).filter(|c| !c.is_empty()) {
+                                title.push_str(&format!(" · {} agent{}", children.len(), if children.len() == 1 { "" } else { "s" }));
+                                for (i, child) in children.iter().enumerate() {
+                                    let state = child.get("status").and_then(Value::as_str).filter(|s| !s.is_empty()).unwrap_or("Unknown");
+                                    title.push_str(&format!(" · Agent {}: {}", i + 1, clean(state)));
+                                }
+                            }
                             add(&mut blocks, key, &title, "", true);
                             blocks.last_mut().expect("tool block").tool_details = Some(p.clone());
                         }
                         "error" => add(&mut blocks, key, "Error", field(p, "message"), false),
+                        "usage" | "step" => {},
                         _ => {
                             let label = field(p, "type");
                             let label = if label.is_empty() { "Event" } else { label };
@@ -494,12 +647,7 @@ impl Transcript {
             }
             prior_collapsed = collapsed;
         }
-        RenderedTranscript {
-            text: Text::from(lines),
-            line_count: visual,
-            hits,
-            authors,
-        }
+        RenderedTranscript::new(Text::from(lines), width, hits, authors)
     }
 }
 // Parse only bounded fenced blocks. The grammar and semantic theme are loaded
@@ -1114,6 +1262,118 @@ mod tests {
     #[test]
     fn incremental_rejects_ambiguous_snapshot() {
         let mut c=TranscriptCache::default();let row=json!({"turnId":"same","parts":[]});c.replace_turns(&[row.clone(),row.clone()]).unwrap();assert!(!c.upsert_turn(&row,1).unwrap());
+    }
+
+    #[test]
+    fn viewport_matches_full_wrapped_buffer_with_affixes() {
+        use ratatui::{buffer::Buffer, layout::Rect, widgets::Widget};
+        let source = Text::from(vec![Line::raw("中文 emoji 👩‍💻 and a long sentence"), Line::raw(""), Line::from(vec![Span::raw("multi "), Span::styled("coloured words", Style::default().add_modifier(Modifier::BOLD))]), Line::raw("last")]);
+        for width in [7u16, 12, 25] {
+            let rendered = RenderedTranscript::new(source.clone(), width, vec![], vec![]);
+            let prefix = vec![Line::raw("notice with a long wrap")];
+            let suffix = vec![Line::raw("queue")];
+            let mut all = prefix.clone(); all.extend(rendered.text.lines.clone()); all.extend(suffix.clone());
+            let total = Paragraph::new(all.clone()).wrap(Wrap { trim: false }).line_count(width);
+            assert_eq!(rendered.viewport(&prefix,&suffix,0,0,width).line_count, total);
+            for offset in 0..total {
+                let area=Rect::new(0,0,width,4); let mut expected=Buffer::empty(area); let mut actual=Buffer::empty(area);
+                Paragraph::new(all.clone()).wrap(Wrap { trim: false }).scroll((offset as u16,0)).render(area,&mut expected);
+                let view=rendered.viewport(&prefix,&suffix,offset,4,width);
+                Paragraph::new(view.text).wrap(Wrap { trim: false }).scroll((view.scroll,0)).render(area,&mut actual);
+                assert_eq!(actual, expected, "width {width}, offset {offset}");
+            }
+        }
+    }
+    #[test]
+    fn extreme_line_preserves_graphemes_and_reaches_deep_rows() {
+        let original = "中👩‍💻".repeat(40_000);
+        let rendered=RenderedTranscript::new(Text::from(vec![Line::from(Span::styled(original.clone(), Style::default().add_modifier(Modifier::BOLD)))]), 2, vec![], vec![]);
+        assert_eq!(rendered.text.lines.iter().map(ToString::to_string).collect::<String>(), original);
+        assert!(rendered.line_count > u16::MAX as usize);
+        assert!(rendered.text.lines.iter().flat_map(|line| &line.spans).all(|span| span.style.add_modifier.contains(Modifier::BOLD)));
+        let view=rendered.viewport(&[],&[],70_000,4,2);
+        assert!(!view.text.lines.is_empty());
+        assert!(view.scroll < 8192);
+        use ratatui::{buffer::Buffer, layout::Rect, widgets::Widget};
+        let line = Line::styled("中文", Style::default().add_modifier(Modifier::BOLD));
+        let rendered = RenderedTranscript::new(Text::from(vec![line]), 8, vec![], vec![]);
+        let view = rendered.viewport(&[], &[], 0, 1, 8);
+        let area = Rect::new(0, 0, 8, 1);
+        let mut buffer = Buffer::empty(area);
+        Paragraph::new(view.text).wrap(Wrap { trim: false }).scroll((view.scroll, 0)).render(area, &mut buffer);
+        assert!(buffer[(0, 0)].modifier.contains(Modifier::BOLD));
+    }
+
+    #[test]
+    fn typed_subagents_show_observed_states_without_native_identifiers() {
+        let rows = json!([{ "turnId":"one", "parts":[
+            {"type":"toolCall","callId":"call", "name":"spawn", "status":"completed", "subagent":{"children":[
+                {"nativeSessionId":"private-native-id", "status":"running", "message":"working"},
+                {"nativeSessionId":"other-private-id"}] }},
+            {"type":"usage","inputTokens":123}, {"type":"step","step":2}
+        ]}]);
+        let transcript = Transcript::from_turns(&rows).unwrap();
+        let mut state = TranscriptState::default();
+        let collapsed = transcript.render(&state, 80);
+        let compact = collapsed.text.to_string();
+        assert!(compact.contains("Done") && compact.contains("Agent 1: running") && compact.contains("Agent 2: Unknown"));
+        assert!(!compact.contains("private-native-id") && !compact.contains("inputTokens") && !compact.contains("step"));
+        state.toggle_all();
+        let expanded = transcript.render(&state, 80).text.to_string();
+        assert!(expanded.contains("working") && expanded.contains("Agent 2 · Unknown"));
+        assert!(!expanded.contains("private-native-id"));
+    }
+    #[test]
+    fn combined_cache_keeps_wrapped_indexes_from_blocks() {
+        let rows = vec![json!({"turnId":"one","parts":[{"type":"text","text":"中文 long text that wraps"},{"type":"toolCall","callId":"a","name":"read","status":"running","output":"more text"}]})];
+        let mut cache = TranscriptCache::default(); cache.replace_turns(&rows).unwrap();
+        let mut state=TranscriptState::default(); state.toggle_all();
+        let rendered=cache.render(&state, 9, 1).unwrap();
+        let reference=Paragraph::new(borrow_text(&rendered.text)).wrap(Wrap{trim:false}).line_count(9);
+        assert_eq!(rendered.line_count, reference);
+        assert_eq!(rendered.line_starts.last().copied(),Some(reference));
+    }
+
+    #[test]
+    fn combined_viewport_matches_full_layout_across_boundary_and_empty_cases() {
+        use ratatui::{buffer::Buffer, layout::Rect, widgets::Widget};
+        let canonical = RenderedTranscript::new(Text::from(vec![Line::raw("First 中文 long line"), Line::raw("second")]), 8, vec![], vec![]);
+        let tail = RenderedTranscript::new(Text::from(vec![Line::raw("尾部 👩‍💻 more text")]), 8, vec![], vec![]);
+        let empty = RenderedTranscript::new(Text::default(), 8, vec![], vec![]);
+        let prefix=vec![Line::raw("notice")]; let suffix=vec![Line::raw("queue end")];
+        for (c,t) in [(&canonical,Some(&tail)),(&canonical,None),(&empty,Some(&tail))] {
+            let mut all=prefix.clone(); all.extend(c.text.lines.clone());
+            if t.is_some_and(|t| t.line_count>0) && c.line_count>0 { all.push(Line::default()); }
+            if let Some(t)=t { all.extend(t.text.lines.clone()); } all.extend(suffix.clone());
+            let total=Paragraph::new(all.clone()).wrap(Wrap{trim:false}).line_count(8);
+            let count=combined_viewport(c,t,&prefix,&suffix,0,0,8);
+            assert_eq!(count.line_count,total); assert_eq!(count.prefix_rows,1);
+            for offset in 0..total {
+                let area=Rect::new(0,0,8,4);let mut expected=Buffer::empty(area);let mut actual=Buffer::empty(area);
+                Paragraph::new(all.clone()).wrap(Wrap{trim:false}).scroll((offset as u16,0)).render(area,&mut expected);
+                let view=combined_viewport(c,t,&prefix,&suffix,offset,4,8);
+                Paragraph::new(view.text).wrap(Wrap{trim:false}).scroll((view.scroll,0)).render(area,&mut actual);
+                assert_eq!(actual,expected,"offset {offset}");
+            }
+        }
+    }
+    #[test]
+    fn transient_replacements_do_not_invalidate_canonical_layout_or_hits() {
+        let messages=vec![json!({"id":"m1","body":"hello","author":{"actorId":"real","kind":"human"}})];
+        let mut canonical=TranscriptCache::default(); canonical.replace_messages(&messages).unwrap();
+        let mut tail=TranscriptCache::default(); let state=TranscriptState::default();
+        let original=canonical.render(&state,40,1).unwrap();
+        let ptr=original.text.lines[0].spans[0].content.as_ptr();
+        let rows=original.line_count;
+        assert_eq!(original.author_at(0).unwrap().actor_id,"real");
+        for text in ["one","two changed","three"] {
+            tail.replace_messages(&[json!({"body":text,"role":"assistant"})]).unwrap();
+            let t=tail.render(&state,40,1).unwrap();
+            let c=canonical.render(&state,40,1).unwrap();
+            assert_eq!(c.text.lines[0].spans[0].content.as_ptr(),ptr);
+            assert_eq!(c.line_count,rows); assert_eq!(c.author_at(0).unwrap().actor_id,"real");
+            assert_eq!(combined_viewport(c,Some(t),&[],&[],0,5,40).line_count,rows+1+t.line_count);
+        }
     }
 
 }
