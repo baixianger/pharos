@@ -693,6 +693,12 @@ fn should_auto_refresh(
         _ => false,
     }
 }
+/// Reaching the bottom of an older-page window restores live follow, so the
+/// view cannot stay frozen with no visible way back. The older pages stay one
+/// Ctrl-O away.
+fn returns_to_latest(scroll_back: u16, history_extended: bool) -> bool {
+    history_extended && scroll_back == 0
+}
 fn observed_timestamp(status: &Value) -> Option<String> {
     status["lastUsage"]["observedAtMs"]
         .as_i64()
@@ -1521,6 +1527,7 @@ fn run_ui(
                     match result {
                         Ok(mut page) => {
                             history_extended = true;
+                            push_cloud_notice(&mut lines, "Older pages · End: latest");
                             if let Some(old) = cloud_messages.take() {
                                 page.messages.extend(old);
                             }
@@ -2397,6 +2404,13 @@ fn run_ui(
                         if cloud_history_rect.contains(pos) =>
                     {
                         scroll_back = scroll_back.saturating_sub(3);
+                        if returns_to_latest(scroll_back, history_extended) && !loading && !sending {
+                            if let Some(target) = active.clone() {
+                                loading = true;
+                                history_extended = false;
+                                let _ = work_tx.send(Work::Load(generation, target));
+                            }
+                        }
                         continue;
                     }
                     _ => {
@@ -2577,7 +2591,24 @@ fn run_ui(
                         let _ = work_tx.send(Work::Recover(generation));
                     }
                     KeyCode::PageUp => scroll_back = scroll_back.saturating_add(10),
-                    KeyCode::PageDown => scroll_back = scroll_back.saturating_sub(10),
+                    KeyCode::PageDown => {
+                        scroll_back = scroll_back.saturating_sub(10);
+                        if returns_to_latest(scroll_back, history_extended) && !loading && !sending {
+                            if let Some(target) = active.clone() {
+                                loading = true;
+                                history_extended = false;
+                                let _ = work_tx.send(Work::Load(generation, target));
+                            }
+                        }
+                    }
+                    KeyCode::End if !loading && !sending => {
+                        scroll_back = 0;
+                        if let Some(target) = active.clone() {
+                            loading = true;
+                            history_extended = false;
+                            let _ = work_tx.send(Work::Load(generation, target));
+                        }
+                    }
                     KeyCode::Char('o')
                         if k.modifiers.contains(KeyModifiers::CONTROL) && !older_pending =>
                     {
@@ -2843,6 +2874,12 @@ mod tests {
         super::splice_threads(&mut entries, "gone", Vec::new(), &mut selected);
         assert_eq!(entries.len(), 1);
         assert_eq!(selected, 0);
+    }
+    #[test]
+    fn reaching_the_bottom_of_older_pages_returns_to_live_follow() {
+        assert!(super::returns_to_latest(0, true));
+        assert!(!super::returns_to_latest(1, true));
+        assert!(!super::returns_to_latest(0, false));
     }
     #[test]
     fn image_policy_respects_terminal_and_no_color() {
