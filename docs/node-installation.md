@@ -4,7 +4,7 @@ summary: Install and upgrade the signed Apple Silicon CLI, Node and TUI on macOS
 
 # Install Node
 
-Apple Silicon, macOS 13 or later. Pick one installation method. This installs the Pharos CLI and Node; the 2.0.9 package also includes the TUI and managed update command. Provider CLIs and their accounts remain separate.
+Apple Silicon, macOS 13 or later. Pick one installation method. This installs the Pharos CLI, Node and TUI, including the managed update command. Provider CLIs and their accounts remain separate.
 
 ## Shell
 
@@ -64,6 +64,22 @@ After confirmation, interactive terminals show the current upgrade stage: index 
 A process replacement has a brief reconnect; it is not uninterrupted execution of active Agent work. Older or unavailable Nodes without the maintenance protocol defer; use the one-time stopped-service transition. The updater does not reconcile or delete unresolved operations. When a Node was already manually stopped, its package can be replaced while its records remain untouched and its service remains stopped. Linux/Windows managed handoff has not been released or accepted. Homebrew/systemd service identity checks do not imply logout/reboot acceptance.
 
 Shell installations can set `PHAROS_INSTALL_ROOT` and `PHAROS_INSTALL_BIN_DIR` on initial installation; both must be absolute, owned locations. Routine upgrades reuse those recorded paths. Changing install channels or moving the service/data directory is a separate migration.
+
+### Recovery for older Homebrew updaters
+
+Upgrade directly to the latest release; intermediate versions are not required. In 2.0.13 and 2.0.14, retained Homebrew kegs can enlarge package metadata beyond the old updater's capture limit and produce `Homebrew package identity unavailable`. Version 2.0.15 corrects that capture. Updaters through 2.0.15 also depend on GitHub's anonymous REST API for version discovery; a shared IP can exhaust its rate limit and produce `Version check unavailable`.
+
+At an idle point, bypass the affected updater once through the original Homebrew installation:
+
+```sh
+brew update
+HOMEBREW_NO_INSTALL_CLEANUP=1 brew upgrade baixianger/pharos/pharos
+pharos-node restart
+```
+
+Wait for reconnection, then check `pharos --version` and `pharos-node status`. This briefly restarts the Node; it is a manual recovery, not the managed updater's task-admission handoff. Keep the existing identity and service configuration; do not rerun setup or delete old kegs to evade metadata errors. The signed 2.0.13 to 2.0.15 package upgrade and retained identity/service were verified in a task VM using a local candidate tap; public asset/tap verification is separate.
+
+Current version discovery falls back from the REST API to the fixed official latest-release manifest. Both responses have bounded size/time; only validated stable versions are used. No GitHub token is required. See [GitHub release links](https://docs.github.com/en/repositories/releasing-projects-on-github/linking-to-releases) and [REST API rate limits](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api).
 
 ## Manage
 

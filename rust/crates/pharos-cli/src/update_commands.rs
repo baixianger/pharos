@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 use std::{fs, io::{self, IsTerminal, Read, Write}, path::{Path, PathBuf}, process::{Command, ExitCode, Stdio}, time::{Duration, SystemTime, UNIX_EPOCH}};
 
 const RELEASE_API: &str = "https://api.github.com/repos/baixianger/pharos/releases/latest";
+const RELEASE_MANIFEST: &str = "https://github.com/baixianger/pharos/releases/latest/download/MANIFEST.json";
 const DAY: u64 = 86_400;
 const LIMIT: u64 = 32_768;
 const RELEASE_LIMIT: u64 = 1_048_576;
@@ -93,14 +94,31 @@ fn atomic_json(dir: &Path, name: &str, value: &Value) -> io::Result<()> {
     result
 }
 fn latest() -> Result<String, String> {
-    let response = ureq::AgentBuilder::new().timeout(Duration::from_secs(3)).redirects(0).build()
-        .get(RELEASE_API).set("User-Agent", "Pharos-CLI-update-check").set("Accept", "application/vnd.github+json")
-        .call().map_err(|_| "Version check unavailable; current work is unaffected")?;
+    latest_from(RELEASE_API, RELEASE_MANIFEST)
+}
+fn fetch_release_json(url: &str, redirects: u32) -> Option<Value> {
+    let response = ureq::AgentBuilder::new().timeout(Duration::from_secs(3)).redirects(redirects).https_only(url.starts_with("https://")).build()
+        .get(url).set("User-Agent", "Pharos-CLI-update-check").set("Accept", "application/vnd.github+json")
+        .call().ok()?;
     let mut data = Vec::new();
-    response.into_reader().take(RELEASE_LIMIT + 1).read_to_end(&mut data).map_err(|_| "Invalid release response")?;
-    if data.len() as u64 > RELEASE_LIMIT { return Err("Release response too large".into()); }
-    let value: Value = serde_json::from_slice(&data).map_err(|_| "Invalid release response")?;
-    parse_release(&value).ok_or_else(|| "No valid stable release available".into())
+    response.into_reader().take(RELEASE_LIMIT + 1).read_to_end(&mut data).ok()?;
+    if data.len() as u64 > RELEASE_LIMIT { return None; }
+    serde_json::from_slice(&data).ok()
+}
+fn latest_from(api_url: &str, asset_url: &str) -> Result<String, String> {
+    if let Some(release) = fetch_release_json(api_url, 0).as_ref().and_then(parse_release) {
+        return Ok(release);
+    }
+    fetch_release_json(asset_url, 5).as_ref().and_then(parse_release_manifest)
+        .ok_or_else(|| "Version check unavailable; current work is unaffected".into())
+}
+fn parse_release_manifest(value: &Value) -> Option<String> {
+    if value["product"] != "Pharos CLI/API/Core" { return None; }
+    let commit = value["sourceCommit"].as_str()?;
+    if commit.len() != 40 || !commit.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)) { return None; }
+    let release = value["release"].as_str()?;
+    version(release)?;
+    Some(release.into())
 }
 fn parse_release(value: &Value) -> Option<String> {
     if value["draft"] != false || value["prerelease"] != false { return None; }
@@ -435,6 +453,57 @@ mod tests {
         let target = value["formulae"][0]["versions"]["stable"].as_str().expect("stable Homebrew version");
         assert!(version(target).is_some(), "stable version has expected format");
         verify_homebrew_info(info(), target).expect("production capture verifies host metadata");
+    }
+    #[test]
+    fn version_selector_falls_back_safely_without_extra_requests() {
+        use std::{io::{Read, Write}, net::TcpListener, sync::{Arc, atomic::{AtomicBool, AtomicUsize, Ordering}}, thread};
+        fn check(api_status: u16, api: &str, asset_status: u16, asset: &str) -> (Result<String, String>, usize) {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let stopped = Arc::new(AtomicBool::new(false)); let done = stopped.clone();
+            let calls = Arc::new(AtomicUsize::new(0)); let asset_calls = calls.clone();
+            let api = api.to_owned(); let asset = asset.to_owned();
+            let server = thread::spawn(move || {
+                while !done.load(Ordering::Acquire) {
+                    let (mut stream, _) = match listener.accept() { Ok(v) => v, Err(e) if e.kind() == io::ErrorKind::WouldBlock => { thread::sleep(Duration::from_millis(2)); continue; }, Err(e) => panic!("listener error: {e}") };
+                    stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                    let mut raw = Vec::new(); let mut b = [0; 1024];
+                    while !raw.windows(4).any(|v| v == b"\r\n\r\n") { let n = stream.read(&mut b).unwrap(); if n == 0 { break; } raw.extend_from_slice(&b[..n]); }
+                    let (status, body) = if raw.starts_with(b"GET /asset ") { asset_calls.fetch_add(1, Ordering::Relaxed); (asset_status, &asset) } else { (api_status, &api) };
+                    let _ = write!(stream, "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                }
+            });
+            let result = latest_from(&format!("{base}/api"), &format!("{base}/asset"));
+            stopped.store(true, Ordering::Release); server.join().unwrap();
+            (result, calls.load(Ordering::Relaxed))
+        }
+        let manifest = json!({"product":"Pharos CLI/API/Core","release":"2.0.15","sourceCommit":"42c2c5c2346129cdc2d43a88d22180d8d1205030"});
+        let valid = manifest.to_string();
+        let (version, calls) = check(403, "{}", 200, &valid);
+        assert_eq!(version.unwrap(), "2.0.15"); assert_eq!(calls, 1);
+        let good_api = json!({"tag_name":"v2.0.14","draft":false,"prerelease":false}).to_string();
+        let (version, calls) = check(200, &good_api, 200, &valid);
+        assert_eq!(version.unwrap(), "2.0.14"); assert_eq!(calls, 0);
+        for (api_status, api, asset_status, asset) in [
+            (403, "{}".to_owned(), 503, "{}".to_owned()),
+            (403, "{}".to_owned(), 200, "malformed".to_owned()),
+            (403, "{}".to_owned(), 200, json!({"product":"Pharos CLI/API/Core","release":"2.0.15","sourceCommit":"42c2c5c2346129cdc2d43a88d22180d8d1205030","padding":"x".repeat(RELEASE_LIMIT as usize)}).to_string()),
+            (403, "{}".to_owned(), 200, json!({"product":"Pharos CLI/API/Core","release":"2.0.15-rc1","sourceCommit":"42c2c5c2346129cdc2d43a88d22180d8d1205030"}).to_string()),
+            (403, "{}".to_owned(), 200, json!({"product":"other","release":"2.0.15","sourceCommit":"42c2c5c2346129cdc2d43a88d22180d8d1205030"}).to_string()),
+            (403, "{}".to_owned(), 200, json!({"product":"Pharos CLI/API/Core","release":"2.0.15","sourceCommit":"bad"}).to_string()),
+        ] { let (result, calls) = check(api_status, &api, asset_status, &asset); assert!(result.is_err()); assert_eq!(calls, 1); }
+        for rejected in ["not-json".to_owned(), json!({"tag_name":"v9.0.0","draft":true,"prerelease":false}).to_string(), json!({"tag_name":"v9.0.0","draft":false,"prerelease":true}).to_string()] {
+            let (version, calls) = check(200, &rejected, 200, &valid);
+            assert_eq!(version.unwrap(), "2.0.15"); assert_eq!(calls, 1);
+        }
+    }
+    #[test]
+    #[ignore = "read-only check against live public GitHub release metadata"]
+    fn live_latest_release_survives_rate_limited_api() {
+        assert!(fetch_release_json(RELEASE_API, 0).is_none(), "expected current anonymous API rate limit");
+        let value = latest().expect("official latest manifest fallback available");
+        assert!(version(&value).is_some());
     }
     #[test]
     fn restore_requires_proven_original_package_and_no_migration_attempt() {
