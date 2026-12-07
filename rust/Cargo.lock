@@ -4958,6 +4958,7 @@ dependencies = [
  "iroh",
  "libc",
  "mach2",
+ "pharos-adapter-acp",
  "pharos-adapter-agy",
  "pharos-adapter-claude",
  "pharos-adapter-cursor",

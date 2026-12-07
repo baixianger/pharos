@@ -38,6 +38,7 @@ pharos-goals = { workspace = true }
 pharos-codex-adapter = { path = "../adapter-codex" }
 pharos-adapter-dsh = { workspace = true }
 pharos-adapter-agy = { workspace = true }
+pharos-adapter-acp = { workspace = true }
 pharos-adapter-cursor = { workspace = true }
 pharos-adapter-opencode = { workspace = true }
 pharos-adapter-claude = { workspace = true }

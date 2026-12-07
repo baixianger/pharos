@@ -81,7 +81,7 @@ impl SessionAdapterChoice {
     }
 }
 
-fn connect_generic_acp() -> Result<pharos_adapter_cursor::CursorAcpSessionAdapter, String> {
+fn connect_generic_acp() -> Result<pharos_adapter_acp::AcpSessionAdapter, String> {
     let executable = std::env::var_os("PHAROS_ACP_COMMAND")
         .filter(|value| !value.is_empty())
         .ok_or_else(|| "PHAROS_ACP_COMMAND is required for the ACP adapter".to_owned())?;
@@ -91,11 +91,8 @@ fn connect_generic_acp() -> Result<pharos_adapter_cursor::CursorAcpSessionAdapte
         Err(std::env::VarError::NotPresent) => Vec::new(),
         Err(_) => return Err("PHAROS_ACP_ARGS is not valid UTF-8".into()),
     };
-    pharos_adapter_cursor::CursorAcpSessionAdapter::connect_generic(
-        &PathBuf::from(executable),
-        args,
-    )
-    .map_err(|error| error.to_string())
+    pharos_adapter_acp::AcpSessionAdapter::connect_generic(&PathBuf::from(executable), args)
+        .map_err(|error| error.to_string())
 }
 
 #[derive(serde::Deserialize)]
@@ -312,7 +309,9 @@ pub fn build_node_sessions(
         SessionAdapterChoice::OpenCodeAcp => {
             let executable = pharos_adapter_opencode::resolve_opencode_executable()
                 .map_err(NodeSessionError::Adapter)?;
-            let adapter = pharos_adapter_cursor::CursorAcpSessionAdapter::connect_generic_for(
+            // The shared engine keeps OpenCode's narrow workspace-mismatch
+            // mapping behind the OpenCode kind; no Cursor type is involved.
+            let adapter = pharos_adapter_acp::AcpSessionAdapter::connect_generic_for(
                 &executable,
                 vec!["acp".into()],
                 pharos_protocol::AdapterKind::OpenCode,
@@ -356,13 +355,14 @@ pub fn build_node_sessions(
                 adapters.insert("acp".into(), Box::new(adapter));
             }
             for config in configured_acp_instances().map_err(NodeSessionError::Adapter)? {
-                let adapter = pharos_adapter_cursor::CursorAcpSessionAdapter::connect_generic(
-                    &config.command,
-                    config.args,
-                )
-                .map_err(|error| {
-                    NodeSessionError::Adapter(format!("ACP instance {}: {error}", config.id))
-                })?;
+                let adapter =
+                    pharos_adapter_acp::AcpSessionAdapter::connect_generic(
+                        &config.command,
+                        config.args,
+                    )
+                    .map_err(|error| {
+                        NodeSessionError::Adapter(format!("ACP instance {}: {error}", config.id))
+                    })?;
                 adapters.insert(format!("acp:{}", config.id), Box::new(adapter));
             }
             if let Ok(a) = crate::services::ClaudeCliAdapter::connect() {

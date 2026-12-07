@@ -2268,6 +2268,16 @@
       "testFilter": "projection::tests::"
     },
     {
+      "id": "cursor-acp.session.shared_engine",
+      "provider": "cursor-acp",
+      "transport": "acp-stdio",
+      "capability": "session",
+      "tier": "offline_contract",
+      "cargoPackage": "pharos-adapter-acp",
+      "cargoTarget": "lib",
+      "testFilter": "engine::tests::"
+    },
+    {
       "id": "cursor-acp.session.unit_and_surface",
       "provider": "cursor-acp",
       "transport": "acp-stdio",
