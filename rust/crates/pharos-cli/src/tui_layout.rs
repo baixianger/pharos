@@ -53,70 +53,28 @@ pub(crate) fn navigation(
     mouse_on: bool,
 ) -> ([Rect; 4], Rect, Rect, Rect) {
     frame.render_widget(crate::tui_style::sidebar(), area);
-    let labels = [
-        "Super Agent (F1)",
-        "Channel (F2)",
-        "Session (F3)",
-        "Machine (F4)",
-        "Settings (F5)",
-    ];
+    let labels: [&str; 5] = if area.width >= 105 {
+        ["Super Agent (F1)", "Channel (F2)", "Session (F3)", "Machine (F4)", "Settings (F5)"]
+    } else {
+        ["SA (F1)", "Channel (F2)", "Session (F3)", "Machine (F4)", "Settings (F5)"]
+    };
     let mut x = area.x;
     let mut rects = [Rect::default(); 5];
-    // Reserve room for Help and Mouse when the terminal is wide enough.
-    let stacked = area.width < 100 && area.height >= 2;
-    let right_width = area.width.min(25);
-    let end = if stacked {
-        area.right()
-    } else {
-        area.right().saturating_sub(right_width)
-    };
+    let controls = if area.width >= 105 { ["Help (F6)", if mouse_on { "Mouse on (F7)" } else { "Mouse off (F7)" }] } else { ["Help F6", "Mouse F7"] };
+    let control_width = (controls[0].len() + controls[1].len() + 2) as u16;
+    let end = area.right().saturating_sub(control_width.min(area.width));
     for (i, label) in labels.iter().enumerate() {
-        let width = ((label.len() + 2) as u16).min(end.saturating_sub(x));
-        rects[i] = if stacked {
-            Rect::new(x, area.y + 1, width, 1)
-        } else {
-            Rect::new(x, area.y, width, area.height)
-        };
+        let width = ((label.len() + 1) as u16).min(end.saturating_sub(x));
+        rects[i] = Rect::new(x, area.y, width, area.height.min(1));
         x = x.saturating_add(width);
-        let line = Rect::new(
-            rects[i].x,
-            rects[i].y + rects[i].height / 2,
-            rects[i].width,
-            u16::from(rects[i].height > 0),
-        );
-        frame.render_widget(
-            Paragraph::new(format!(" {label} ")).style(if i == selected {
-                crate::tui_style::accent().add_modifier(Modifier::REVERSED)
-            } else {
-                Style::default()
-            }),
-            line,
-        );
+        frame.render_widget(Paragraph::new(format!("{label} ")).style(if i == selected {
+            crate::tui_style::accent().add_modifier(Modifier::REVERSED)
+        } else { Style::default() }), rects[i]);
     }
-    let right_x = if stacked {
-        area.right().saturating_sub(right_width)
-    } else {
-        end.max(x)
-    };
-    let control_y = area.y;
-    let control_height = if stacked { 1 } else { area.height };
-    let help = Rect::new(right_x, control_y, right_width.min(11), control_height);
-    let mouse = Rect::new(
-        help.right(),
-        control_y,
-        area.right().saturating_sub(help.right()),
-        control_height,
-    );
-    let line = |r: Rect| Rect::new(r.x, r.y + r.height / 2, r.width, u16::from(r.height > 0));
-    frame.render_widget(Paragraph::new("Help (F6)"), line(help));
-    frame.render_widget(
-        Paragraph::new(if mouse_on {
-            "Mouse on (F7)"
-        } else {
-            "Mouse off (F7)"
-        }),
-        line(mouse),
-    );
+    let help = Rect::new(end, area.y, (controls[0].len() as u16 + 1).min(area.right().saturating_sub(end)), area.height.min(1));
+    let mouse = Rect::new(help.right(), area.y, area.right().saturating_sub(help.right()), area.height.min(1));
+    frame.render_widget(Paragraph::new(controls[0]), help);
+    frame.render_widget(Paragraph::new(controls[1]), mouse);
     (
         [rects[0], rects[1], rects[2], rects[3]],
         help,
@@ -131,7 +89,12 @@ pub(crate) fn object_title_style() -> Style {
 
 pub(crate) fn object_title<'a>(title: &'a str) -> ratatui::widgets::Block<'a> {
     crate::tui_style::content_panel("")
+        .padding(ratatui::widgets::Padding::new(1, 1, 1, 1))
         .title(ratatui::text::Span::styled(title, object_title_style()))
+}
+
+pub(crate) fn object_title_inner(area: Rect) -> Rect {
+    object_title(" ").inner(area)
 }
 
 #[cfg(test)]
@@ -184,13 +147,21 @@ mod tests {
                     .unwrap();
                 let buffer = terminal.backend().buffer();
                 let visible: String = buffer.content().iter().map(|c| c.symbol()).collect();
-                assert!(visible.contains("Super Agent (F1)") && visible.contains("Settings (F5)"));
+                assert!(visible.contains(if width < 105 { "SA (F1)" } else { "Super Agent (F1)" }) && visible.contains("Settings (F5)"));
                 assert!(visible.contains(if mouse_on {
-                    "Mouse on (F7)"
+                    if width < 105 { "Mouse F7" } else { "Mouse on (F7)" }
                 } else {
-                    "Mouse off (F7)"
+                    if width < 105 { "Mouse F7" } else { "Mouse off (F7)" }
                 }));
             }
         }
     }
+    #[test]
+    fn title_body_has_one_blank_row() {
+        let area = Rect::new(3, 5, 40, 12);
+        let inner = object_title_inner(area);
+        assert_eq!(inner.y, area.y + 2);
+        assert_eq!(inner, object_title("Example").inner(area));
+    }
+
 }

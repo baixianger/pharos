@@ -15,8 +15,8 @@ struct Fixture {
 impl ServerIdentityAccess for Fixture {
     async fn principal(&self, h: &HeaderMap) -> Result<ServerPrincipal, ReadError> {
         match h.get("cookie").and_then(|v| v.to_str().ok()) {
-            Some("session=alice") => Ok(ServerPrincipal { id: "alice".into() }),
-            Some("session=bob") => Ok(ServerPrincipal { id: "bob".into() }),
+            Some("session=alice") => Ok(ServerPrincipal { id: "alice".into(), display_name: None }),
+            Some("session=bob") => Ok(ServerPrincipal { id: "bob".into(), display_name: None }),
             Some("session=down") => Err(ReadError::Unavailable),
             _ => Err(ReadError::Unauthenticated),
         }

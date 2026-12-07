@@ -6,7 +6,7 @@ pub(super) fn install(doc: &mut Value) {
         .expect("schemas");
     schemas.insert(
         "ServerPrincipal".into(),
-        json!({"type":"object","required":["id"],"properties":{"id":{"type":"string"}}}),
+        json!({"type":"object","required":["id"],"properties":{"id":{"type":"string"},"displayName":{"type":"string"}}}),
     );
     schemas.insert("ServerTenant".into(), json!({"type":"object","required":["tenantId","orgId"],"properties":{"tenantId":{"type":"string"},"orgId":{"type":"string"}}}));
     schemas.insert("ServerTenantList".into(), json!({"type":"object","required":["tenants"],"properties":{"tenants":{"type":"array","items":{"$ref":"#/components/schemas/ServerTenant"}}}}));

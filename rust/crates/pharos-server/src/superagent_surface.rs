@@ -60,6 +60,9 @@ impl LiveText {
 #[derive(Clone, Debug)]
 pub struct ConfiguredAgent {
     pub binding: Binding,
+    /// Host-configured model name; provider credentials and model references stay private.
+    pub model: Option<String>,
+    pub model_choices: Vec<(String, String)>,
     /// The host has observed the scheduler, rather than inferred its state.
     pub availability: LiveAvailability,
 }
@@ -310,6 +313,7 @@ pub trait DirectStore: Send + Sync + 'static {
         binding: &Binding,
         key: &str,
         body: &str,
+        model_selection: Option<&str>,
         consent: &PublicConsent,
     ) -> Result<Accepted>;
     fn messages(
@@ -357,6 +361,8 @@ mod tests {
     use super::*;
     fn agent(tenant: &str, channel: &str) -> ConfiguredAgent {
         ConfiguredAgent {
+            model: None,
+            model_choices: vec![],
             availability: LiveAvailability::new(Availability::Unknown),
             binding: Binding {
                 tenant: tenant.into(),

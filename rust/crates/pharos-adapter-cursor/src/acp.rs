@@ -74,6 +74,12 @@ impl CursorAcpSessionAdapter {
 }
 
 impl SessionAdapter for CursorAcpSessionAdapter {
+    fn input_config(&mut self, session_id: &str) -> Result<Option<pharos_protocol::session_config::SessionInputConfig>, AdapterError> {
+        self.inner.input_config(session_id)
+    }
+    fn set_input_config(&mut self, session_id: &str, model: Option<&str>, effort: Option<&str>) -> Result<(), AdapterError> {
+        self.inner.set_input_config(session_id, model, effort)
+    }
     fn native_commands(&self, session_id: &str) -> Option<Vec<pharos_protocol::session_config::NativeSessionCommand>> {
         self.inner.native_commands(session_id)
     }

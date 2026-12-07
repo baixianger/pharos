@@ -6,7 +6,7 @@ summary: Vendor source notes and the maintained Session access quirks comparison
 
 Check these files before researching any vendor again. One file per vendor (plus host references).
 
-Start with [Session access quirks](../../providers/session-access-quirks.md) for the T3 / Orca / Pharos comparison: history, attach, resume, sending, ownership and direct/relay routing. Updated 2026-12-06; older vendor notes retain their own dates and evidence boundaries.
+Start with [Session access quirks](../../providers/session-access-quirks.md) for the T3 / Orca / Pharos comparison: history, attach, resume, sending, ownership and direct/relay routing. Updated 2026-12-06; older vendor notes retain their own dates and evidence boundaries. The [T3 Code reference](t3code.md#execution-record-reference--2026-12-07) also compares T3 and Orca execution records, import, streaming and caching at fixed 2026-12-07 source revisions; this review did not execute either project. See the [Session event model](../../providers/session-event-model.md) for the Pharos contract.
 
 | Vendor | Status source | Session id | Context % | Message push | Sub-agents |
 | --- | --- | --- | --- | --- | --- |

@@ -719,6 +719,8 @@ async fn router_inner(
                     .zip(&availability)
                     .map(|(binding, status)| ConfiguredAgent {
                         binding: binding.binding(),
+                        model: Some(binding.model.clone()),
+                        model_choices: binding.model_choices().into_iter().map(|(id, choice)| (id, choice.model)).collect(),
                         availability: status.clone(),
                     })
                     .collect(),

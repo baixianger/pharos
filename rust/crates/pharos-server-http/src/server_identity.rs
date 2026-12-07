@@ -28,6 +28,7 @@ pub enum ReadError {
 #[async_trait]
 pub trait ServerIdentityAccess: Send + Sync + 'static {
     async fn principal(&self, headers: &HeaderMap) -> Result<ServerPrincipal, ReadError>;
+    async fn own_display_name(&self, _headers: &HeaderMap, _principal: &ServerPrincipal) -> Option<String> { None }
     async fn tenants(&self, principal: &ServerPrincipal) -> Result<Vec<ServerTenant>, ReadError>;
     async fn tenant(
         &self,
@@ -79,7 +80,10 @@ fn success<T: serde::Serialize>(value: T) -> Response {
 }
 async fn me(State(state): State<Arc<ServerState>>, headers: HeaderMap) -> Response {
     match state.access.principal(&headers).await {
-        Ok(p) => success(p),
+        Ok(mut p) => {
+            p.display_name = state.access.own_display_name(&headers, &p).await;
+            success(p)
+        },
         Err(e) => error(e),
     }
 }
@@ -121,6 +125,7 @@ pub mod tenant_bridge {
     #[async_trait]
     pub trait SessionAuthenticator: Send + Sync + 'static {
         async fn authenticate(&self, headers: &HeaderMap) -> Result<ServerPrincipal, ReadError>;
+        async fn own_display_name(&self, _headers: &HeaderMap, _principal: &str) -> Option<String> { None }
     }
 
     /// Delegates session verification to the framework's extractor.
@@ -131,11 +136,16 @@ pub mod tenant_bridge {
         async fn authenticate(&self, headers: &HeaderMap) -> Result<ServerPrincipal, ReadError> {
             if !crate::human_client::human_headers(headers) { return Err(ReadError::Unauthenticated); }
             match pharos_server::identity::authenticate_headers(&self.0, headers).await {
-                Ok(Some(id)) => Ok(ServerPrincipal { id }),
+                Ok(Some(id)) => Ok(ServerPrincipal { id, display_name: None }),
                 Ok(None) => Err(ReadError::Unauthenticated),
                 Err(StatusCode::BAD_REQUEST) => Err(ReadError::Invalid),
                 Err(_) => Err(ReadError::Unavailable),
             }
+        }
+        async fn own_display_name(&self, headers: &HeaderMap, principal: &str) -> Option<String> {
+            if !crate::human_client::human_headers(headers) { return None; }
+            let (id, name) = pharos_server::identity::authenticate_headers_profile(&self.0, headers).await.ok()??;
+            if id == principal { name } else { None }
         }
     }
 
@@ -163,6 +173,9 @@ pub mod tenant_bridge {
     {
         async fn principal(&self, headers: &HeaderMap) -> Result<ServerPrincipal, ReadError> {
             self.sessions.authenticate(headers).await
+        }
+        async fn own_display_name(&self, headers: &HeaderMap, principal: &ServerPrincipal) -> Option<String> {
+            self.sessions.own_display_name(headers, &principal.id).await
         }
         async fn tenants(
             &self,

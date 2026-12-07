@@ -210,6 +210,62 @@ fn unknown_never_replayed_and_fenced() {
     }
 }
 #[test]
+fn recovery_receipt_releases_only_confirmed_run_fence() {
+    let (path, catalog) = fixture();
+    let runtime = catalog.bootstrap(&TenantId::parse("tenant-a").unwrap()).unwrap();
+    let mut coordinator = Coordinator::initialize(&runtime).unwrap();
+    let run = coordinator.enqueue("c", "agent", "principal", "i", "go", 2, 1).unwrap();
+    let old = coordinator.acquire(&run).unwrap();
+    coordinator.run_turn(&old, &mut Model { call: true }).unwrap();
+    let mut port = Port { outcome: ToolOutcome::Unknown, count: 0 };
+    coordinator.execute_next(&old, &mut port).unwrap();
+    let operation = coordinator.operations(&run).unwrap()[0].0.clone();
+    // Crash window after external dispatch was journalled but before outcome.
+    let db = runtime.open_database().unwrap();
+    db.execute("UPDATE sa_run SET status='running' WHERE id=?1", [&run]).unwrap();
+    db.execute("UPDATE sa_channel SET active_run=?1 WHERE channel='c'", [&run]).unwrap();
+    db.execute("INSERT INTO sa_tool(operation,run,call_id,name,arguments,state) VALUES('another-operation',?1,?2,'dispatch','{}','unknown')", rusqlite::params![run, serde_json::json!({"provider":"another-call"}).to_string()]).unwrap();
+    drop(db);
+    let scope = coordinator.run_scope(&run).unwrap();
+    coordinator.recover_scoped(&scope).unwrap();
+    assert_eq!(coordinator.active_run_id("c").unwrap().as_deref(), Some(run.as_str()));
+    assert!(coordinator.acquire(&run).is_err());
+    coordinator.reconcile(&operation, "confirmed").unwrap();
+    assert_eq!(coordinator.active_run_id("c").unwrap().as_deref(), Some(run.as_str()));
+    assert_eq!(coordinator.status(&run).unwrap(), "unknown");
+    assert!(coordinator.reconcile(&operation, "again").is_err());
+    coordinator.reconcile("another-operation", "confirmed").unwrap();
+    assert!(coordinator.active_run_id("c").unwrap().is_none());
+    let next = coordinator.acquire(&run).unwrap();
+    assert!(coordinator.run_turn(&old, &mut Model { call: false }).is_err());
+    coordinator.run_turn(&next, &mut Model { call: false }).unwrap();
+    assert_eq!(coordinator.status(&run).unwrap(), "complete");
+    assert_eq!(port.count, 1);
+    drop(coordinator);
+    if std::env::var_os("PHAROS_SA_EVIDENCE_ROOT").is_none() { fs::remove_dir_all(path).unwrap(); }
+}
+#[test]
+fn unscoped_recovery_keeps_interrupted_model_unknown_and_fenced() {
+    let (path, catalog) = fixture();
+    let runtime = catalog.bootstrap(&TenantId::parse("tenant-a").unwrap()).unwrap();
+    let mut coordinator = Coordinator::initialize(&runtime).unwrap();
+    let run = coordinator.enqueue("c", "agent", "principal", "i", "go", 2, 1).unwrap();
+    let old = coordinator.acquire(&run).unwrap();
+    runtime.open_database().unwrap().execute("UPDATE sa_run SET status='modeling' WHERE id=?1", [&run]).unwrap();
+    coordinator.recover("c").unwrap();
+    assert_eq!(coordinator.status(&run).unwrap(), "unknown");
+    assert_eq!(coordinator.active_run_id("c").unwrap().as_deref(), Some(run.as_str()));
+    assert!(coordinator.acquire(&run).is_err());
+    assert!(coordinator.run_turn(&old, &mut Model { call: false }).is_err());
+    coordinator.recover("c").unwrap();
+    assert_eq!(coordinator.active_run_id("c").unwrap().as_deref(), Some(run.as_str()));
+    coordinator.cancel(&run).unwrap();
+    assert_eq!(coordinator.status(&run).unwrap(), "cancelled");
+    assert!(coordinator.active_run_id("c").unwrap().is_none());
+    drop(coordinator);
+    if std::env::var_os("PHAROS_SA_EVIDENCE_ROOT").is_none() { fs::remove_dir_all(path).unwrap(); }
+}
+#[test]
 fn tenant_and_channel_notes_isolated_and_budget_enforced() {
     let (p, cat) = fixture();
     let a = cat

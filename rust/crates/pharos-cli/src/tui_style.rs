@@ -208,17 +208,17 @@ pub(crate) fn dialog(title: &str) -> Block<'_> {
 pub(crate) fn input_panel(title: &str) -> Block<'_> {
     // The composer is a solid surface with the same inset as transcript content.
     // Keeping geometry shared also keeps mouse focus and IME caret coordinates aligned.
-    panel(title).style(surface())
+    panel(title)
 }
 
 /// One shared page origin for all four sections, below the two-row navigation.
 pub(crate) fn page_areas(area: Rect) -> [Rect; 2] {
-    let content_offset = area.height.min(3);
+    let content_offset = area.height.min(2);
     let margin = u16::from(area.width >= 3);
     let x = area.x.saturating_add(margin);
     let width = area.width.saturating_sub(margin * 2);
     [
-        Rect::new(x, area.y, width, area.height.min(2)),
+        Rect::new(x, area.y, width, area.height.min(1)),
         Rect::new(
             x,
             area.y.saturating_add(content_offset),
@@ -347,7 +347,7 @@ mod tests {
         ratatui::widgets::Widget::render(content_panel(""), area, &mut b);
         assert_ne!(b[(5, 2)].bg, base().bg.unwrap());
         ratatui::widgets::Widget::render(input_panel(""), area, &mut b);
-        assert_eq!(b[(5, 2)].bg, surface().bg.unwrap());
+        assert_eq!(b[(5, 2)].bg, content_surface().bg.unwrap());
     }
     #[test]
     fn palette_surfaces_use_official_colors() {
@@ -372,9 +372,9 @@ mod navigation_layout_tests {
         for (width, height) in [(80, 24), (120, 40), (158, 48), (20, 2), (2, 1)] {
             let area = Rect::new(0, 0, width, height);
             let [nav, content] = page_areas(area);
-            assert_eq!(nav.height, height.min(2));
-            assert_eq!(content.y, height.min(3));
-            assert_eq!(content.height, height.saturating_sub(3));
+            assert_eq!(nav.height, height.min(1));
+            assert_eq!(content.y, height.min(2));
+            assert_eq!(content.height, height.saturating_sub(2));
             assert!(nav.bottom() <= content.y && content.bottom() <= area.bottom());
         }
     }
@@ -397,5 +397,24 @@ mod navigation_layout_tests {
             assert_eq!(buffer[(0, 1)].symbol(), "F");
             assert_eq!(buffer[(width - 20, 1)].symbol(), "F");
         }
+    }
+}
+
+/// Text fallback stays useful when images or terminal colour are unavailable.
+pub(crate) fn provider_code(provider: &str) -> &'static str {
+    match provider.to_ascii_lowercase().as_str() { "codex" => "CX", "claude" | "claude-code" | "claude code" => "CL", "dsh" | "deepseek" => "DS", "agy" | "antigravity" => "AG", "cursor" | "cursor-acp" => "CU", "opencode" => "OC", _ => "??" }
+}
+pub(crate) fn provider_style(provider: &str) -> Style {
+    match provider_code(provider) { "CX" => accent(), "CL" => reasoning(), "DS" => code(), "AG" => user(), "CU" => muted(), "OC" => error(), _ => muted() }
+}
+
+#[cfg(test)]
+mod provider_alias_tests {
+    use super::*;
+    #[test]
+    fn known_names_map_without_conflating_gemini() {
+        assert_eq!(provider_code("Claude Code"), "CL");
+        assert_eq!(provider_code("DeepSeek"), "DS");
+        assert_eq!(provider_code("Gemini"), "??");
     }
 }

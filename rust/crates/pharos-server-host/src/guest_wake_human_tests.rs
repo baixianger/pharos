@@ -348,7 +348,7 @@ async fn human_guest_thread_wakes_worker_checks_scope_and_revocation() {
     let token_file = dir.path().join("host-agent-token");
     std::fs::write(&token_file, host_token).unwrap();
     std::fs::set_permissions(&token_file, std::fs::Permissions::from_mode(0o600)).unwrap();
-    let worker = WorkerBinding {
+    let worker = WorkerBinding { allowed_models: Vec::new(),
         tenant: host_id.as_str().into(),
         channel: channel.clone(),
         principal: principal.clone(),

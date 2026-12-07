@@ -22,6 +22,7 @@ pub struct PromptTerminal {
     pub stop_reason: String,
     pub assistant_text: String,
     pub error: Option<String>,
+    pub parts: Vec<pharos_api::TurnPart>,
 }
 
 struct SharedState {
@@ -29,6 +30,7 @@ struct SharedState {
     responses: HashMap<u64, Result<Value, AdapterError>>,
     /// In-flight prompt request id → accumulated assistant text.
     assistant_text: HashMap<u64, String>,
+    parts: HashMap<u64, pharos_adapter_acp::projection::AcpTurnParts>,
     /// Terminal prompt outcomes keyed by request id.
     prompt_terminals: HashMap<u64, PromptTerminal>,
     /// sessionId → currently active prompt request id.
@@ -137,6 +139,7 @@ impl AcpTransport {
         let shared = Arc::new(Mutex::new(SharedState {
             responses: HashMap::new(),
             assistant_text: HashMap::new(),
+            parts: HashMap::new(),
             prompt_terminals: HashMap::new(),
             active_prompt_by_session: HashMap::new(),
             notifications: VecDeque::new(),
@@ -328,6 +331,7 @@ impl AcpTransport {
                 }
             }
             state.assistant_text.insert(id, String::new());
+            state.parts.insert(id, Default::default());
             state
                 .active_prompt_by_session
                 .insert(session_id.to_owned(), id);
@@ -387,6 +391,7 @@ impl AcpTransport {
                                 stop_reason,
                                 assistant_text,
                                 error: None,
+                                parts: state.parts.get(&request_id).map(|p| p.finish()).unwrap_or_default(),
                             });
                         }
                         Err(error) => return Err(error.clone()),
@@ -414,6 +419,14 @@ impl AcpTransport {
                 .map_err(|_| AdapterError::new("agy wait poisoned"))?;
             drop(state);
         }
+    }
+
+    /// Snapshot only the in-flight provider events for this prompt.
+    pub fn peek_prompt(&self, request_id: u64) -> Option<(String, Vec<pharos_api::TurnPart>)> {
+        let state = self.shared.lock().ok()?;
+        if state.reader_done || !state.active_prompt_by_session.values().any(|id| *id == request_id) { return None; }
+        Some((state.assistant_text.get(&request_id).cloned().unwrap_or_default(),
+            state.parts.get(&request_id).map(|p| p.finish()).unwrap_or_default()))
     }
 
     fn wait_response(&mut self, id: u64, timeout: Duration) -> Result<Value, AdapterError> {
@@ -559,12 +572,14 @@ fn handle_incoming(shared: &Arc<Mutex<SharedState>>, cv: &Arc<Condvar>, message:
                 .map(str::to_owned)
                 .unwrap_or_else(|| error.to_string());
             let assistant_text = state.assistant_text.remove(&id).unwrap_or_default();
+            let parts = state.parts.remove(&id).map(|p| p.finish()).unwrap_or_default();
             state.prompt_terminals.insert(
                 id,
                 PromptTerminal {
                     stop_reason: "error".into(),
                     assistant_text,
                     error: Some(detail.clone()),
+                    parts,
                 },
             );
             let mut adapter_error = AdapterError::new(detail);
@@ -579,12 +594,14 @@ fn handle_incoming(shared: &Arc<Mutex<SharedState>>, cv: &Arc<Condvar>, message:
         let result = message.get("result").cloned().unwrap_or(Value::Null);
         if let Some(stop_reason) = result.get("stopReason").and_then(Value::as_str) {
             let assistant_text = state.assistant_text.remove(&id).unwrap_or_default();
+            let parts = state.parts.remove(&id).map(|p| p.finish()).unwrap_or_default();
             state.prompt_terminals.insert(
                 id,
                 PromptTerminal {
                     stop_reason: stop_reason.to_owned(),
                     assistant_text,
                     error: None,
+                    parts,
                 },
             );
             clear_active_prompt(&mut state, id);
@@ -647,6 +664,8 @@ fn accumulate_agent_chunk(state: &mut SharedState, message: &Value) {
         .and_then(Value::as_str)
         .unwrap_or("");
     let update = params.get("update").cloned().unwrap_or(params.clone());
+    let Some(request_id) = state.active_prompt_by_session.get(session_id).copied() else { return; };
+    if let Some(parts) = state.parts.get_mut(&request_id) { parts.ingest_update(&update); }
     let kind = update
         .get("sessionUpdate")
         .and_then(Value::as_str)
@@ -661,9 +680,6 @@ fn accumulate_agent_chunk(state: &mut SharedState, message: &Value) {
     if chunk.is_empty() {
         return;
     }
-    let Some(request_id) = state.active_prompt_by_session.get(session_id).copied() else {
-        return;
-    };
     if let Some(buf) = state.assistant_text.get_mut(&request_id) {
         buf.push_str(chunk);
     }
@@ -747,6 +763,25 @@ mod command_tests {
     use super::*;
 
     #[test]
+    fn turn_projection_keeps_session_and_tool_identity_during_stream() {
+        let state = Arc::new(Mutex::new(SharedState {
+            responses: HashMap::new(), assistant_text: HashMap::from([(1, String::new())]),
+            parts: HashMap::from([(1, Default::default())]), prompt_terminals: HashMap::new(),
+            active_prompt_by_session: HashMap::from([("native-a".into(), 1)]),
+            notifications: VecDeque::new(), commands: HashMap::new(), child_error: None, reader_done: false,
+        }));
+        let cv = Arc::new(Condvar::new());
+        let update = |session: &str, body: Value| json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":session,"update":body}});
+        handle_incoming(&state, &cv, update("other", json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"wrong"}})));
+        handle_incoming(&state, &cv, update("native-a", json!({"sessionUpdate":"tool_call","toolCallId":"t1","kind":"read","status":"in_progress"})));
+        handle_incoming(&state, &cv, update("native-a", json!({"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"completed","content":[{"type":"content","content":{"type":"text","text":"result"}}]})));
+        let guard = state.lock().unwrap();
+        assert_eq!(guard.assistant_text[&1], "");
+        let parts = guard.parts[&1].finish();
+        assert!(matches!(&parts[..], [pharos_api::TurnPart::ToolCall { call_id, status: pharos_api::ToolCallStatus::Completed, output: Some(output), .. }] if call_id == "t1" && output == "result"));
+    }
+
+    #[test]
     #[cfg(unix)]
     fn handshake_is_honest_and_rejects_unimplemented_client_requests() {
         use std::os::unix::fs::PermissionsExt;
@@ -801,7 +836,7 @@ assert sys.stdin.readline()==''
     #[test]
     fn acp_catalog_is_session_scoped_and_preserves_notifications() {
         let state = Arc::new(Mutex::new(SharedState {
-            responses: HashMap::new(), assistant_text: HashMap::new(),
+            responses: HashMap::new(), assistant_text: HashMap::new(), parts: HashMap::new(),
             prompt_terminals: HashMap::new(), active_prompt_by_session: HashMap::new(),
             notifications: VecDeque::new(), commands: HashMap::new(),
             child_error: None, reader_done: false,

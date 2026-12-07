@@ -9,7 +9,7 @@ use pharos_agent_session::{
     AdapterError, InterruptOutcome, PromptMode, SessionAdapter, StartSessionRequest,
     StartedSession, StartedTurn, TurnOutcome, TurnStatus,
 };
-use pharos_api::{AdapterManifest, NativeQuestionRequest};
+use pharos_api::{AdapterManifest, NativeQuestionRequest, TurnPart, ToolCallStatus};
 use pharos_protocol::AdapterKind;
 use reqwest::blocking::Client;
 use serde_json::{Value, json};
@@ -49,6 +49,59 @@ struct Active {
     assistant_ids: HashSet<String>,
     parts: std::collections::BTreeMap<String, String>,
     error: Option<String>,
+    projection: Projection,
+}
+
+#[derive(Default)]
+struct Projection { parts: Vec<TurnPart>, keys: HashMap<String, usize> }
+impl Projection {
+    fn set(&mut self, key: String, part: TurnPart) {
+        if let Some(index) = self.keys.get(&key) { self.parts[*index] = part; }
+        else { self.keys.insert(key, self.parts.len()); self.parts.push(part); }
+    }
+    fn event(&mut self, kind: &str, data: &Value) {
+        let Some(mid) = data["assistantMessageID"].as_str() else { return };
+        let ordinal = data["ordinal"].as_u64().unwrap_or(0);
+        if kind == "session.text.delta" || kind == "session.reasoning.delta" {
+            let terminal_kind = if kind == "session.text.delta" { "session.text.ended" } else { "session.reasoning.ended" };
+            let key = format!("{mid}:{terminal_kind}:{ordinal}");
+            if let Some(delta) = data["delta"].as_str() {
+                if let Some(index) = self.keys.get(&key).copied() {
+                    match &mut self.parts[index] { TurnPart::Text { text } | TurnPart::Reasoning { text, .. } => text.push_str(delta), _ => {} }
+                } else {
+                    let part = if kind == "session.text.delta" { TurnPart::Text { text:delta.into() } } else { TurnPart::Reasoning { text:delta.into(), summary:None } };
+                    self.set(key, part);
+                }
+            }
+        }
+        if kind == "session.text.ended" || kind == "session.reasoning.ended" {
+            if let Some(text) = data["text"].as_str() {
+                let part = if kind == "session.text.ended" { TurnPart::Text { text: text.into() } } else { TurnPart::Reasoning { text: text.into(), summary: None } };
+                self.set(format!("{mid}:{kind}:{ordinal}"), part);
+            }
+        }
+        if kind == "session.step.ended" {
+            let t = &data["tokens"];
+            if t.is_object() { self.set(format!("{mid}:usage"), TurnPart::Usage { input_tokens:t["input"].as_u64(), output_tokens:t["output"].as_u64(), cached_input_tokens:t["cache"]["read"].as_u64(), reasoning_tokens:t["reasoning"].as_u64(), context_window:None, used_tokens:None, provider:None, model:None }); }
+        }
+        if !kind.starts_with("session.tool.") { return; }
+        let Some(id) = data["id"].as_str() else { return };
+        let key = format!("{mid}:tool:{id}");
+        if kind == "session.tool.input.started" {
+            if let Some(name) = data["name"].as_str() { self.set(key, TurnPart::ToolCall { call_id: id.into(), name:name.into(), status:ToolCallStatus::Preparing, input:None, output:None, exit_code:None, diff:None, error:None, meta:None }); }
+            return;
+        }
+        let Some(index) = self.keys.get(&key).copied() else { return };
+        if let TurnPart::ToolCall { status, input, output, error, .. } = &mut self.parts[index] {
+            match kind {
+                "session.tool.input.ended" => *input = data["text"].as_str().map(str::to_owned),
+                "session.tool.called" => { *input = data.get("input").map(Value::to_string); *status = ToolCallStatus::Running; },
+                "session.tool.success" => { *status = ToolCallStatus::Completed; *output = data.get("content").map(Value::to_string); },
+                "session.tool.failed" => { *status = ToolCallStatus::Failed; *error = data.get("error").map(Value::to_string); },
+                _ => {}
+            }
+        }
+    }
 }
 
 pub struct OpenCodeHttpAdapter {
@@ -594,6 +647,10 @@ impl OpenCodeHttpAdapter {
                 {
                     active.assistant_ids.insert(id.to_owned());
                 }
+                // v1 prompt_async returns 204 and this adapter does not supply a
+                // user message ID. Session + assistant role alone cannot bind a
+                // part to our prompt under concurrent writers. Keep the legacy
+                // text path, but do not assign structured parts to this turn.
                 if active.delivered
                     && kind == "message.part.updated"
                     && data.pointer("/part/type").and_then(Value::as_str) == Some("text")
@@ -629,6 +686,12 @@ impl OpenCodeHttpAdapter {
             }
             if active.status.is_terminal() {
                 continue;
+            }
+            if kind == "session.step.started" {
+                if let Some(id) = data["assistantMessageID"].as_str() { active.assistant_ids.insert(id.into()); }
+            }
+            if data["assistantMessageID"].as_str().is_some_and(|id| active.assistant_ids.contains(id)) {
+                active.projection.event(kind, &data);
             }
             match kind {
                 "session.text.delta" => {
@@ -854,6 +917,7 @@ impl SessionAdapter for OpenCodeHttpAdapter {
                 status: TurnStatus::InProgress,
                 assistant_ids: HashSet::new(),
                 parts: std::collections::BTreeMap::new(),
+                projection: Projection::default(),
                 error: None,
             },
         );
@@ -930,7 +994,7 @@ impl SessionAdapter for OpenCodeHttpAdapter {
                     raw_status: format!("{:?}", active.status),
                     assistant_text: active.text,
                     vendor_error: active.error,
-                    parts: Vec::new(),
+                    parts: active.projection.parts,
                 };
                 self.finished
                     .entry(session_id.into())
@@ -958,7 +1022,7 @@ impl SessionAdapter for OpenCodeHttpAdapter {
             raw_status: "inProgress".into(),
             assistant_text: active.text.clone(),
             vendor_error: active.error.clone(),
-            parts: Vec::new(),
+            parts: active.projection.parts.clone(),
         })
     }
     fn read_turns(&mut self, session_id: &str) -> Result<Vec<TurnOutcome>, AdapterError> {
@@ -1292,6 +1356,47 @@ mod tests {
     }
 
     #[test]
+    fn v1_unbound_assistant_parts_are_not_attributed_to_the_current_turn() {
+        let (sender, events) = mpsc::channel();
+        let mut adapter = unit_adapter(true, events);
+        adapter.active.insert("s".into(), Active { turn_id:"t".into(), inbox_id:"v1-async".into(), delivered:true,
+            cancel_requested:false, idle_after_cancel:false, text:String::new(), status:TurnStatus::InProgress,
+            assistant_ids:HashSet::new(), parts:Default::default(), projection:Projection::default(), error:None });
+        for (kind, data) in [
+            ("message.updated", json!({"sessionID":"s","info":{"role":"assistant","id":"foreign","parentID":"other-prompt"}})),
+            ("message.part.updated", json!({"sessionID":"s","part":{"messageID":"foreign","id":"p","type":"tool","callID":"x","tool":"read","state":{"status":"completed","output":"other"}}})),
+        ] { sender.send(json!({"payload":{"type":kind,"properties":data}})).unwrap(); }
+        assert!(adapter.peek_turn("s").unwrap().parts.is_empty());
+    }
+
+    #[test]
+    fn v2_execution_events_project_only_current_session_and_step() {
+        let (sender, events) = mpsc::channel();
+        let mut adapter = unit_adapter(false, events);
+        adapter.active.insert("s".into(), Active { turn_id:"t".into(), inbox_id:"in".into(), delivered:false,
+            cancel_requested:false, idle_after_cancel:false, text:String::new(), status:TurnStatus::InProgress,
+            assistant_ids:HashSet::new(), parts:Default::default(), projection:Projection::default(), error:None });
+        for (kind, data) in [
+            ("session.inbox.delivered", json!({"sessionID":"s","inboxID":"in"})),
+            ("session.step.started", json!({"sessionID":"s","assistantMessageID":"m"})),
+            ("session.tool.input.started", json!({"sessionID":"other","assistantMessageID":"m","id":"x","name":"bad"})),
+            ("session.reasoning.ended", json!({"sessionID":"s","assistantMessageID":"m","ordinal":0,"text":"think"})),
+            ("session.tool.input.started", json!({"sessionID":"s","assistantMessageID":"m","id":"x","name":"read"})),
+            ("session.tool.called", json!({"sessionID":"s","assistantMessageID":"m","id":"x","input":{"path":"a"},"executed":true})),
+            ("session.tool.failed", json!({"sessionID":"s","assistantMessageID":"m","id":"x","error":{"message":"failed"}})),
+            ("session.text.ended", json!({"sessionID":"s","assistantMessageID":"m","ordinal":1,"text":"answer"})),
+            ("session.step.ended", json!({"sessionID":"s","assistantMessageID":"m","tokens":{"input":4,"output":2}})),
+        ] { sender.send(json!({"type":kind,"data":data})).unwrap(); }
+        let peek = adapter.peek_turn("s").unwrap();
+        assert_eq!(peek.parts.len(), 4);
+        assert!(matches!(&peek.parts[0], TurnPart::Reasoning { text, .. } if text == "think"));
+        assert!(matches!(&peek.parts[1], TurnPart::ToolCall { status:ToolCallStatus::Failed, .. }));
+        sender.send(json!({"type":"session.execution.succeeded","data":{"sessionID":"s"}})).unwrap();
+        let result=adapter.wait_turn("s","t",Duration::from_secs(1)).unwrap();
+        assert_eq!(result.parts, peek.parts);
+    }
+
+    #[test]
     fn steer_is_explicitly_rejected_pre_send() {
         let (_sender, events) = mpsc::channel();
         let mut adapter = unit_adapter(false, events);
@@ -1319,6 +1424,7 @@ mod tests {
                 status: TurnStatus::InProgress,
                 assistant_ids: HashSet::new(),
                 parts: std::collections::BTreeMap::new(),
+                projection: Projection::default(),
                 error: None,
             },
         );
@@ -1349,7 +1455,7 @@ mod tests {
             turn_id: "t".into(), inbox_id: "v1-async".into(), delivered: true,
             cancel_requested: true, idle_after_cancel: false, text: String::new(),
             status: TurnStatus::InProgress, assistant_ids: HashSet::new(),
-            parts: std::collections::BTreeMap::new(), error: None,
+            parts: std::collections::BTreeMap::new(), projection: Projection::default(), error: None,
         });
         sender.send(json!({"payload":{"type":"session.idle","properties":{"sessionID":"s"}}})).unwrap();
         let error = adapter.wait_turn("s", "t", Duration::from_millis(100)).unwrap_err();

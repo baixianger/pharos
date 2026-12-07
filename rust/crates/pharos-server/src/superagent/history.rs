@@ -8,8 +8,8 @@ use rig_core::completion::message::Message;
 pub(super) fn project_direct(tx: &Transaction<'_>, scope: &Scope, owner: &DirectOwner, destination: &str) -> Result<()> {
     // Old completeHistory covered prose only, so it cannot certify protocol pairs.
     let snapshot: Option<(i64, String)> = tx.query_row(
-        "SELECT r.rowid,n.body FROM sa_direct d JOIN sa_run r ON r.id=d.run JOIN sa_note n ON n.channel=d.channel AND n.id='internal-compact:' || d.run AND n.source='internal-compact' WHERE d.channel=?1 AND d.agent=?2 AND d.owner=?3 AND d.member_instance=?4 AND r.model_ref=?5 AND r.status='complete' AND json_valid(n.body) AND json_extract(n.body,'$.completeHistory')=1 AND json_extract(n.body,'$.historyFormat')='direct-protocol-v1' ORDER BY r.rowid DESC LIMIT 1",
-        params![scope.channel,scope.agent,owner.principal,owner.member_instance,scope.model_ref], |r| Ok((r.get(0)?,r.get(1)?))
+        "SELECT r.rowid,n.body FROM sa_direct d JOIN sa_run r ON r.id=d.run JOIN sa_note n ON n.channel=d.channel AND n.id='internal-compact:' || d.run AND n.source='internal-compact' WHERE d.channel=?1 AND d.agent=?2 AND d.owner=?3 AND d.member_instance=?4 AND r.status='complete' AND json_valid(n.body) AND json_extract(n.body,'$.completeHistory')=1 AND json_extract(n.body,'$.historyFormat')='direct-protocol-v1' ORDER BY r.rowid DESC LIMIT 1",
+        params![scope.channel,scope.agent,owner.principal,owner.member_instance], |r| Ok((r.get(0)?,r.get(1)?))
     ).optional()?;
     let mut after = 0;
     if let Some((rowid, value)) = snapshot {
@@ -23,8 +23,8 @@ pub(super) fn project_direct(tx: &Transaction<'_>, scope: &Scope, owner: &Direct
     }
     let available = super::configured_model::tool_definitions().map_err(|_| Error::Conflict)?;
     let rows: Vec<(String,String,String)> = {
-        let mut q=tx.prepare("SELECT r.id,d.body,r.status FROM sa_direct d JOIN sa_run r ON r.id=d.run WHERE d.channel=?1 AND d.agent=?2 AND d.owner=?3 AND d.member_instance=?4 AND r.model_ref=?5 AND r.rowid>=?6 AND r.status IN ('complete','model_error','budget','cancelled','expired') ORDER BY r.rowid")?;
-        let rows=q.query_map(params![scope.channel,scope.agent,owner.principal,owner.member_instance,scope.model_ref,after], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?.collect::<rusqlite::Result<_>>()?; rows
+        let mut q=tx.prepare("SELECT r.id,d.body,r.status FROM sa_direct d JOIN sa_run r ON r.id=d.run WHERE d.channel=?1 AND d.agent=?2 AND d.owner=?3 AND d.member_instance=?4 AND r.rowid>=?5 AND r.status IN ('complete','model_error','budget','cancelled','expired') ORDER BY r.rowid")?;
+        let rows=q.query_map(params![scope.channel,scope.agent,owner.principal,owner.member_instance,after], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?.collect::<rusqlite::Result<_>>()?; rows
     };
     for (run, body, status) in rows {
         let user=rig_adapter::user_message(&body).map_err(|_| Error::Conflict)?;

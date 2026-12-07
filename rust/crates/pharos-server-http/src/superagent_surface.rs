@@ -43,7 +43,7 @@ fn failure(e: Error) -> Response {
         _ => error(StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
     }
 }
-fn metadata(c: &ConfiguredAgent) -> Value {
+fn metadata(c: &ConfiguredAgent, owner: bool) -> Value {
     let health = c.availability.health();
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok().and_then(|d| i64::try_from(d.as_millis()).ok());
     let progress = match (now, health.last_progress_ms) {
@@ -52,7 +52,24 @@ fn metadata(c: &ConfiguredAgent) -> Value {
         _ => "unknown",
     };
     let unavailable = json!({"current":null,"pending":null,"options":[],"writable":false,"reason":"hostCapabilityNotExposed","scope":"nextRun"});
-    json!({"channelId":c.binding.channel,"agentId":c.binding.agent,"availability":match c.availability.get() { Availability::Ready=>"ready", Availability::Unavailable=>"unavailable", Availability::Unknown=>"unknown" }, "schedulerHealth":{"progress":progress,"lastProgressMs":health.last_progress_ms,"lastCronSuccessMs":health.last_cron_success_ms,"lastCronErrorMs":health.last_cron_error_ms,"lastCronError":health.last_cron_error},"inputConfig":{"model":unavailable,"reasoningEffort":unavailable,"approvalPolicy":unavailable,"sandbox":unavailable,"mode":unavailable,"models":[]}})
+    let mut model = unavailable.clone();
+    let mut models = Vec::new();
+    if owner {
+        if let Some(name) = &c.model { model["current"] = json!(name); }
+        models = c.model_choices.iter().map(|(id, name)| json!({"id":id,"name":name})).collect();
+        model["writable"] = json!(c.model_choices.len() > 1);
+        if c.model_choices.len() > 1 { model["reason"] = Value::Null; }
+    }
+    json!({"channelId":c.binding.channel,"agentId":c.binding.agent,"availability":match c.availability.get() { Availability::Ready=>"ready", Availability::Unavailable=>"unavailable", Availability::Unknown=>"unknown" }, "schedulerHealth":{"progress":progress,"lastProgressMs":health.last_progress_ms,"lastCronSuccessMs":health.last_cron_success_ms,"lastCronErrorMs":health.last_cron_error_ms,"lastCronError":health.last_cron_error},"inputConfig":{"model":model,"reasoningEffort":unavailable,"approvalPolicy":unavailable,"sandbox":unavailable,"mode":unavailable,"models":models}})
+}
+fn message_author(role: VisibleRole, owner_id: &str, agent_id: &str, owner_name: Option<&str>) -> Value {
+    match role {
+        VisibleRole::User => match owner_name {
+            Some(name) => json!({"kind":"user","actorId":owner_id,"displayName":name}),
+            None => json!({"kind":"user","actorId":owner_id}),
+        },
+        VisibleRole::Assistant => json!({"kind":"superagent","actorId":agent_id}),
+    }
 }
 async fn user<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static, D>(
     s: &App<S, A, D>,
@@ -404,7 +421,7 @@ async fn list<
     };
     let v: Vec<_> = channels
         .into_iter()
-        .filter_map(|c| s.configured.get(&t, &c.channel_id).map(metadata))
+        .filter_map(|c| s.configured.get(&t, &c.channel_id).map(|config| metadata(config, config.binding.principal == actor.owner_principal_id && config.binding.member_instance == actor.membership_instance)))
         .collect();
     response(StatusCode::OK, json!({"superagents":v}))
 }
@@ -426,7 +443,7 @@ async fn single<
     };
     response(
         StatusCode::OK,
-        json!({"superagent":s.configured.get(&t,&c).map(metadata)}),
+        json!({"superagent":s.configured.get(&t,&c).map(|config| metadata(config, config.binding.principal == actor.owner_principal_id && config.binding.member_instance == actor.membership_instance))}),
     )
 }
 async fn send<
@@ -514,7 +531,7 @@ async fn send<
     let key = key.to_owned();
     let result = tokio::task::spawn_blocking(move || {
         s.direct
-            .send(&rt, &actor, &binding, &key, &parsed.body, &consent)
+            .send(&rt, &actor, &binding, &key, &parsed.body, parsed.model_selection.as_deref(), &consent)
     })
     .await;
     match result {
@@ -557,6 +574,9 @@ async fn messages<
         Ok(x) => x,
         Err(e) => return e,
     };
+    let owner_name = s.bridge.sessions.own_display_name(&h, &actor.owner_principal_id).await;
+    let owner_id = actor.owner_principal_id.clone();
+    let agent_id = b.binding.agent.clone();
     let limit = query.limit.unwrap_or(50);
     if !(1..=100).contains(&limit) {
         return error(StatusCode::BAD_REQUEST, "invalidRequest");
@@ -604,7 +624,10 @@ async fn messages<
             } else {
                 None
             };
-            let messages=v.into_iter().map(|m|json!({"id":m.id,"runId":m.run_id,"role":match m.role {VisibleRole::User=>"user",VisibleRole::Assistant=>"assistant"},"body":m.body})).collect::<Vec<_>>();
+            let messages=v.into_iter().map(|m| {
+                let author = message_author(m.role, &owner_id, &agent_id, owner_name.as_deref());
+                json!({"id":m.id,"runId":m.run_id,"role":match m.role {VisibleRole::User=>"user",VisibleRole::Assistant=>"assistant"},"body":m.body,"author":author})
+            }).collect::<Vec<_>>();
             if latest {
                 response(
                     StatusCode::OK,
@@ -791,6 +814,12 @@ mod tests {
     use super::*;
     use pharos_server::{orchestration::Binding, superagent_surface::LiveAvailability};
     #[test]
+    fn message_author_never_attributes_the_owner_name_to_the_agent() {
+        assert_eq!(message_author(VisibleRole::User, "u", "a", Some("Alice")), json!({"kind":"user","actorId":"u","displayName":"Alice"}));
+        assert_eq!(message_author(VisibleRole::User, "u", "a", None), json!({"kind":"user","actorId":"u"}));
+        assert_eq!(message_author(VisibleRole::Assistant, "u", "a", Some("Alice")), json!({"kind":"superagent","actorId":"a"}));
+    }
+    #[test]
     fn context_percentage_uses_only_last_input_usage() {
         let usage = json!({"usage":{"inputTokens":25,"totalTokens":90}});
         assert_eq!(context_percent(Some(&usage), Some(100)), Some(25));
@@ -804,7 +833,9 @@ mod tests {
     fn metadata_observes_worker_lifetime_without_exposing_binding_secrets() {
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let live = LiveAvailability::with_cancel(cancel.clone());
-        let configured = ConfiguredAgent {
+        let mut configured = ConfiguredAgent {
+            model: None,
+            model_choices: vec![],
             availability: live.clone(),
             binding: Binding {
                 tenant: "tenant".into(),
@@ -821,7 +852,7 @@ mod tests {
                 human_input_max_wait_seconds: 86400,
             },
         };
-        let value = metadata(&configured);
+        let value = metadata(&configured, true);
         let mut legacy = value.clone();
         legacy.as_object_mut().unwrap().remove("inputConfig");
         assert_eq!(legacy, json!({"channelId":"channel","agentId":"agent","availability":"unknown", "schedulerHealth":{"progress":"unknown","lastProgressMs":null,"lastCronSuccessMs":null,"lastCronErrorMs":null,"lastCronError":null}}));
@@ -831,10 +862,20 @@ mod tests {
             assert!(value["inputConfig"][field]["current"].is_null());
         }
         live.set(Availability::Ready);
-        assert_eq!(metadata(&configured)["availability"], "ready");
+        assert_eq!(metadata(&configured, true)["availability"], "ready");
         cancel.store(true, std::sync::atomic::Ordering::SeqCst);
-        assert_eq!(metadata(&configured)["availability"], "unavailable");
-        let wire = metadata(&configured).to_string();
+        assert_eq!(metadata(&configured, true)["availability"], "unavailable");
+        let wire = metadata(&configured, true).to_string();
         assert!(!wire.contains("private"));
+        configured.model = Some("first".into());
+        configured.model_choices = vec![("opaque-first".into(), "first".into()), ("opaque-second".into(), "second".into())];
+        let owner = metadata(&configured, true);
+        assert_eq!(owner["inputConfig"]["model"]["current"], "first");
+        assert_eq!(owner["inputConfig"]["model"]["writable"], true);
+        assert_eq!(owner["inputConfig"]["models"].as_array().unwrap().len(), 2);
+        let other = metadata(&configured, false);
+        assert!(other["inputConfig"]["model"]["current"].is_null());
+        assert_eq!(other["inputConfig"]["model"]["writable"], false);
+        assert!(other["inputConfig"]["models"].as_array().unwrap().is_empty());
     }
 }

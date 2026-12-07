@@ -81,6 +81,9 @@ impl TerminalImages {
             providers: HashMap::new(),
         })
     }
+    pub(crate) fn supports_native(&self) -> bool {
+        !matches!(self.picker.protocol_type(), ProtocolType::Halfblocks)
+    }
     pub(crate) fn provider(
         &mut self,
         frame: &mut Frame<'_>,
@@ -88,7 +91,7 @@ impl TerminalImages {
         provider: Provider,
         placement: &str,
     ) -> bool {
-        if area.is_empty() {
+        if area.is_empty() || !self.supports_native() {
             return false;
         }
         let key = (provider, placement.to_owned());
@@ -188,25 +191,12 @@ mod tests {
     }
 
     #[test]
-    fn buffered_image_is_rendered_and_removed_on_next_frame() {
+    fn halfblocks_skip_small_provider_images() {
         use ratatui::{Terminal, backend::TestBackend};
         let mut terminal = Terminal::new(TestBackend::new(8, 3)).unwrap();
         let mut images = TerminalImages::buffered();
-        terminal
-            .draw(|frame| {
-                assert!(images.provider(frame, Rect::new(0, 0, 2, 1), Provider::Claude, "row-1"));
-            })
-            .unwrap();
-        let rendered = terminal.backend().buffer().clone();
-        assert!(rendered.content.iter().any(|cell| cell.symbol() != " "));
-        terminal.draw(|_| {}).unwrap();
-        assert!(
-            terminal
-                .backend()
-                .buffer()
-                .content
-                .iter()
-                .all(|cell| cell.symbol() == " ")
-        );
+        assert!(!images.supports_native());
+        terminal.draw(|frame| assert!(!images.provider(frame, Rect::new(0, 0, 2, 1), Provider::Claude, "row-1"))).unwrap();
+        assert!(terminal.backend().buffer().content.iter().all(|cell| cell.symbol() == " "));
     }
 }

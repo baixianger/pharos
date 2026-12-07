@@ -41,6 +41,8 @@ pub enum Availability {
 pub struct SendMessage {
     pub body: String,
     #[serde(default)]
+    pub model_selection: Option<String>,
+    #[serde(default)]
     pub consent: Option<PublicConsent>,
 }
 

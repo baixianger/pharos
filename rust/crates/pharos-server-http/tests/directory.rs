@@ -63,7 +63,7 @@ impl SessionAuthenticator for Sessions {
         if !["alice", "bob", "carol"].contains(&p) {
             return Err(ReadError::Unauthenticated);
         }
-        Ok(ServerPrincipal { id: p.into() })
+        Ok(ServerPrincipal { id: p.into(), display_name: None })
     }
 }
 fn actor(p: &str, m: &str) -> ChatActor {

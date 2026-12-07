@@ -189,3 +189,4 @@ fn print_usage() {
 }
 
 mod tui_stream;
+mod tui_session_stream;

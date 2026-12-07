@@ -35,12 +35,21 @@ impl ContextUsage {
     pub(crate) fn label(&self) -> String {
         match (self.used, self.window, self.ratio()) {
             (Some(used), Some(window), Some(ratio)) => format!(
-                "Context (last request) {used} / {window} · {:.0}%",
+                "Context {} / {} · {:.0}%",
+                compact(used), compact(window),
                 ratio * 100.0
             ),
             _ => "Context (last request) —".into(),
         }
     }
+    pub(crate) fn render_footer(&self, frame: &mut ratatui::Frame<'_>, area: ratatui::layout::Rect) {
+        frame.render_widget(ratatui::widgets::Paragraph::new(self.label()).style(crate::tui_style::muted()), area);
+    }
+}
+fn compact(n: u64) -> String {
+    let (d, suffix) = if n >= 1_000_000 { (1_000_000, "m") } else if n >= 1_000 { (1_000, "k") } else { return n.to_string() };
+    let tenths = n.saturating_mul(10) / d;
+    if tenths % 10 == 0 { format!("{}{}", tenths / 10, suffix) } else { format!("{}.{}{}", tenths / 10, tenths % 10, suffix) }
 }
 #[cfg(test)]
 mod tests {
@@ -77,4 +86,10 @@ mod tests {
             None
         );
     }
+    #[test]
+    fn footer_compacts_actual_observations() {
+        assert_eq!(ContextUsage::new(Some(1500), Some(200_000)).label(), "Context 1.5k / 200k · 1%");
+        assert!(ContextUsage::new(None, Some(1000)).label().ends_with("—"));
+    }
+
 }

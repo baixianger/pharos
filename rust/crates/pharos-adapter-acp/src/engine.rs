@@ -39,6 +39,7 @@ const MAX_PENDING_NOTIFICATIONS: usize = 1_024;
 
 struct Shared {
     native_commands: HashMap<String, Vec<pharos_protocol::session_config::NativeSessionCommand>>,
+    config_options: HashMap<String, (u64, Value)>,
     /// Completed JSON-RPC responses keyed by numeric id.
     responses: HashMap<u64, Result<Value, String>>,
     /// Assistant text accumulated per in-flight prompt id.
@@ -80,6 +81,7 @@ impl AcpStdio {
         let (child, stdout) = AcpChild::spawn(executable, args)?;
         let shared = Arc::new(Mutex::new(Shared {
             native_commands: HashMap::new(),
+            config_options: HashMap::new(),
             responses: HashMap::new(),
             assistant_text: HashMap::new(),
             parts: HashMap::new(),
@@ -402,6 +404,16 @@ fn handle_incoming(shared: &Arc<Mutex<Shared>>, cv: &Arc<Condvar>, message: Valu
     if let Some(method) = message.get("method").and_then(Value::as_str) {
         if method == "session/update" {
             update_native_commands(&mut state.native_commands, &message);
+            if let (Some(id), Some(update)) = (message.pointer("/params/sessionId").and_then(Value::as_str), message.pointer("/params/update")) {
+                if update.get("sessionUpdate").and_then(Value::as_str) == Some("config_option_update") {
+                    let generation = state.config_options.get(id).map_or(1, |(n, _)| n.saturating_add(1));
+                    if let Some(options) = update.get("configOptions").filter(|v| v.is_array()) {
+                        state.config_options.insert(id.to_owned(), (generation, options.clone()));
+                    } else {
+                        state.config_options.remove(id);
+                    }
+                }
+            }
             accumulate_update(&mut state, &message);
             // ACP surface state is carried by session/update only.
             capture(&mut state.surface_updates, &message);
@@ -617,6 +629,13 @@ impl AcpSessionAdapter {
     ) -> StartedSession {
         self.sessions.insert(vendor.clone(), vendor.clone());
         self.history.entry(vendor.clone()).or_default();
+        if let Some(options) = result.get("configOptions").filter(|v| v.is_array()) {
+            if let Some(transport) = self.transport.as_ref() {
+                if let Ok(mut state) = transport.shared.lock() {
+                    state.config_options.entry(vendor.clone()).or_insert((0, options.clone()));
+                }
+            }
+        }
         // Vendor surface hook: models/modes plus the workspace root we asked
         // for, when the vendor supplies one. The engine itself claims none.
         if let Some(extension) = self.extension.as_mut() {
@@ -670,7 +689,89 @@ impl AcpSessionAdapter {
 
 }
 
+/// Extract only a well-formed select explicitly identified by the agent.
+fn acp_config_select(options: &Value, category: &str) -> Option<(String, String, Vec<String>)> {
+    let entries = options.as_array()?;
+    if entries.len() > 128 { return None; }
+    let entry = entries.iter().find(|entry| entry.get("category").and_then(Value::as_str) == Some(category)
+        && entry.get("type").and_then(Value::as_str) == Some("select"))?;
+    let id = entry.get("id")?.as_str()?.to_owned();
+    let current = entry.get("currentValue")?.as_str()?.to_owned();
+    if id.is_empty() || id.len() > 128 || current.len() > 512 { return None; }
+    let mut values = Vec::new();
+    for item in entry.get("options")?.as_array()? {
+        if let Some(value) = item.get("value").and_then(Value::as_str) {
+            values.push(value.to_owned());
+        } else if let Some(group) = item.get("options").and_then(Value::as_array) {
+            for value in group { values.push(value.get("value")?.as_str()?.to_owned()); }
+        } else { return None; }
+        if values.len() > 256 { return None; }
+    }
+    if values.iter().any(|value| value.is_empty() || value.len() > 512) || !values.contains(&current) { return None; }
+    Some((id, current, values))
+}
+
 impl SessionAdapter for AcpSessionAdapter {
+    fn input_config(&mut self, session_id: &str) -> Result<Option<pharos_protocol::session_config::SessionInputConfig>, AdapterError> {
+        use pharos_protocol::session_config::{InputConfigField, InputModelOption, SessionInputConfig};
+        let vendor = self.vendor(session_id)?;
+        let busy = self.active.contains_key(session_id);
+        let state = self.transport()?.shared.lock().map_err(|_| AdapterError::new("acp lock poisoned"))?;
+        if state.reader_done { return Ok(None); }
+        let Some((_, options)) = state.config_options.get(&vendor) else { return Ok(None); };
+        let select = |category: &str| -> InputConfigField {
+            let entry = acp_config_select(options, category);
+            let (current, values) = entry.map(|(_, c, v)| (Some(c), v)).unwrap_or_default();
+            let writable = !values.is_empty() && !busy;
+            InputConfigField { current, pending: None, options: values, writable,
+                reason: if writable { None } else if busy { Some("sessionBusy".into()) } else { Some("notReportedByProvider".into()) }, scope: "session".into() }
+        };
+        let model = select("model");
+        let effort = select("thought_level");
+        let models = model.options.iter().map(|id| InputModelOption { id: id.clone(), reasoning_efforts: if model.current.as_ref() == Some(id) { effort.options.clone() } else { Vec::new() }, default_reasoning_effort: None }).collect();
+        let unknown = || InputConfigField { current: None, pending: None, options: Vec::new(), writable: false, reason: Some("notReportedByProvider".into()), scope: "session".into() };
+        Ok(Some(SessionInputConfig { supports_combined_model_and_effort: false, model, reasoning_effort: effort, approval_policy: unknown(), sandbox: unknown(), mode: unknown(), models }))
+    }
+
+    fn set_input_config(&mut self, session_id: &str, model: Option<&str>, effort: Option<&str>) -> Result<(), AdapterError> {
+        if model.is_some() && effort.is_some() {
+            return Err(AdapterError::new("ACP configuration options must be changed separately").with_code("unsupportedOperation").with_pre_send(true));
+        }
+        if self.active.contains_key(session_id) {
+            return Err(AdapterError::new("session is busy").with_code("unsupportedOperation").with_pre_send(true));
+        }
+        let (category, value) = match (model, effort) {
+            (Some(value), None) => ("model", value),
+            (None, Some(value)) => ("thought_level", value),
+            _ => return Err(AdapterError::new("no configuration option supplied").with_code("invalidRequest").with_pre_send(true)),
+        };
+        let vendor = self.vendor(session_id)?;
+        let (generation, config_id) = {
+            let state = self.transport()?.shared.lock().map_err(|_| AdapterError::new("acp lock poisoned"))?;
+            if state.reader_done { return Err(AdapterError::new("ACP connection is closed").with_code("unsupportedOperation").with_pre_send(true)); }
+            let (generation, options) = state.config_options.get(&vendor).ok_or_else(|| AdapterError::new("configuration unavailable").with_code("unsupportedOperation").with_pre_send(true))?;
+            let (id, _, values) = acp_config_select(options, category).ok_or_else(|| AdapterError::new("option unavailable").with_code("unsupportedOperation").with_pre_send(true))?;
+            if !values.iter().any(|entry| entry == value) { return Err(AdapterError::new("value not in current provider options").with_code("invalidRequest").with_pre_send(true)); }
+            (*generation, id)
+        };
+        let result = self.transport()?.request("session/set_config_option", json!({"sessionId":vendor,"configId":config_id,"value":value}));
+        let transport = self.transport()?;
+        let mut state = transport.shared.lock().map_err(|_| AdapterError::new("acp lock poisoned"))?;
+        match result {
+            Ok(result) => {
+                let Some(options) = result.get("configOptions").filter(|v| v.is_array()) else {
+                    state.config_options.remove(&vendor);
+                    return Err(AdapterError::new("provider did not return configuration state"));
+                };
+                if state.config_options.get(&vendor).is_some_and(|(current, _)| *current == generation) {
+                    state.config_options.insert(vendor, (generation.saturating_add(1), options.clone()));
+                }
+                Ok(())
+            }
+            Err(error) => { state.config_options.remove(&vendor); Err(error) }
+        }
+    }
+
     fn native_commands(&self, session_id: &str) -> Option<Vec<pharos_protocol::session_config::NativeSessionCommand>> {
         let vendor = self.sessions.get(session_id)?;
         let state = self.transport.as_ref()?.shared.lock().ok()?;
@@ -730,7 +831,7 @@ impl SessionAdapter for AcpSessionAdapter {
         // ACP agents accept client-supplied MCP servers and do not enumerate the
         // connected set back, so the request param is the only source.
         let mcp_servers = json!([]);
-        let result = self.transport()?.request(
+        let mut result = self.transport()?.request(
             "session/new",
             json!({"cwd": workspace_path.clone(), "mcpServers": mcp_servers.clone()}),
         )?;
@@ -744,10 +845,20 @@ impl SessionAdapter for AcpSessionAdapter {
             .as_deref()
             .filter(|model| !model.trim().is_empty())
         {
-            self.transport()?.request(
+            let (id, _, values) = result.get("configOptions").and_then(|options| acp_config_select(options, "model"))
+                .ok_or_else(|| AdapterError::new("provider did not advertise a model selector").with_code("unsupportedOperation"))?;
+            if !values.iter().any(|value| value == model) {
+                return Err(AdapterError::new("model not in current provider options").with_code("invalidRequest"));
+            }
+            let updated = self.transport().map_err(|error| error.with_pre_send(false))?.request(
                 "session/set_config_option",
-                json!({"sessionId":vendor,"configId":"model","value":model}),
-            )?;
+                json!({"sessionId":vendor,"configId":id,"value":model}),
+            ).map_err(|error| error.with_pre_send(false))?;
+            if let Some(options) = updated.get("configOptions").filter(|v| v.is_array()) {
+                result["configOptions"] = options.clone();
+            } else {
+                return Err(AdapterError::new("provider did not return configuration state"));
+            }
         }
         Ok(self.finish_session_registration(vendor, &workspace_path, &result, &mcp_servers))
     }
@@ -787,6 +898,9 @@ impl SessionAdapter for AcpSessionAdapter {
             "cwd": workspace_path.clone(),
             "mcpServers": mcp_servers.clone(),
         });
+        if let Ok(mut state) = self.transport()?.shared.lock() {
+            state.config_options.remove(&vendor_id);
+        }
         let mut attempt = self.resume_method_request(&params);
         let lost = attempt
             .as_ref()
@@ -1243,6 +1357,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn config_select_uses_advertised_id_and_refuses_invalid_catalogs() {
+        let catalog = json!([
+            {"id":"actual-model-id","category":"model","type":"select","currentValue":"a","options":[{"value":"a"},{"value":"b"}]},
+            {"id":"thinking","category":"thought_level","type":"select","currentValue":"low","options":[{"value":"low"},{"value":"high"}]}
+        ]);
+        assert_eq!(acp_config_select(&catalog, "model"), Some(("actual-model-id".into(), "a".into(), vec!["a".into(), "b".into()])));
+        assert_eq!(acp_config_select(&catalog, "thought_level").unwrap().2, vec!["low", "high"]);
+        assert!(acp_config_select(&json!([{"id":"m","category":"model","type":"select","currentValue":"missing","options":[{"value":"a"}]}]), "model").is_none());
+    }
+
+    #[test]
+    fn acp_combined_config_is_rejected_before_provider_dispatch() {
+        let mut adapter = AcpSessionAdapter {
+            executable: PathBuf::new(), args: Vec::new(), generic: true,
+            kind: AdapterKind::Acp, transport: None, sessions: HashMap::new(),
+            active: HashMap::new(), history: HashMap::new(), surface_ingest: Vec::new(), extension: None,
+        };
+        let error = adapter.set_input_config("session", Some("model"), Some("high")).unwrap_err();
+        assert_eq!(error.code.as_deref(), Some("unsupportedOperation"));
+        assert!(error.is_pre_send());
+    }
+
+    #[test]
     fn active_prompt_rejects_steer_without_overwriting_its_identity() {
         let mut adapter = AcpSessionAdapter {
             executable: PathBuf::new(),
@@ -1617,6 +1754,80 @@ mod native_command_catalog_tests {
         assert!(catalogs["a"].is_empty());
         update_native_commands(&mut catalogs, &frame("a", json!([{"name":"bad/name","description":"bad"}])));
         assert!(!catalogs.contains_key("a"));
+    }
+}
+
+#[cfg(all(test, unix))]
+mod config_roundtrip_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn advertised_config_roundtrip_refreshes_options_and_expires_on_disconnect() {
+        let root = std::env::temp_dir().join(format!("pharos-acp-config-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let executable = root.join("fake-acp.py");
+        let log = root.join("calls.jsonl");
+        std::fs::write(&executable, r##"#!/usr/bin/env python3
+import json,sys
+log=open(sys.argv[1], 'a', buffering=1)
+def catalog(model, effort):
+  values=['low','high'] if model=='a' else ['medium','max']
+  return [{'id':'native-model','category':'model','type':'select','currentValue':model,'options':[{'value':'a'},{'value':'b'}]}, {'id':'native-thinking','category':'thought_level','type':'select','currentValue':effort,'options':[{'value':x} for x in values]}]
+def out(v): print(json.dumps(v),flush=True)
+model='a'; effort='low'
+for line in sys.stdin:
+  m=json.loads(line); method=m.get('method'); mid=m.get('id'); p=m.get('params',{})
+  log.write(json.dumps(m)+'\n')
+  if mid is None: continue
+  if method=='initialize': result={'protocolVersion':1,'agentCapabilities':{},'agentInfo':{'name':'fake'},'authMethods':[]}
+  elif method=='session/new': result={'sessionId':'s','configOptions':catalog(model,effort)}
+  elif method=='session/set_config_option':
+    if p['configId']=='native-model': model=p['value']; effort='medium'
+    elif p['configId']=='native-thinking': effort=p['value']
+    else: raise Exception('wrong config id')
+    result={'configOptions':catalog(model,effort)}
+  else: result={}
+  out({'jsonrpc':'2.0','id':mid,'result':result})
+  if method=='session/set_config_option' and p['configId']=='native-model':
+    effort='max'
+    out({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':'s','update':{'sessionUpdate':'config_option_update','configOptions':catalog(model,effort)}}})
+"##).unwrap();
+        let mut permissions = std::fs::metadata(&executable).unwrap().permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(&executable, permissions).unwrap();
+        let mut adapter = AcpSessionAdapter::connect_generic(&executable, vec![log.display().to_string()]).unwrap();
+        let request = || StartSessionRequest { workspace_path: root.display().to_string(), model: None, mode: None };
+        let session = adapter.start_session(request()).unwrap().session_id;
+        let initial = adapter.input_config(&session).unwrap().unwrap();
+        assert_eq!(initial.model.current.as_deref(), Some("a"));
+        assert_eq!(initial.reasoning_effort.options, ["low", "high"]);
+        assert!(!initial.supports_combined_model_and_effort);
+        assert!(adapter.set_input_config(&session, Some("b"), Some("max")).unwrap_err().is_pre_send());
+        assert!(adapter.set_input_config(&session, Some("invalid"), None).unwrap_err().is_pre_send());
+        adapter.set_input_config(&session, Some("b"), None).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let current = adapter.input_config(&session).unwrap().unwrap();
+            if current.reasoning_effort.current.as_deref() == Some("max") {
+                assert_eq!(current.model.current.as_deref(), Some("b"));
+                assert_eq!(current.reasoning_effort.options, ["medium", "max"]);
+                break;
+            }
+            assert!(Instant::now() < deadline, "configuration notification was not observed");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        adapter.set_input_config(&session, None, Some("medium")).unwrap();
+        assert_eq!(adapter.input_config(&session).unwrap().unwrap().reasoning_effort.current.as_deref(), Some("medium"));
+        adapter.transport.as_mut().unwrap().close();
+        assert!(adapter.input_config(&session).unwrap().is_none());
+        let calls = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(calls.lines().filter(|line| line.contains("session/set_config_option")).count(), 2);
+        let mut rejected = AcpSessionAdapter::connect_generic(&executable, vec![log.display().to_string()]).unwrap();
+        let invalid = rejected.start_session(StartSessionRequest { model: Some("not-advertised".into()), ..request() }).unwrap_err();
+        assert!(!invalid.is_pre_send(), "session/new has already been accepted");
+        rejected.close();
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
 

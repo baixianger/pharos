@@ -18,7 +18,7 @@ pub(super) fn install(doc: &mut Value) {
         ),
         (
             "ServerSuperAgentInputConfig",
-            json!({"type":"object","required":["model","reasoningEffort","approvalPolicy","sandbox","mode","models"],"properties":{"models":{"type":"array","maxItems":0,"items":{"type":"object"}},"model":{"$ref":"#/components/schemas/ServerSuperAgentInputField"},"reasoningEffort":{"$ref":"#/components/schemas/ServerSuperAgentInputField"},"approvalPolicy":{"$ref":"#/components/schemas/ServerSuperAgentInputField"},"sandbox":{"$ref":"#/components/schemas/ServerSuperAgentInputField"},"mode":{"$ref":"#/components/schemas/ServerSuperAgentInputField"}}}),
+            json!({"type":"object","required":["model","reasoningEffort","approvalPolicy","sandbox","mode","models"],"properties":{"models":{"type":"array","maxItems":33,"items":{"type":"object","additionalProperties":false,"required":["id","name"],"properties":{"id":{"type":"string"},"name":{"type":"string"}}}},"model":{"$ref":"#/components/schemas/ServerSuperAgentInputField"},"reasoningEffort":{"$ref":"#/components/schemas/ServerSuperAgentInputField"},"approvalPolicy":{"$ref":"#/components/schemas/ServerSuperAgentInputField"},"sandbox":{"$ref":"#/components/schemas/ServerSuperAgentInputField"},"mode":{"$ref":"#/components/schemas/ServerSuperAgentInputField"}}}),
         ),
         (
             "ServerSuperAgentInputField",
@@ -30,7 +30,7 @@ pub(super) fn install(doc: &mut Value) {
         ),
         (
             "ServerSuperAgentSend",
-            json!({"type":"object","additionalProperties":false,"required":["body"],"properties":{"body":{"type":"string","description":"Nonblank and at most 16384 UTF-8 bytes; never log private message content."},"consent":{"oneOf":[{"type":"null"},{"$ref":"#/components/schemas/ServerSuperAgentConsent"}]}}}),
+            json!({"type":"object","additionalProperties":false,"required":["body"],"properties":{"body":{"type":"string","description":"Nonblank and at most 16384 UTF-8 bytes; never log private message content."},"modelSelection":{"type":"string","minLength":1,"maxLength":128},"consent":{"oneOf":[{"type":"null"},{"$ref":"#/components/schemas/ServerSuperAgentConsent"}]}}}),
         ),
         (
             "ServerSuperAgentAccepted",
@@ -38,7 +38,7 @@ pub(super) fn install(doc: &mut Value) {
         ),
         (
             "ServerSuperAgentMessage",
-            json!({"type":"object","required":["id","runId","role","body"],"properties":{"id":{"type":"string"},"runId":{"type":"string"},"role":{"enum":["user","assistant"]},"body":{"type":"string"}}}),
+            json!({"type":"object","required":["id","runId","role","body"],"properties":{"id":{"type":"string"},"runId":{"type":"string"},"role":{"enum":["user","assistant"]},"body":{"type":"string"},"author":{"type":"object","required":["kind","actorId"],"properties":{"kind":{"enum":["user","superagent"]},"actorId":{"type":"string"},"displayName":{"type":"string"}}}}}),
         ),
         (
             "ServerSuperAgentRun",

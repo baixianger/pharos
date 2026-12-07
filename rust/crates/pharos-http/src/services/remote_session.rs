@@ -188,6 +188,18 @@ impl SessionService for RemoteSessionMergedService {
                 let mut config = source.session_config(id).await?;
                 config.session_id =
                     prefix_remote_session_id(source.host_device_id(), &config.session_id);
+                // The peer contract forwards reads but does not yet forward
+                // configuration writes. Do not offer controls that will fail.
+                config.readonly = true;
+                if let Some(input) = config.input_config.as_mut() {
+                    for field in [&mut input.model, &mut input.reasoning_effort,
+                        &mut input.approval_policy, &mut input.sandbox, &mut input.mode] {
+                        if field.writable {
+                            field.writable = false;
+                            field.reason = Some("remoteConfigurationReadOnly".into());
+                        }
+                    }
+                }
                 Ok(config)
             }
             None => self.local.session_config(session_id).await,
@@ -770,6 +782,13 @@ mod tests {
         async fn session_config(&self, id: &str) -> Result<super::super::session::SessionConfigView, PharosApiError> {
             let mut view = super::super::session::SessionConfigView::unsupported(id);
             view.native_commands = Some(vec![pharos_protocol::session_config::NativeSessionCommand { name: "compact".into(), description: String::new(), input_hint: None }]);
+            let mut input = pharos_protocol::session_config::SessionInputConfig::unavailable("notReportedByProvider");
+            input.model.current = Some("model-a".into());
+            input.model.options = vec!["model-a".into(), "model-b".into()];
+            input.model.writable = true;
+            input.model.reason = None;
+            view.input_config = Some(input);
+            view.readonly = false;
             Ok(view)
         }
 
@@ -869,6 +888,12 @@ mod tests {
         let id = "peer:host-b:rs1";
         let config = service.session_config(id).await.unwrap();
         assert_eq!(config.session_id, id);
+        assert!(config.readonly);
+        let input = config.input_config.as_ref().unwrap();
+        assert_eq!(input.model.current.as_deref(), Some("model-a"));
+        assert!(!input.model.writable);
+        assert_eq!(input.model.reason.as_deref(), Some("remoteConfigurationReadOnly"));
+        assert_eq!(input.mode.reason.as_deref(), Some("notReportedByProvider"));
         assert_eq!(config.native_commands.unwrap()[0].name, "compact");
         let result = service.send_native_command(id, SendSessionMessageRequest { text: "/compact".into(), request_id: Some("req-1".into()) }).await;
         assert!(result.is_err());

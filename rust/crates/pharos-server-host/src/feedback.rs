@@ -2727,7 +2727,7 @@ mod tests {
                 if !["alice", "bob"].contains(&value) {
                     return Err(pharos_server_http::server_identity::ReadError::Unauthenticated);
                 }
-                Ok(pharos_api::identity::ServerPrincipal { id: value.into() })
+                Ok(pharos_api::identity::ServerPrincipal { id: value.into(), display_name: None })
             })
         }
     }

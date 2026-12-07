@@ -11,6 +11,7 @@ name = "pharos_adapter_agy"
 path = "src/lib.rs"
 
 [dependencies]
+pharos-adapter-acp.workspace = true
 pharos-agent-session.workspace = true
 pharos-api.workspace = true
 pharos-protocol.workspace = true

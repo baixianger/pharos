@@ -4661,6 +4661,7 @@ dependencies = [
 name = "pharos-adapter-agy"
 version = "0.1.0"
 dependencies = [
+ "pharos-adapter-acp",
  "pharos-agent-session",
  "pharos-api",
  "pharos-protocol",
@@ -4843,6 +4844,7 @@ dependencies = [
  "tokio",
  "tracing-subscriber",
  "tungstenite 0.26.2",
+ "unicode-segmentation",
  "ureq",
  "url",
  "uuid",

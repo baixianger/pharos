@@ -427,7 +427,7 @@ async fn real_model_dispatches_actual_node_and_human_reviews() {
     );
     let budget = RealModelBudget::new(6, verifier);
     let mut config = HostConfig::local_loopback(&origin).unwrap();
-    let binding = WorkerBinding {
+    let binding = WorkerBinding { allowed_models: Vec::new(),
         tenant: tenant.clone(),
         channel: channel.clone(),
         principal: owner.clone(),

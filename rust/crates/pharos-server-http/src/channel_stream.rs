@@ -229,6 +229,9 @@ async fn send<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 's
         Ok(v) => v,
         Err(_) => return err(StatusCode::BAD_REQUEST, "invalidRequest"),
     };
+    if !data.target_member_ids.is_empty() {
+        return err(StatusCode::NOT_IMPLEMENTED, "unsupportedOperation");
+    }
     if data.body.trim().is_empty() || data.body.len() > 16384 {
         return err(StatusCode::BAD_REQUEST, "invalidRequest");
     }

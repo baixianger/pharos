@@ -743,7 +743,7 @@ mod tests {
             if !["alice", "bob", "carol"].contains(&p) {
                 return Err(ReadError::Unauthenticated);
             }
-            Ok(ServerPrincipal { id: p.into() })
+            Ok(ServerPrincipal { id: p.into(), display_name: None })
         }
     }
 

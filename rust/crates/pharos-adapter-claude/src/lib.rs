@@ -52,6 +52,60 @@ fn claude_permission_mode(mode: Option<&str>) -> &'static str {
     }
 }
 
+// Project only native message blocks; match tool results to the exact call id.
+fn project_message(parts: &mut Vec<pharos_api::TurnPart>, message: &Value, user: bool) {
+    use pharos_api::{ToolCallStatus, TurnPart};
+    let content = &message["content"];
+    if user && let Some(text) = content.as_str() { parts.push(TurnPart::UserText { text: text.into() }); }
+    if let Some(blocks) = content.as_array() {
+        for block in blocks {
+            match block["type"].as_str() {
+                Some("text") => if let Some(text) = block["text"].as_str() {
+                    parts.push(if user { TurnPart::UserText { text: text.into() } } else { TurnPart::Text { text: text.into() } });
+                },
+                Some("thinking") if !user => if let Some(text) = block["thinking"].as_str() {
+                    parts.push(TurnPart::Reasoning { text: text.into(), summary: None });
+                },
+                Some("tool_use") if !user => if let (Some(id), Some(name)) = (block["id"].as_str(), block["name"].as_str()) {
+                    parts.push(TurnPart::ToolCall { call_id: id.into(), name: name.into(), status: ToolCallStatus::Preparing,
+                        input: block.get("input").map(Value::to_string), output: None, exit_code: None, diff: None, error: None, meta: None });
+                },
+                Some("tool_result") if user => if let Some(id) = block["tool_use_id"].as_str() {
+                    let output = match &block["content"] { Value::String(s) => Some(s.clone()), Value::Array(a) => {
+                        let lines: Vec<_> = a.iter().filter(|v| v["type"] == "text").filter_map(|v| v["text"].as_str()).collect();
+                        (!lines.is_empty()).then(|| lines.join("\n"))
+                    }, _ => None };
+                    if let Some(TurnPart::ToolCall { status, output: target, error, .. }) = parts.iter_mut().rev().find(|p| matches!(p, TurnPart::ToolCall { call_id, .. } if call_id == id)) {
+                        if block["is_error"] == true { *status = ToolCallStatus::Failed; *error = output; }
+                        else { *status = ToolCallStatus::Completed; *target = output; }
+                    }
+                },
+                _ => {}
+            }
+        }
+    }
+    if !user && let Some(usage) = message.get("usage").filter(|v| v.is_object()) {
+        let input = usage["input_tokens"].as_u64(); let output = usage["output_tokens"].as_u64();
+        let cached = usage["cache_read_input_tokens"].as_u64();
+        if input.is_some() || output.is_some() || cached.is_some() {
+            parts.push(TurnPart::Usage { input_tokens: input, output_tokens: output, cached_input_tokens: cached, reasoning_tokens: None, context_window: None, used_tokens: None, provider: None, model: message["model"].as_str().map(str::to_owned) });
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn native_blocks_keep_order_and_correlate_parallel_tool_results() {
+    use pharos_api::{ToolCallStatus, TurnPart};
+    let mut parts = Vec::new();
+    project_message(&mut parts, &json!({"content":[{"type":"thinking","thinking":"reason"},{"type":"tool_use","id":"a","name":"Read","input":{"path":"a"}},{"type":"tool_use","id":"b","name":"Bash","input":{}}],"usage":{"input_tokens":12,"output_tokens":3}}), false);
+    project_message(&mut parts, &json!({"content":[{"type":"tool_result","tool_use_id":"b","is_error":true,"content":"failed"},{"type":"tool_result","tool_use_id":"a","content":"ok"}]}), true);
+    assert!(matches!(&parts[0], TurnPart::Reasoning { text, .. } if text == "reason"));
+    assert!(matches!(&parts[1], TurnPart::ToolCall { call_id, status: ToolCallStatus::Completed, output: Some(output), .. } if call_id == "a" && output == "ok"));
+    assert!(matches!(&parts[2], TurnPart::ToolCall { call_id, status: ToolCallStatus::Failed, error: Some(error), .. } if call_id == "b" && error == "failed"));
+    assert!(matches!(&parts[3], TurnPart::Usage { input_tokens: Some(12), output_tokens: Some(3), context_window: None, .. }));
+}
+
 struct Shared {
     /// `control_request` frames awaiting a human answer.
     native_requests: VecDeque<Value>,
@@ -60,6 +114,7 @@ struct Shared {
     results: VecDeque<Value>,
     /// Assistant text accumulated for the current prompt.
     assistant_text: String,
+    parts: Vec<pharos_api::TurnPart>,
     /// Latest Claude CLI `session_id` captured from init/system/reset/result frames.
     native_session_id: Option<String>,
     native_commands: Option<Vec<NativeSessionCommand>>,
@@ -140,6 +195,7 @@ impl ClaudeProcess {
             withdrawn: Vec::new(),
             results: VecDeque::new(),
             assistant_text: String::new(),
+            parts: Vec::new(),
             native_session_id: resume_session_id
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
@@ -246,6 +302,7 @@ impl ClaudeProcess {
                     let mut result = result;
                     if let Some(object) = result.as_object_mut() {
                         object.insert("__assistantText".into(), Value::String(text));
+                        object.insert("__parts".into(), serde_json::to_value(std::mem::take(&mut state.parts)).unwrap_or_default());
                     }
                     return Ok(result);
                 }
@@ -365,6 +422,7 @@ fn handle_incoming(shared: &Arc<Mutex<Shared>>, cv: &Arc<Condvar>, message: Valu
             }
             if msg_type == "conversation_reset" {
                 state.assistant_text.clear();
+                state.parts.clear();
             }
             cv.notify_all();
         }
@@ -403,7 +461,15 @@ fn handle_incoming(shared: &Arc<Mutex<Shared>>, cv: &Arc<Condvar>, message: Valu
             }
             cv.notify_all();
         }
+        "user" => {
+            if let Some(blocks) = message.pointer("/message/content").and_then(Value::as_array) {
+                let results: Vec<_> = blocks.iter().filter(|v| v["type"] == "tool_result").cloned().collect();
+                project_message(&mut state.parts, &json!({"content":results}), true);
+            }
+            cv.notify_all();
+        }
         "assistant" => {
+            project_message(&mut state.parts, &message["message"], false);
             if let Some(text) = message
                 .pointer("/message/content")
                 .and_then(Value::as_array)
@@ -813,7 +879,7 @@ impl SessionAdapter for ClaudeCliAdapter {
                 assistant_text
             },
             vendor_error,
-            parts: Vec::new(),
+            parts: result.get("__parts").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default(),
         };
         self.active.remove(session_id);
         self.sync_native_id(session_id);

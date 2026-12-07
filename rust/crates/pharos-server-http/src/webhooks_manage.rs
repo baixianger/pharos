@@ -986,6 +986,7 @@ mod tests {
                 .ok_or(ReadError::Unauthenticated)?;
             Ok(ServerPrincipal {
                 id: token.to_owned(),
+                display_name: None,
             })
         }
     }

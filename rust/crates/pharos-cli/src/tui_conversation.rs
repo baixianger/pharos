@@ -18,22 +18,146 @@ enum TranscriptKind {
     Chat,
     Coding,
 }
+#[derive(Clone)]
 struct Block {
     id: String,
     title: String,
     body: String,
     fold: bool,
     human: bool,
+    author: Option<AuthorRef>,
+    tool_details: Option<Value>,
 }
-#[derive(Default)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub(crate) struct TranscriptState {
     expanded: HashSet<String>,
     all: bool,
 }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct AuthorRef { pub(crate) actor_id: String, pub(crate) kind: String }
 pub(crate) struct RenderedTranscript {
     pub text: Text<'static>,
     pub line_count: usize,
     hits: Vec<(usize, usize, String)>,
+    authors: Vec<(usize, usize, AuthorRef)>,
+}
+
+/// Build lightweight text metadata while borrowing cached span strings.
+/// The result cannot outlive `source` and preserves all alignment and styles.
+pub(crate) fn borrow_text<'a>(source: &'a Text<'_>) -> Text<'a> {
+    Text {
+        alignment: source.alignment,
+        style: source.style,
+        lines: source.lines.iter().map(|line| Line {
+            style: line.style,
+            alignment: line.alignment,
+            spans: line.spans.iter().map(|span| Span::styled(span.content.as_ref(), span.style)).collect(),
+        }).collect(),
+    }
+}
+
+/// Derived from active palette; changes when settings preview/save changes it.
+pub(crate) fn theme_key() -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    format!("{:?}{:?}{:?}{:?}{:?}{:?}{:?}", crate::tui_style::base(), crate::tui_style::accent(), crate::tui_style::muted(), crate::tui_style::reasoning(), crate::tui_style::code(), crate::tui_style::user(), crate::tui_style::error()).hash(&mut hash);
+    hash.finish()
+}
+
+/// A single-scope cache: callers replace on source revision and clear on loss
+/// of authority. It never keeps old Sessions or old tenant data after clear.
+#[derive(Default)]
+pub(crate) struct TranscriptCache {
+    transcript: Option<Transcript>,
+    layout: Option<RenderedTranscript>,
+    key: Option<(u16, u64, TranscriptState)>,
+    blocks: Vec<Option<(u16, u64, bool, RenderedTranscript)>>,
+    turn_segments: Option<Vec<TurnSegment>>,
+}
+struct TurnSegment { id: String, len: usize, revision: Option<u64>, snapshot: Option<Value> }
+impl TranscriptCache {
+    pub(crate) fn clear(&mut self) { self.transcript = None; self.layout = None; self.key = None; self.blocks.clear(); self.turn_segments = None; }
+    pub(crate) fn replace_turns(&mut self, rows: &[Value]) -> Result<(), String> {
+        self.clear();
+        let mut ids = HashSet::new();
+        let valid = rows.len() <= 10_000 && rows.iter().all(|row| row.get("turnId").and_then(Value::as_str).filter(|id| !id.is_empty()).is_some_and(|id| ids.insert(id.to_owned())));
+        if !valid { self.transcript = Some(Transcript::from_turn_rows(rows)?); return Ok(()); }
+        let mut segments = Vec::with_capacity(rows.len());
+        let mut all = Transcript::default(); all.kind = TranscriptKind::Coding;
+        for row in rows {
+            let mut one = Transcript::from_turn_rows(std::slice::from_ref(row))?;
+            segments.push(TurnSegment { id: field(row, "turnId").to_owned(), len: one.blocks.len(), revision: None, snapshot: None });
+            all.blocks.append(&mut one.blocks);
+        }
+        self.transcript = Some(all); self.turn_segments = Some(segments); Ok(())
+    }
+    /// Update one stable turn in place. False asks caller for a full batch
+    /// replacement (ambiguous/missing IDs, unsupported state, or bounds).
+    pub(crate) fn upsert_turn(&mut self, turn: &Value, revision: u64) -> Result<bool, String> {
+        let id = field(turn, "turnId");
+        if id.is_empty() { return Ok(false); }
+        let Some(segments) = self.turn_segments.as_mut() else { return Ok(false); };
+        let Some(transcript) = self.transcript.as_mut() else { return Ok(false); };
+        let index = segments.iter().position(|segment| segment.id == id);
+        if index.is_none() && segments.len() >= 10_000 { return Ok(false); }
+        if let Some(i) = index {
+            if let Some(old) = segments[i].revision {
+                if revision < old { return Ok(true); }
+                if revision == old {
+                    return if segments[i].snapshot.as_ref() == Some(turn) { Ok(true) } else { Err("Conflicting turn revision".into()) };
+                }
+            }
+        }
+        let mut replacement = Transcript::from_turn_rows(std::slice::from_ref(turn))?;
+        let i = index.unwrap_or(segments.len());
+        let start = segments.iter().take(i).map(|segment| segment.len).sum::<usize>();
+        let old_len = index.map(|_| segments[i].len).unwrap_or(0);
+        let new_len = replacement.blocks.len();
+        transcript.blocks.splice(start..start+old_len, replacement.blocks.drain(..));
+        // If a layout exists, preserve every unaffected block's cached result.
+        if !self.blocks.is_empty() {
+            self.blocks.splice(start..start+old_len, std::iter::repeat_with(|| None).take(new_len));
+        }
+        if transcript.blocks.len() > 10_000 { self.blocks.clear(); }
+        if index.is_some() { segments[i].len = new_len; segments[i].revision = Some(revision); segments[i].snapshot = Some(turn.clone()); }
+        else { segments.push(TurnSegment { id: id.to_owned(), len: new_len, revision: Some(revision), snapshot: Some(turn.clone()) }); }
+        self.layout = None; self.key = None;
+        Ok(true)
+    }
+    pub(crate) fn replace_messages(&mut self, rows: &[Value]) -> Result<(), String> {
+        self.clear(); self.transcript = Some(Transcript::from_message_rows(rows)?); Ok(())
+    }
+    pub(crate) fn render(&mut self, state: &TranscriptState, width: u16, theme_key: u64) -> Option<&RenderedTranscript> {
+        let key = (width, theme_key, state.clone());
+        if self.key.as_ref() != Some(&key) {
+            self.layout = self.transcript.as_ref().map(|t| {
+                // Bound cache metadata; large unusual transcripts fall back to a
+                // single layout instead of accumulating an unbounded index.
+                if t.blocks.len() > 10_000 { return t.render(state, width); }
+                self.blocks.resize_with(t.blocks.len(), || None);
+                let mut lines = Vec::new(); let mut hits = Vec::new(); let mut authors = Vec::new();
+                let mut visual = 0usize; let mut prior_collapsed = false;
+                for (i, block) in t.blocks.iter().enumerate() {
+                    let open = block.fold && state.open(&block.id);
+                    let collapsed = block.fold && !open;
+                    if !lines.is_empty() && !(collapsed && prior_collapsed) { lines.push(Line::default()); visual += 1; }
+                    let refresh = self.blocks[i].as_ref().is_none_or(|(w, theme, was_open, _)| *w != width || *theme != theme_key || *was_open != open);
+                    if refresh {
+                        let one = Transcript { blocks: vec![block.clone()], kind: t.kind };
+                        self.blocks[i] = Some((width, theme_key, open, one.render(state, width)));
+                    }
+                    let rendered = &self.blocks[i].as_ref().expect("cached block").3;
+                    hits.extend(rendered.hits.iter().map(|(a,b,id)| (a+visual,b+visual,id.clone())));
+                    authors.extend(rendered.authors.iter().map(|(a,b,author)| (a+visual,b+visual,author.clone())));
+                    lines.extend(rendered.text.lines.iter().cloned());
+                    visual += rendered.line_count; prior_collapsed = collapsed;
+                }
+                RenderedTranscript { text: Text::from(lines), line_count: visual, hits, authors }
+            });
+            self.key = Some(key);
+        }
+        self.layout.as_ref()
+    }
 }
 
 impl TranscriptState {
@@ -46,6 +170,9 @@ impl TranscriptState {
     }
 }
 impl RenderedTranscript {
+    pub(crate) fn author_at(&self, visual_row: usize) -> Option<AuthorRef> {
+        self.authors.iter().find(|(a,b,_)| visual_row >= *a && visual_row < *b).map(|(_,_,author)| author.clone())
+    }
     pub(crate) fn toggle_at(&self, visual_row: usize, state: &mut TranscriptState) -> bool {
         if let Some((_, _, id)) = self
             .hits
@@ -117,8 +244,8 @@ fn author_title(message: &Value) -> String {
     .map(|name| clean(name).split_whitespace().collect::<Vec<_>>().join(" "))
     .filter(|name| !name.is_empty());
     let is_agent = matches!(role, "assistant" | "agent")
-        || matches!(kind, "agent" | "assistant" | "superAgent" | "super_agent");
-    let fallback = if matches!(kind, "superAgent" | "super_agent") {
+        || matches!(kind, "agent" | "assistant" | "superAgent" | "super_agent" | "superagent");
+    let fallback = if matches!(kind, "superAgent" | "super_agent" | "superagent") {
         "Super Agent"
     } else if is_agent {
         "Agent"
@@ -127,6 +254,31 @@ fn author_title(message: &Value) -> String {
     };
     name.unwrap_or_else(|| fallback.to_owned())
 }
+/// Format tool details only after the user expands the block.
+fn tool_details(p: &Value) -> String {
+    let mut details = String::new();
+    for k in ["input", "output", "diff", "error", "exitCode"] {
+        if let Some(v) = p.get(k).filter(|v| !v.is_null()) {
+            let s = v
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| v.to_string());
+            let label = match k {
+                "input" => "Input",
+                "output" => "Output",
+                "diff" => "Changes",
+                "error" => "Error",
+                "exitCode" => "Exit code",
+                _ => k,
+            };
+            if !details.is_empty() {
+                details.push('\n');
+            }
+            details.push_str(&format!("{label}:\n{s}\n"));
+        }
+    }
+    clean(&details)
+}
 fn add(blocks: &mut Vec<Block>, id: String, title: &str, body: &str, fold: bool) {
     blocks.push(Block {
         id,
@@ -134,6 +286,8 @@ fn add(blocks: &mut Vec<Block>, id: String, title: &str, body: &str, fold: bool)
         body: clean(body),
         fold,
         human: false,
+        author: None,
+        tool_details: None,
     });
 }
 impl Transcript {
@@ -173,27 +327,6 @@ impl Transcript {
                             );
                         }
                         "toolCall" => {
-                            let mut details = String::new();
-                            for k in ["input", "output", "diff", "error", "exitCode"] {
-                                if let Some(v) = p.get(k).filter(|v| !v.is_null()) {
-                                    let s = v
-                                        .as_str()
-                                        .map(str::to_owned)
-                                        .unwrap_or_else(|| v.to_string());
-                                    let label = match k {
-                                        "input" => "Input",
-                                        "output" => "Output",
-                                        "diff" => "Changes",
-                                        "error" => "Error",
-                                        "exitCode" => "Exit code",
-                                        _ => k,
-                                    };
-                                    if !details.is_empty() {
-                                        details.push('\n');
-                                    }
-                                    details.push_str(&format!("{label}:\n{s}\n"));
-                                }
-                            }
                             let name = field(p, "name");
                             let name = if name.is_empty() { "Tool" } else { name };
                             let status = match field(p, "status") {
@@ -206,7 +339,8 @@ impl Transcript {
                             };
                             let title =
                                 status.map_or_else(|| name.to_owned(), |s| format!("{name} · {s}"));
-                            add(&mut blocks, key, &title, &details, true);
+                            add(&mut blocks, key, &title, "", true);
+                            blocks.last_mut().expect("tool block").tool_details = Some(p.clone());
                         }
                         "error" => add(&mut blocks, key, "Error", field(p, "message"), false),
                         _ => {
@@ -248,6 +382,8 @@ impl Transcript {
                 let author = m.get("author").unwrap_or(&Value::Null);
                 let role = field(m, "role");
                 let kind = field(author, "kind");
+                let actor_id = field(author, "actorId");
+                if !actor_id.is_empty() && !kind.is_empty() { blocks.last_mut().unwrap().author = Some(AuthorRef { actor_id: actor_id.to_owned(), kind: kind.to_owned() }); }
                 blocks.last_mut().unwrap().human =
                     matches!(role, "user" | "human") || matches!(kind, "user" | "human");
             }
@@ -260,9 +396,12 @@ impl Transcript {
     pub(crate) fn render(&self, state: &TranscriptState, width: u16) -> RenderedTranscript {
         let mut lines = Vec::new();
         let mut hits = Vec::new();
+        let mut authors = Vec::new();
         let mut visual = 0;
+        let mut prior_collapsed = false;
         for b in &self.blocks {
-            if !lines.is_empty() {
+            let collapsed = b.fold && !state.open(&b.id);
+            if !lines.is_empty() && !(collapsed && prior_collapsed) {
                 lines.push(Line::default());
                 visual += 1;
             }
@@ -323,12 +462,14 @@ impl Transcript {
                 if b.fold {
                     hits.push((visual, visual + n, b.id.clone()));
                 }
+                if let Some(author) = &b.author { authors.push((visual, visual + n, author.clone())); }
                 visual += n;
                 lines.push(head);
             }
             if !b.fold || state.open(&b.id) {
                 let mut body = if b.fold {
-                    b.body
+                    let details = b.tool_details.as_ref().map(tool_details);
+                    details.as_deref().unwrap_or(&b.body)
                         .lines()
                         .map(|line| Line::raw(line.to_owned()))
                         .collect::<Vec<_>>()
@@ -351,11 +492,13 @@ impl Transcript {
                 visual += n;
                 lines.extend(body);
             }
+            prior_collapsed = collapsed;
         }
         RenderedTranscript {
             text: Text::from(lines),
             line_count: visual,
             hits,
+            authors,
         }
     }
 }
@@ -639,8 +782,8 @@ mod tests {
         let collapsed = transcript.render(&state, 100);
         assert!(!collapsed.hits.is_empty());
         let first = &collapsed.hits[0];
-        let body = &transcript.blocks.iter().find(|b| b.id == first.2).unwrap().body;
-        assert!(!body.is_empty(), "real tool has no expandable details");
+        let block = transcript.blocks.iter().find(|b| b.id == first.2).unwrap();
+        assert!(block.tool_details.as_ref().is_some_and(|p| !tool_details(p).is_empty()) || !block.body.is_empty(), "real tool has no expandable details");
         assert!(collapsed.toggle_at(first.0, &mut state));
         let expanded = transcript.render(&state, 100);
         assert!(expanded.line_count > collapsed.line_count);
@@ -906,4 +1049,71 @@ mod tests {
         assert!(visible.contains("red"));
         assert!(!visible.contains("[31m"));
     }
+    #[test]
+    fn authors_only_match_structured_header_rows() {
+        let t=Transcript::from_messages(&json!([{"author":{"actorId":"agent-1","kind":"agent"},"body":"hello"},{"body":"agent-2"}])).unwrap();
+        let r=t.render(&TranscriptState::default(),40);
+        assert_eq!(r.author_at(0),Some(AuthorRef{actor_id:"agent-1".into(),kind:"agent".into()}));
+        assert_eq!(r.author_at(1),None);
+        assert!(r.authors.len()==1);
+    }
+    #[test]
+    fn collapsed_tools_have_adjacent_headers_and_accurate_hits() {
+        let mut blocks=Vec::new();add(&mut blocks,"1".into(),"Tool one","details",true);add(&mut blocks,"2".into(),"Tool two","details",true);
+        let t=Transcript{blocks,kind:TranscriptKind::Coding};let mut state=TranscriptState::default();let r=t.render(&state,40);
+        assert_eq!(r.line_count,2);assert_eq!(r.hits[0].0,0);assert_eq!(r.hits[1].0,1);assert!(r.toggle_at(1,&mut state));
+        let expanded=t.render(&state,40);assert!(expanded.line_count>2);
+    }
+
+    #[test]
+    fn cache_tracks_fold_width_theme_and_clears_private_data() {
+        let rows = json!([{ "turnId":"x", "parts":[{"type":"toolCall","callId":"a","name":"edit","output":"private"},{"type":"toolCall","callId":"b","name":"run","output":"two"}]}]);
+        let mut cache=TranscriptCache::default(); cache.replace_turns(rows.as_array().unwrap()).unwrap();
+        let mut state=TranscriptState::default();
+        let first=cache.render(&state,40,1).unwrap();assert_eq!(first.line_count,2);assert_eq!(first.hits[1].0,1);
+        assert!(first.toggle_at(0,&mut state));
+        let expanded=cache.render(&state,40,1).unwrap();assert!(expanded.line_count>2);
+        let first_block=&cache.blocks[0].as_ref().unwrap().3 as *const _;
+        let second_block=&cache.blocks[1].as_ref().unwrap().3 as *const _;
+        cache.render(&state,40,1);assert_eq!(first_block,&cache.blocks[0].as_ref().unwrap().3 as *const _);assert_eq!(second_block,&cache.blocks[1].as_ref().unwrap().3 as *const _);
+        cache.render(&state,20,2);assert_eq!(cache.key.as_ref().unwrap().0,20);
+        cache.clear();assert!(cache.render(&state,20,2).is_none());assert!(cache.blocks.is_empty());
+        cache.replace_messages(&[json!({"body":"new","author":{"actorId":"id","kind":"human"}})]).unwrap();assert!(cache.render(&state,20,2).unwrap().author_at(0).is_some());
+    }
+
+    #[test]
+    fn borrowed_text_preserves_styles_alignment_and_storage() {
+        use ratatui::{buffer::Buffer, layout::{Alignment, Rect}, style::Color, widgets::Widget};
+        let source = Text { alignment: Some(Alignment::Center), style: Style::default().fg(Color::Green), lines: vec![Line { alignment: Some(Alignment::Right), style: Style::default().bg(Color::Blue), spans: vec![Span::styled(String::from("中文 emoji 👩‍💻"), Style::default().fg(Color::Red))] }] };
+        let borrowed = borrow_text(&source);
+        assert_eq!(source, borrowed);
+        assert_eq!(source.lines[0].spans[0].content.as_ptr(), borrowed.lines[0].spans[0].content.as_ptr());
+        assert!(matches!(borrowed.lines[0].spans[0].content, std::borrow::Cow::Borrowed(_)));
+        let area=Rect::new(0,0,20,3); let mut a=Buffer::empty(area); let mut b=Buffer::empty(area);
+        Paragraph::new(source.clone()).wrap(Wrap { trim:false }).render(area,&mut a);
+        Paragraph::new(borrowed).wrap(Wrap { trim:false }).render(area,&mut b);
+        assert_eq!(a,b);
+    }
+
+    #[test]
+    fn incremental_turn_replaces_once_and_preserves_other_blocks() {
+        let rows=vec![json!({"turnId":"one","parts":[{"type":"toolCall","callId":"a","name":"first","output":"old"}]}),json!({"turnId":"two","parts":[{"type":"toolCall","callId":"b","name":"second","output":"kept"}]})];
+        let mut cache=TranscriptCache::default(); cache.replace_turns(&rows).unwrap();
+        let mut state=TranscriptState::default();let before=cache.render(&state,40,1).unwrap();assert_eq!(before.hits.len(),2);assert!(before.toggle_at(before.hits[1].0,&mut state));
+        cache.render(&state,40,1); let old_key=cache.blocks[1].as_ref().unwrap().3.hits[0].2.clone();
+        let update=json!({"turnId":"one","parts":[{"type":"text","text":"new"}]});
+        assert!(cache.upsert_turn(&update,1).unwrap());assert_eq!(cache.turn_segments.as_ref().unwrap().len(),2);
+        assert_eq!(cache.blocks[1].as_ref().unwrap().3.hits[0].2,old_key);
+        let rendered=cache.render(&state,40,1).unwrap();assert_eq!(rendered.hits.len(),1);assert!(rendered.text.lines.iter().any(|line|line.to_string().contains("new")));
+        assert!(cache.upsert_turn(&update,1).unwrap());
+        assert!(cache.upsert_turn(&json!({"turnId":"one","parts":[{"type":"text","text":"stale"}]}),1).is_err());
+        assert!(cache.render(&state,40,1).unwrap().text.lines.iter().all(|line|!line.to_string().contains("stale")));
+        assert!(cache.upsert_turn(&json!({"turnId":"three","parts":[{"type":"text","text":"last"}]}),2).unwrap());assert_eq!(cache.turn_segments.as_ref().unwrap().len(),3);
+        cache.clear();assert!(!cache.upsert_turn(&update,3).unwrap());
+    }
+    #[test]
+    fn incremental_rejects_ambiguous_snapshot() {
+        let mut c=TranscriptCache::default();let row=json!({"turnId":"same","parts":[]});c.replace_turns(&[row.clone(),row.clone()]).unwrap();assert!(!c.upsert_turn(&row,1).unwrap());
+    }
+
 }

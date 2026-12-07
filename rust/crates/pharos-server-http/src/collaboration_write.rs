@@ -282,7 +282,14 @@ async fn message(
     let value=match body(&headers,payload).await {Ok(v)=>v,Err(e)=>return e};
     let Some(text)=text(&value,"body") else {return err(StatusCode::BAD_REQUEST,"invalidRequest")};
     let reply=match value.get("replyToMessageId") {None|Some(Value::Null)=>None,Some(Value::String(x)) if !x.is_empty()&&x.len()<=256&&!x.chars().any(char::is_control)=>Some(x.as_str()),_=>return err(StatusCode::BAD_REQUEST,"invalidRequest")};
-    if value.as_object().is_none_or(|o|o.keys().any(|k|k!="body"&&k!="replyToMessageId")){return err(StatusCode::BAD_REQUEST,"invalidRequest")}
+    if value.as_object().is_none_or(|o|o.keys().any(|k|k!="body"&&k!="replyToMessageId"&&k!="targetMemberIds")){return err(StatusCode::BAD_REQUEST,"invalidRequest")}
+    match value.get("targetMemberIds") {
+        None => (),
+        Some(Value::Array(ids)) if ids.iter().all(Value::is_string) => {
+            if !ids.is_empty() { return err(StatusCode::NOT_IMPLEMENTED,"unsupportedOperation"); }
+        }
+        _ => return err(StatusCode::BAD_REQUEST,"invalidRequest"),
+    }
     match target.message(key, &thread, text, reply).await {
         Ok(value) => success(value),
         Err(e) => e,

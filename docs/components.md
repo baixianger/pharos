@@ -11,6 +11,12 @@ summary: Core components track implementation ownership and scoped acceptance; P
 |---|---|---|---|
 | Shared ACP engine | `rust/crates/pharos-adapter-acp` (`AcpChild`, `engine`, `extension`, diff/projection) used by Cursor ACP | Isolated stdio framing and two mock children; engine contract tests (initialize/load rejection, resume, reconnect and retired-permission fencing, HITL forms, native command catalogs, turn ordering); Cursor wrapper contract tests | Engine, RPC correlation, prompts, timeouts and interaction ownership now live in ACP with their existing tests; Cursor keeps a thin wrapper, its surface mapper/manifest and its two vendor methods through `AcpSurfaceExtension`. A generic engine advertises no Cursor surface. Generic/OpenCode construction switch and Node wiring are the next slice; AGY remains independent. Not a released generic ACP provider. |
 
+## Session execution data contract (development)
+
+| Component | Implementation | Decision | Regression checks | Status |
+| --- | --- | --- | --- | --- |
+| Canonical Session execution | `pharos-api::CanonicalTurn` / `TurnPart`; provider adapters, Node history API and client renderers; [contract](providers/session-event-model.md) | **keep** provider identity and scoped source/owner authority; clients reconcile running snapshots and receipts | Provider projection unit tests, bounded history/source tests, Node-to-client real-provider acceptance | **unverified** current complete five-provider Node/API/Web/TUI path; individual offline tests do not establish deployment or provider-wide runtime acceptance |
+
 ## Provider module isolation (development, 2026-12-07)
 
 All Session consumers use `pharos-agent-session::SessionAdapter`. Node assembles configured instances; one provider implementation can serve Session, Channel/Thread dispatch and Super Agent interaction without copying its protocol into each consumer. These modules ship together in the Node/CLI release; there is no dynamic-library ABI or independent plugin updater.

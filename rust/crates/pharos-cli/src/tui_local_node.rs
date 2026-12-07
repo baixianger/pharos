@@ -66,6 +66,7 @@ impl LocalNode {
         ]);
         Ok(Self { options })
     }
+    pub(crate) fn stream_token_file(&self) -> PathBuf { PathBuf::from(&self.options["--owner-token-file"]) }
     fn get(&self, parts: &[&str]) -> Result<Value, String> {
         let path = parts.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         crate::owner_api::request("GET", &path, json!({}), &self.options).map_err(|(_, e)| e)

@@ -40,6 +40,7 @@ async fn send(State(s):State<Arc<App>>,Path((tenant,ch)):Path<(String,String)>,h
     if h.get(header::CONTENT_TYPE).and_then(|v|v.to_str().ok()).and_then(|v|v.split(';').next()).map(str::trim)!=Some("application/json"){return error(StatusCode::BAD_REQUEST,"invalidRequest")}
     let bytes=match to_bytes(body,17000).await{Ok(x)=>x,Err(_)=>return error(StatusCode::BAD_REQUEST,"invalidRequest")};
     let data:pharos_api::channel_stream::SendChannelMessage=match serde_json::from_slice(&bytes){Ok(x)=>x,Err(_)=>return error(StatusCode::BAD_REQUEST,"invalidRequest")};
+    if !data.target_member_ids.is_empty(){return error(StatusCode::NOT_IMPLEMENTED,"unsupportedOperation")}
     if data.body.trim().is_empty()||data.body.len()>16384{return error(StatusCode::BAD_REQUEST,"invalidRequest")}
     match scope.pg_channel_reply(&ch,&data.body,&k,data.reply_to_message_id.as_deref()).await{Ok(x)=>{let names=scope.message_author_names(&[x.id.clone()]).await.unwrap_or_default();let name=names.get(&x.id);response(StatusCode::OK,message(x,name))},Err(e)=>failure(e)}
 }

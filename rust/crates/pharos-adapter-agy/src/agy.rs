@@ -208,7 +208,7 @@ impl AgySessionAdapter {
                             raw_status: terminal.stop_reason,
                             assistant_text: terminal.assistant_text,
                             vendor_error: terminal.error,
-                            parts: Vec::new(),
+                            parts: terminal.parts,
                         };
                         self.active_turns.remove(session_id);
                         self.push_history(session_id, outcome);
@@ -457,7 +457,7 @@ impl SessionAdapter for AgySessionAdapter {
             raw_status: terminal.stop_reason,
             assistant_text: terminal.assistant_text,
             vendor_error: terminal.error,
-            parts: Vec::new(),
+            parts: terminal.parts,
         };
         self.active_turns.remove(session_id);
         self.push_history(session_id, outcome.clone());
@@ -478,6 +478,14 @@ impl SessionAdapter for AgySessionAdapter {
             .get(session_id)
             .cloned()
             .unwrap_or_default())
+    }
+
+    fn peek_turn(&mut self, session_id: &str) -> Option<TurnOutcome> {
+        let active = self.active_turns.get(session_id)?;
+        let (assistant_text, parts) = self.transport.peek_prompt(active.request_id)?;
+        if parts.is_empty() { return None; }
+        Some(TurnOutcome { turn_id: active.turn_id.clone(), status: TurnStatus::InProgress,
+            raw_status: "inProgress".into(), assistant_text, vendor_error: None, parts })
     }
 
     fn take_surface_ingest(&mut self) -> Vec<SurfaceIngestItem> {
@@ -724,6 +732,13 @@ for line in sys.stdin:
     elif method == "session/prompt":
         sid = params.get("sessionId")
         prompt_text = params.get("prompt", [{{}}])[0].get("text", "")
+        for update in [
+            {{"sessionUpdate":"agent_thought_chunk","content":{{"type":"text","text":"thinking"}}}},
+            {{"sessionUpdate":"tool_call","toolCallId":"call-1","kind":"read","status":"in_progress","rawInput":{{"path":"README.md"}}}},
+            {{"sessionUpdate":"tool_call_update","toolCallId":"call-1","status":"completed","content":[{{"type":"content","content":{{"type":"text","text":"file contents"}}}}]}},
+            {{"sessionUpdate":"usage_update","used":123,"size":1000}},
+        ]:
+            sys.stdout.write(json.dumps({{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":sid,"update":update}}}}) + "\n")
         chunk = {{
             "jsonrpc": "2.0",
             "method": "session/update",
@@ -779,6 +794,9 @@ for line in sys.stdin:
             outcome.assistant_text,
             "loaded:conv-agy-native-42:continue work"
         );
+        assert!(outcome.parts.iter().any(|part| matches!(part, pharos_api::TurnPart::Reasoning { text, .. } if text == "thinking")));
+        assert!(outcome.parts.iter().any(|part| matches!(part, pharos_api::TurnPart::ToolCall { call_id, status: pharos_api::ToolCallStatus::Completed, output: Some(output), .. } if call_id == "call-1" && output == "file contents")));
+        assert!(outcome.parts.iter().any(|part| matches!(part, pharos_api::TurnPart::Usage { used_tokens: Some(123), context_window: Some(1000), .. })));
 
         // A new ACP process reuses numeric JSON-RPC ids. It must never reuse
         // a public turn id and return the old cached outcome for a new prompt.

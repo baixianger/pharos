@@ -30,7 +30,11 @@ impl Options {
         let model = self.config["inputConfig"]["model"]["pending"].as_str().or_else(|| self.config["inputConfig"]["model"]["current"].as_str());
         let catalog = self.config["inputConfig"]["models"].as_array();
         let allowed = model.and_then(|id| catalog.and_then(|list| list.iter().find(|m| m["id"] == id))).and_then(|m|m["reasoningEfforts"].as_array());
-        values.into_iter().filter(|v| allowed.is_some_and(|a| a.iter().any(|entry| entry.as_str() == Some(v)))).collect()
+        match allowed {
+            Some(allowed) => values.into_iter().filter(|v| allowed.iter().any(|entry| entry.as_str() == Some(v))).collect(),
+            None if self.config["inputConfig"]["supportsCombinedModelAndEffort"] != true => values,
+            None => Vec::new(),
+        }
     }
     pub fn reset(&mut self) { *self = Self::default(); }
     pub fn known_command(&self, draft: &str) -> bool {
@@ -48,9 +52,14 @@ impl Options {
             if matches!(event, Event::Key(k) if k.kind==KeyEventKind::Press && k.code==KeyCode::Char('e') && k.modifiers.contains(crossterm::event::KeyModifiers::CONTROL)) { self.selected=(0..Self::FIELDS.len()).find(|&i| self.known_field(i)).unwrap_or(0); self.open=true; self.choice=0; self.scroll=0; }
             if let Event::Mouse(m) = event {
                 if m.kind==MouseEventKind::Down(MouseButton::Left) && self.bar.contains(Position::new(m.column,m.row)) && self.bar.width >= 3 {
-                    let offset = m.column - self.bar.x;
-                    let selected = if offset < self.bar.width / 3 { 0 } else if offset < (u32::from(self.bar.width) * 2 / 3) as u16 { 1 } else { 2 };
-                    if self.known_field(selected) { self.selected=selected; self.open=true; self.choice=0; self.scroll=0; }
+                    let fields: Vec<_> = (0..Self::FIELDS.len()).filter(|&i| self.known_field(i)).collect();
+                    let offset = u32::from(m.column - self.bar.x);
+                    // Match the exact integer partitions used while drawing.
+                    if let Some(selected) = fields.iter().enumerate().find_map(|(n, &index)| {
+                        let left = u32::from(self.bar.width) * n as u32 / fields.len() as u32;
+                        let right = u32::from(self.bar.width) * (n + 1) as u32 / fields.len() as u32;
+                        (offset >= left && offset < right).then_some(index)
+                    }) { self.selected=selected; self.open=true; self.choice=0; self.scroll=0; }
                 }
             }
             return None;
@@ -67,26 +76,32 @@ impl Options {
             Event::Mouse(m) if m.kind==MouseEventKind::Down(MouseButton::Left) && self.modal.contains(Position::new(m.column,m.row)) => {
                 if m.row < self.options_y || m.row >= self.options_y.saturating_add(self.visible_options as u16) || m.column <= self.modal.x || m.column >= self.modal.right().saturating_sub(1) { return None; }
                 self.choice=self.scroll + usize::from(m.row-self.options_y); return self.choose();
-            }, _=>{}
+            },
+            Event::Mouse(m) if m.kind==MouseEventKind::Down(MouseButton::Left) => { self.open=false; },
+            _=>{}
         }
         None
     }
     fn choose(&mut self) -> Option<Value> {
         if self.field()["writable"] != true { return None; }
-        let field=Self::FIELDS[self.selected]; let value=self.values().get(self.choice)?.clone();
-        let patch = if field == "model" {
+        let field=Self::FIELDS[self.selected];
+        if !matches!(field, "model" | "reasoningEffort" | "mode") { return None; }
+        let value=self.values().get(self.choice)?.clone();
+        let patch = if field == "model" && self.config["inputConfig"]["supportsCombinedModelAndEffort"] == true {
             let catalog = self.config["inputConfig"]["models"].as_array()?;
             let model = catalog.iter().find(|m| m["id"] == value)?;
             let allowed = model["reasoningEfforts"].as_array()?;
             let effort = &self.config["inputConfig"]["reasoningEffort"];
-            let valid = |candidate: &str| allowed.iter().any(|v|v.as_str()==Some(candidate));
-            let choice = effort["pending"].as_str().filter(|v| valid(v))
+            let valid = |candidate: &str| allowed.iter().any(|v| v.as_str() == Some(candidate));
+            let selected = effort["pending"].as_str().filter(|v| valid(v))
                 .or_else(|| effort["current"].as_str().filter(|v| valid(v)))
                 .or_else(|| model["defaultReasoningEffort"].as_str().filter(|v| valid(v)));
-            if let Some(choice) = choice { json!({"model":value,"reasoningEffort":choice}) }
-            else if allowed.is_empty() && effort["pending"].is_null() { json!({"model":value}) }
+            if let Some(selected) = selected { json!({"model": value, "reasoningEffort": selected}) }
+            else if allowed.is_empty() && effort["pending"].is_null() { json!({"model": value}) }
             else { self.notice = "No compatible thinking choice".into(); return None; }
-        } else { json!({(field):value}) };
+        } else {
+            json!({(field): value})
+        };
         self.notice.clear(); self.open=false; Some(patch)
     }
     pub fn draw(&mut self, frame:&mut ratatui::Frame<'_>, bar:Rect, area:Rect, draft:&str) {
@@ -94,13 +109,13 @@ impl Options {
         let hint = if draft.starts_with('/') { self.complete_command(draft).map(|name| format!("{name} · Tab")) } else { None };
         if let Some(hint) = hint { let hint: String=hint.chars().filter(|c| !c.is_control() && !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')).collect(); frame.render_widget(Paragraph::new(hint).style(crate::tui_style::muted()), bar); }
         else if !self.config["inputConfig"].is_null() {
-            for (i,field) in Self::FIELDS.iter().take(3).enumerate() {
-                let left=bar.x + (u32::from(bar.width)*i as u32/3) as u16;
-                let right=bar.x + (u32::from(bar.width)*(i+1) as u32/3) as u16;
-                let item=&self.config["inputConfig"][field];
-                if !self.known_field(i) { continue; }
+            let fields: Vec<_> = (0..Self::FIELDS.len()).filter(|&i| self.known_field(i)).collect();
+            for (slot, &i) in fields.iter().enumerate() {
+                let left=bar.x + (u32::from(bar.width)*slot as u32/fields.len() as u32) as u16;
+                let right=bar.x + (u32::from(bar.width)*(slot+1) as u32/fields.len() as u32) as u16;
+                let item=&self.config["inputConfig"][Self::FIELDS[i]];
                 let value=item["current"].as_str().unwrap_or("—");
-                let pending=item["pending"].as_str().map(|p|format!(" → {p} (next turn)")).unwrap_or_default();
+                let pending=item["pending"].as_str().map(|p| if item["scope"] == "nextTurn" { format!(" → {p} (next turn)") } else { format!(" → {p} (pending)") }).unwrap_or_default();
                 let text: String=format!("{}: {value}{pending}",Self::label(i)).chars().filter(|c| !c.is_control() && !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')).collect();
                 frame.render_widget(Paragraph::new(text).style(crate::tui_style::muted()),Rect::new(left,bar.y,right-left,bar.height));
             }
@@ -111,7 +126,7 @@ impl Options {
         let mut lines=vec![Line::raw(format!("{} · ←/→ field · Esc close", Self::label(self.selected)))];
         let options=self.values();
         let readonly=self.field()["writable"] != true;
-        if readonly { lines.push(Line::raw("Read only")); }
+        if readonly { lines.push(Line::raw(self.field()["reason"].as_str().map(|reason| format!("Read only · {reason}")).unwrap_or_else(|| "Read only".into()))); }
         if !self.notice.is_empty() { lines.push(Line::raw(self.notice.clone())); }
         let extra = u16::from(readonly) + u16::from(!self.notice.is_empty());
         self.visible_options=usize::from(height.saturating_sub(3 + extra));
@@ -130,6 +145,35 @@ impl Options {
 mod tests {
     use super::*;
     use crossterm::event::{KeyEvent, KeyModifiers};
+    #[test]
+    fn sparse_fields_click_and_outside_cancel() {
+        let mut o = Options::default();
+        o.bar = Rect::new(0, 0, 20, 1);
+        o.modal = Rect::new(5, 5, 20, 8);
+        o.config = json!({"inputConfig":{"mode":{"current":"ask","writable":true,"options":["ask"]}}});
+        let click = |column, row| Event::Mouse(crossterm::event::MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column, row, modifiers: KeyModifiers::NONE });
+        o.handle(&click(19, 0));
+        assert!(o.open);
+        assert_eq!(o.selected, 4);
+        assert!(o.handle(&click(0, 3)).is_none());
+        assert!(!o.open);
+    }
+
+    #[test]
+    fn combined_model_change_selects_a_compatible_effort() {
+        let mut o = Options::default(); o.open = true;
+        o.config = json!({"inputConfig":{"supportsCombinedModelAndEffort":true,"model":{"options":["new"],"writable":true},"reasoningEffort":{"current":"low"},"models":[{"id":"new","reasoningEfforts":["high"],"defaultReasoningEffort":"high"}]}});
+        assert_eq!(o.choose(), Some(json!({"model":"new","reasoningEffort":"high"})));
+    }
+    #[test]
+    fn independent_model_change_does_not_guess_future_effort() {
+        let mut o = Options::default(); o.open = true;
+        o.config = json!({"inputConfig":{"supportsCombinedModelAndEffort":false,"model":{"options":["new"],"writable":true},"reasoningEffort":{"current":"low","options":["low","high"]}}});
+        assert_eq!(o.choose(), Some(json!({"model":"new"})));
+        o.selected=1;
+        assert_eq!(o.values(), vec!["low", "high"]);
+    }
+
     #[test]
     fn commands_come_only_from_advertised_directory() {
         let mut o=Options::default();

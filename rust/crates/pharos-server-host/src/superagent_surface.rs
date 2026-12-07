@@ -297,6 +297,7 @@ impl DirectStore for HostDirectStore {
         binding: &Binding,
         key: &str,
         body: &str,
+        model_selection: Option<&str>,
         consent: &PublicConsent,
     ) -> Result<Accepted> {
         let available = self
@@ -307,7 +308,26 @@ impl DirectStore for HostDirectStore {
         if !available {
             return Err(Error::Conflict);
         }
+        let configured_binding = self.binding(binding, runtime, actor)?;
+        let choices = configured_binding.model_choices();
         self.execute(runtime, actor, binding, |coordinator, owner, business| {
+            // A retry is tied to the original durable pin, even if the caller's
+            // current selection or the Host allowlist has since changed.
+            let selected_binding = match coordinator.direct_request(&binding.channel, &binding.agent, owner, key) {
+                Ok((receipt, _)) => {
+                    let scope = coordinator.run_scope(&receipt.run_id)?;
+                    let (provider, revision) = scope.model_ref.split_once('\0').ok_or(Error::Conflict)?;
+                    let mut original = binding.clone();
+                    original.model_ref = provider.to_owned();
+                    original.model_config_revision = revision.to_owned();
+                    original
+                }
+                Err(Error::NotFound) => match model_selection {
+                    None => binding.clone(),
+                    Some(id) => choices.iter().find_map(|(candidate, selected)| (candidate == id).then(|| selected.binding())).ok_or(Error::NotFound)?,
+                },
+                Err(error) => return Err(error),
+            };
             let consent = DirectConsent {
                 channel_id: binding.channel.clone(),
                 actions: consent.actions.clone(),
@@ -315,7 +335,7 @@ impl DirectStore for HostDirectStore {
             };
             let receipt = orchestration::direct_send(
                 coordinator,
-                binding,
+                &selected_binding,
                 owner,
                 business,
                 key,
@@ -922,7 +942,7 @@ mod tests {
         let token_file = dir.path().join("agent-token");
         std::fs::write(&token_file, token).unwrap();
         std::fs::set_permissions(&token_file, std::fs::Permissions::from_mode(0o600)).unwrap();
-        let binding = WorkerBinding {
+        let binding = WorkerBinding { allowed_models: vec!["alternate".into()],
             tenant: tenant.clone(),
             channel: channel.channel_id,
             principal: principal.clone(),
@@ -964,6 +984,8 @@ mod tests {
         let configured =
             ConfiguredAgents::new(vec![pharos_server::superagent_surface::ConfiguredAgent {
                 binding: binding.binding(),
+                model: Some(binding.model.clone()),
+                model_choices: binding.model_choices().into_iter().map(|(id, choice)| (id, choice.model)).collect(),
                 availability: live.clone(),
             }])
             .unwrap();
@@ -974,17 +996,17 @@ mod tests {
             thread_ids: vec![],
         };
         let first = surface
-            .send(&runtime, &user, &work, "request", "hello", &consent)
+            .send(&runtime, &user, &work, "request", "hello", None, &consent)
             .unwrap();
         let recovered = surface.request(&runtime, &user, &work, "request").unwrap();
         assert_eq!(recovered.message_id, first.message_id);
         assert_eq!(recovered.run_id, first.run_id);
         let second = surface
-            .send(&runtime, &user, &work, "request", "hello", &consent)
+            .send(&runtime, &user, &work, "request", "hello", None, &consent)
             .unwrap();
         assert_eq!(first, second);
         assert!(matches!(
-            surface.send(&runtime, &user, &work, "request", "different", &consent),
+            surface.send(&runtime, &user, &work, "request", "different", None, &consent),
             Err(Error::Conflict)
         ));
         let messages = surface.messages(&runtime, &user, &work, 0, 10).unwrap();
@@ -1002,15 +1024,30 @@ mod tests {
         assert!(matches!(surface.cancel(&runtime, &stranger, &work, &first.run_id), Err(Error::NotFound)));
         assert_eq!(surface.cancel(&runtime, &user, &work, &first.run_id).unwrap().status, RunStatus::Cancelled);
         assert!(matches!(surface.cancel(&runtime, &user, &work, &first.run_id), Err(Error::Conflict)));
+        let choices = binding.model_choices();
+        assert!(matches!(surface.send(&runtime, &user, &work, "bad-choice", "x", Some("not-allowed"), &consent), Err(Error::NotFound)));
         let second_run = surface
-            .send(&runtime, &user, &work, "request-two", "second", &consent)
+            .send(&runtime, &user, &work, "request-two", "second", Some(&choices[1].0), &consent)
             .unwrap();
-        Coordinator::open(&runtime)
-            .unwrap()
-            .cancel(&second_run.run_id)
-            .unwrap();
+        let scope = Coordinator::open(&runtime).unwrap().run_scope(&second_run.run_id).unwrap();
+        let selected = choices[1].1.binding();
+        assert_eq!(scope.model_ref, format!("{}\0{}", selected.model_ref, selected.model_config_revision));
+        let replay = surface.send(&runtime, &user, &work, "request-two", "second", Some(&choices[0].0), &consent).unwrap();
+        assert_eq!(replay, second_run);
+        struct ModelProbe { pin: Option<String>, history: Vec<String> }
+        impl pharos_server::superagent::ModelPort for ModelProbe {
+            fn turn(&mut self, scope: &pharos_server::superagent::Scope, history: &[String]) -> std::result::Result<pharos_server::superagent::Turn, String> {
+                self.pin = Some(scope.model_ref.clone());
+                self.history = history.to_vec();
+                Err("synthetic provider failure".into())
+            }
+        }
+        let mut probe = ModelProbe { pin: None, history: vec![] };
+        let _ = choices[1].1.run_ready(surface.bridge.clone(), &mut probe);
+        assert_eq!(probe.pin.as_deref(), Some(scope.model_ref.as_str()));
+        assert!(probe.history.iter().any(|message| message.contains("hello")));
         let third_run = surface
-            .send(&runtime, &user, &work, "request-three", "third", &consent)
+            .send(&runtime, &user, &work, "request-three", "third", None, &consent)
             .unwrap();
         Coordinator::open(&runtime)
             .unwrap()
@@ -1042,7 +1079,7 @@ mod tests {
         live.set(Availability::Unavailable);
         assert!(
             surface
-                .send(&runtime, &user, &work, "after-stop", "hello", &consent)
+                .send(&runtime, &user, &work, "after-stop", "hello", None, &consent)
                 .is_err()
         );
         assert_eq!(
@@ -1068,9 +1105,35 @@ mod tests {
         );
         assert!(
             surface
-                .send(&runtime, &removed, &work, "other", "hello", &consent)
+                .send(&runtime, &removed, &work, "other", "hello", None, &consent)
                 .is_err()
         );
+        let removed_profile_run = surface.send(&runtime, &user, &work, "removed-profile", "pending", Some(&choices[1].0), &consent).unwrap();
+        // Simulate a process stopping with the alternate run active; exclusive
+        // startup recovery must preserve its pin and block it when removed.
+        Coordinator::open(&runtime).unwrap().acquire(&removed_profile_run.run_id).unwrap();
+        let mut no_alternate = binding.clone();
+        no_alternate.allowed_models.clear();
+        let lease = Arc::new(crate::worker_lease::WorkerLease::acquire(dir.path()).unwrap());
+        no_alternate.recover_exclusive_startup(surface.bridge.clone(), lease).unwrap();
+        assert_eq!(surface.run(&runtime, &user, &work, &removed_profile_run.run_id).unwrap().status, RunStatus::Blocked);
+        assert!(surface.run(&runtime, &removed, &work, &removed_profile_run.run_id).is_err());
+        surface.cancel(&runtime, &user, &work, &removed_profile_run.run_id).unwrap();
+        let interrupted = surface.send(&runtime, &user, &work, "model-interrupted", "pending", Some(&choices[1].0), &consent).unwrap();
+        let mut coordinator = Coordinator::open(&runtime).unwrap();
+        let old_lease = coordinator.acquire(&interrupted.run_id).unwrap();
+        drop(coordinator);
+        // Simulate process loss after dispatch but before the model response was saved.
+        runtime.open_database().unwrap().execute("UPDATE sa_run SET status='modeling' WHERE id=?1", [&interrupted.run_id]).unwrap();
+        let lease = Arc::new(crate::worker_lease::WorkerLease::acquire(dir.path()).unwrap());
+        binding.recover_exclusive_startup(surface.bridge.clone(), lease).unwrap();
+        assert_eq!(surface.run(&runtime, &user, &work, &interrupted.run_id).unwrap().status, RunStatus::Uncertain);
+        assert!(surface.run(&runtime, &removed, &work, &interrupted.run_id).is_err());
+        let mut no_replay = ModelProbe { pin: None, history: vec![] };
+        let _ = choices[1].1.run_ready(surface.bridge.clone(), &mut no_replay);
+        assert!(no_replay.pin.is_none());
+        assert!(Coordinator::open(&runtime).unwrap().run_turn(&old_lease, &mut no_replay).is_err());
+        assert_eq!(surface.cancel(&runtime, &user, &work, &interrupted.run_id).unwrap().status, RunStatus::Cancelled);
         let web = dir.path().join("web");
         std::fs::create_dir(&web).unwrap();
         std::fs::write(web.join("index.html"), "fixture").unwrap();
@@ -1192,7 +1255,7 @@ mod tests {
         assert_eq!(get_settings(&alice).send().await.unwrap().json::<serde_json::Value>().await.unwrap()["contextCompressionPercent"], 40);
         assert_eq!(patch_settings(&alice).json(&serde_json::json!({"contextCompressionPercent":null})).send().await.unwrap().json::<serde_json::Value>().await.unwrap()["contextCompressionPercent"], 85);
         let probe = surface
-            .send(&runtime, &user, &work, "pre-http", "probe", &consent)
+            .send(&runtime, &user, &work, "pre-http", "probe", None, &consent)
             .expect("local direct probe after invitation");
         Coordinator::open(&runtime)
             .unwrap()
@@ -1541,7 +1604,7 @@ mod tests {
         let agent_actor = ChatActor { kind:ChatActorKind::Agent, actor_id:agent.id.clone(), owner_principal_id:principal.clone(), membership_instance:membership.clone(), session_ref:None };
         chat.set_member(&user, &channel, &agent_actor, "member", true).unwrap();
         let agent_path = dir.path().join("agent"); std::fs::write(&agent_path, agent_token).unwrap(); std::fs::set_permissions(&agent_path, std::fs::Permissions::from_mode(0o600)).unwrap();
-        let binding = WorkerBinding { tenant:tenant.clone(), channel:channel.clone(), principal:principal.clone(), member_instance:membership, agent:agent.id, model_ref:"opencode-go".into(), model:"glm-5.3-flash".into(), instructions:"Answer directly. Do not call tools.".into(), max_steps:2, max_tools:0, budget_ms:60000, human_input_allow_members:false, human_input_max_wait_seconds:86400,
+        let binding = WorkerBinding { allowed_models: Vec::new(), tenant:tenant.clone(), channel:channel.clone(), principal:principal.clone(), member_instance:membership, agent:agent.id, model_ref:"opencode-go".into(), model:"glm-5.3-flash".into(), instructions:"Answer directly. Do not call tools.".into(), max_steps:2, max_tools:0, budget_ms:60000, human_input_allow_members:false, human_input_max_wait_seconds:86400,
             agent_secret:SecretRef::File { path:agent_path.to_str().unwrap().into() }, model_secret:SecretRef::Environment { name:"OPENCODE_API_KEY".into() } };
         cfg.worker = Some(WorkerConfig { version:1, enabled:true, poll_seconds:1, bindings:vec![binding], subscriptions:vec![], feedback_bindings:vec![], product_feedback_bindings:vec![] });
         let stop = cfg.worker_cancelled.clone(); let lifecycle = crate::host_lifecycle::HostLifecycle::from_config(&cfg);

@@ -315,7 +315,7 @@ fn provider_title(name: &str) -> String {
     else { name.into() }
 }
 fn hardware_columns(width: u16) -> usize { if width >= 64 { 4 } else if width >= 32 { 2 } else { 1 } }
-fn hardware_rows(width: u16) -> usize { 4usize.div_ceil(hardware_columns(width)) * 4 }
+fn hardware_rows(width: u16) -> usize { 4usize.div_ceil(hardware_columns(width)) * 2 }
 fn provider_card_width(width: u16) -> u16 { if provider_columns(width) == 2 { width.saturating_sub(PROVIDER_GAP) / 2 } else { width } }
 /// Reserved terminal cell for a future capability-checked provider image; the name is always rendered as fallback.
 pub(crate) fn provider_logo_rect(card: ratatui::layout::Rect) -> ratatui::layout::Rect {
@@ -465,23 +465,11 @@ fn summary_status(groups: &MachineGroups<'_>) -> Option<&'static str> {
         .metadata
         .iter()
         .filter_map(|line| {
-            [
-                "Observation: ",
-                "Source observation: ",
-                "Hardware: ",
-                "Hardware source: ",
-                "Transport: ",
-            ]
+            ["Hardware: ", "Hardware source: ", "Transport: "]
             .iter()
             .find_map(|prefix| line.strip_prefix(prefix))
             .and_then(|v| v.split(" · ").next())
-        })
-        .chain(
-            groups
-                .providers
-                .iter()
-                .flat_map(|(heading, _)| heading.split(" · ").skip(1).take(2)),
-        );
+        });
     let statuses: Vec<&str> = states.collect();
     if statuses.iter().any(|s| s.eq_ignore_ascii_case("stale")) {
         Some("Stale")
@@ -561,7 +549,7 @@ pub(crate) fn draw_usage(
     let mut buf = Buffer::empty(Rect::new(0, 0, area.width, height));
     // This buffer replaces the destination cells, so inherit the active theme
     // rather than resetting their background to the terminal default.
-    buf.set_style(buf.area, crate::tui_style::content_surface());
+    buf.set_style(buf.area, crate::tui_style::base());
     let g = groups(rows);
     let mut y = 0u16;
     if let Some(line) = summary_status(&g) {
@@ -585,7 +573,7 @@ pub(crate) fn draw_usage(
     let col = (usize::from(area.width) / hardware_columns) as u16;
     for (i, name) in ["CPU", "GPU", "RAM", "Disk"].iter().enumerate() {
         let x = col.saturating_mul((i % hardware_columns) as u16);
-        let line = y.saturating_add(((i / hardware_columns) * 4) as u16);
+        let line = y.saturating_add(((i / hardware_columns) * 2) as u16);
         let width = if i % hardware_columns == hardware_columns - 1 { area.width.saturating_sub(x) } else { col };
         if width == 0 { continue; }
         let (ratio, value) = match g.hardware[i] { Some((_, ratio, value)) => (ratio,value), None => (None,"—") };
@@ -597,7 +585,7 @@ pub(crate) fn draw_usage(
             let start=value_width.saturating_add(1);let bar_width=width.saturating_sub(start).min(8);
             let (filled,empty)=quota_bar(ratio,bar_width);
             let spans=ratatui::text::Line::from(vec![ratatui::text::Span::styled(filled,crate::tui_style::accent()),ratatui::text::Span::styled(empty,crate::tui_style::muted())]);
-            Paragraph::new(vec![spans.clone(), spans]).render(Rect::new(x.saturating_add(start.min(width)),line+1,bar_width,2),&mut buf);
+            Paragraph::new(vec![spans.clone(), spans]).render(Rect::new(x.saturating_add(start.min(width)),line,bar_width,2),&mut buf);
         }
     }
     y = y.saturating_add(hardware_rows(area.width).min(u16::MAX as usize) as u16);
@@ -712,7 +700,7 @@ mod layout_tests {
     #[test]
     fn virtual_dashboard_preserves_the_active_theme_background() {
         crate::tui_style::configure(Some("latte")).unwrap();
-        let expected = crate::tui_style::content_surface().bg.unwrap();
+        let expected = crate::tui_style::base().bg.unwrap();
         let rows = usage_rows("Node", &serde_json::json!({"machineId":"local","displayName":"Node","reachable":true,"updatedAt":"now","providers":[]})).unwrap();
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
         terminal
@@ -1026,9 +1014,8 @@ mod layout_tests {
             let mut t=Terminal::new(TestBackend::new(width,30)).unwrap();t.draw(|f|{draw_usage(f,f.area(),&rows,0,false);}).unwrap();let b=t.backend().buffer();
             let line=|y| (0..width).map(|x|b[(x,y)].symbol()).collect::<String>();
             assert!(line(1).contains("CPU") && line(1).contains("GPU") && line(1).contains("RAM") && line(1).contains("Disk"));
-            assert!(line(2).contains("50.0%") && line(2).contains("⣿"));
-            assert!(line(3).contains("⣿"), "hardware bar must be two cells high");
-            assert!(!line(3).contains("50.0%"), "value is shown only once");
+            assert!(line(1).contains("⣿") && line(2).contains("⣿"), "hardware bar occupies the same two rows as label and value");
+            assert!(line(2).contains("50.0%"), "value appears on the second row");
             let y=1+hardware_rows(width) as u16;let center=(width-PROVIDER_GAP)/2;
             assert_eq!(b[(center-1,y)].bg,crate::tui_style::surface().bg.unwrap());assert_eq!(b[(width-1,y)].bg,crate::tui_style::surface().bg.unwrap());
             assert_ne!(b[(center,y)].bg,b[(center-1,y)].bg);

@@ -186,6 +186,9 @@ pub struct WorkerBinding {
     pub agent: String,
     pub model_ref: String,
     pub model: String,
+    /// Additional models allowed for this binding, using its same provider and credentials.
+    #[serde(default)]
+    pub allowed_models: Vec<String>,
     pub instructions: String,
     pub max_steps: u32,
     pub max_tools: u32,
@@ -324,6 +327,9 @@ impl WorkerConfig {
         for b in &self.bindings {
             if TenantId::parse(&b.tenant).is_err()
                 || model_provider(&b.model_ref).is_none()
+                || b.allowed_models.len() > 32
+                || b.allowed_models.iter().any(|model| model.is_empty() || model.len() > 256 || !model.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.' | b'/')))
+                || { let mut seen = HashSet::new(); !b.allowed_models.iter().all(|model| model != &b.model && seen.insert(model)) }
                 || !b
                     .model
                     .bytes()
@@ -466,6 +472,16 @@ mod model_provider_tests {
         };
         assert!(cfg("opencode-go").validate().is_ok());
         assert!(cfg("openai").validate().is_ok());
+        let mut allowed = cfg("opencode-go");
+        allowed.bindings[0].allowed_models.push("other-model".into());
+        assert!(allowed.validate().is_ok());
+        let choices = allowed.bindings[0].model_choices();
+        assert_eq!(choices.len(), 2);
+        assert_ne!(choices[0].0, choices[1].0);
+        assert_ne!(choices[0].1.binding().model_config_revision, choices[1].1.binding().model_config_revision);
+        assert_eq!(choices[0].1.model_ref, choices[1].1.model_ref);
+        allowed.bindings[0].allowed_models.push("other-model".into());
+        assert!(allowed.validate().is_err());
         for bad in ["", "anthropic", "openrouter", "https://evil.example/v1", "opencode"] {
             assert!(cfg(bad).validate().is_err(), "accepted modelRef={bad}");
         }
@@ -528,6 +544,16 @@ mod model_provider_tests {
     }
 }
 impl WorkerBinding {
+    /// Opaque selection identifiers are tied to the exact binding and model pin.
+    pub(crate) fn model_choices(&self) -> Vec<(String, WorkerBinding)> {
+        std::iter::once(&self.model).chain(self.allowed_models.iter()).map(|model| {
+            let mut selected = self.clone();
+            selected.model = model.clone();
+            let binding = selected.binding();
+            let input = serde_json::json!([binding.tenant, binding.channel, binding.principal, binding.member_instance, binding.agent, binding.model_config_revision]).to_string();
+            (hex::encode(Sha256::digest(input.as_bytes())), selected)
+        }).collect()
+    }
     /// Pin non-secret provider, model and tool policy into every durable run.
     pub fn binding(&self) -> Binding {
         // An unknown `model_ref` never reaches here in production (configuration
@@ -556,7 +582,7 @@ impl WorkerBinding {
         bridge: Arc<Bridge>,
         model: &mut M,
     ) -> Result<Vec<(String, String)>, &'static str> {
-        self.run_ready_with_desktop(bridge, model, None)
+        self.run_ready_with_desktop(bridge, model, None, true)
     }
 
     fn run_ready_with_desktop<M: ModelPort>(
@@ -564,6 +590,7 @@ impl WorkerBinding {
         bridge: Arc<Bridge>,
         model: &mut M,
         desktop: Option<DesktopBridge>,
+        consume_events: bool,
     ) -> Result<Vec<(String, String)>, &'static str> {
         let tenant = TenantId::parse(&self.tenant).map_err(|_| "invalid worker binding")?;
         let (_, runtime) = bridge
@@ -602,14 +629,14 @@ impl WorkerBinding {
                 guest_authorizer: Some(&verifier),
             },
         };
-        orchestration::consume_channel_events(
+        if consume_events { orchestration::consume_channel_events(
             &mut coordinator,
             &binding,
             &mut business,
             &mut source,
             20,
         )
-        .map_err(|_| "channel event processing unavailable")?;
+        .map_err(|_| "channel event processing unavailable")?; }
         orchestration::reconcile_dispatches(&mut coordinator, &binding, &mut business)
             .map_err(|_| "dispatch reconciliation unavailable")?;
         orchestration::reconcile_reviews(&mut coordinator, &binding, &mut business)
@@ -656,7 +683,7 @@ impl WorkerBinding {
         }
         Ok(())
     }
-    fn recover_exclusive_startup(&self, bridge: Arc<Bridge>, _lease: Arc<crate::worker_lease::WorkerLease>) -> Result<(), &'static str> {
+    pub(crate) fn recover_exclusive_startup(&self, bridge: Arc<Bridge>, _lease: Arc<crate::worker_lease::WorkerLease>) -> Result<(), &'static str> {
         let tenant = TenantId::parse(&self.tenant).map_err(|_| "invalid worker binding")?;
         let (_, runtime) = bridge.tenants.authentication_runtime(&tenant).map_err(|_| "tenant unavailable")?;
         let mut coordinator = Coordinator::open(&runtime).map_err(|_| "coordinator unavailable")?;
@@ -666,7 +693,16 @@ impl WorkerBinding {
         let verifier = crate::superagent_surface::GuestSourceVerifier { bridge: bridge.clone() };
         let authority = LiveAuthority { bridge };
         let mut business = SharedChannelBusiness { store: &store, registry: &registry, authority: &authority, agent_token: &token, guest_authorizer: Some(&verifier) };
-        orchestration::recover_exclusive_startup(&mut coordinator, &self.binding(), &mut business).map_err(|_| "worker recovery unavailable")?;
+        if let Some(run) = coordinator.active_run_id(&self.channel).map_err(|_| "worker recovery unavailable")? {
+            let scope = coordinator.run_scope(&run).map_err(|_| "worker recovery unavailable")?;
+            let (provider, revision) = scope.model_ref.split_once('\0').ok_or("worker recovery unavailable")?;
+            if provider != self.model_ref { return Err("worker recovery unavailable"); }
+            let mut binding = self.binding();
+            binding.model_config_revision = revision.to_owned();
+            orchestration::recover_exclusive_startup(&mut coordinator, &binding, &mut business).map_err(|_| "worker recovery unavailable")?;
+            let available = self.model_choices().iter().any(|(_, choice)| choice.binding().model_config_revision == revision);
+            if !available { coordinator.mark_blocked(&run, true).map_err(|_| "worker recovery unavailable")?; }
+        }
         Ok(())
     }
     fn model_with_endpoint(
@@ -2108,12 +2144,25 @@ where
                         if cron.is_err() { eprintln!("pharos worker cron tick failed"); }
                     }
                     let iteration = (|| {
-                        let mut model = GuardedModel {
-                            live_text: health.live_text.clone(),
-                            inner: factory(&b, task_cancelled.clone())?,
-                            cancelled: task_cancelled,
-                        };
-                        b.run_ready_with_desktop(shared.clone(), &mut model, Some(desktop))
+                        let choices = b.model_choices();
+                        let pins: Vec<_> = choices.iter().map(|(_, choice)| {
+                            let binding = choice.binding();
+                            format!("{}\0{}", binding.model_ref, binding.model_config_revision)
+                        }).collect();
+                        let tenant = TenantId::parse(&b.tenant).map_err(|_| "invalid worker binding")?;
+                        let (_, runtime) = shared.tenants.authentication_runtime(&tenant).map_err(|_| "tenant unavailable")?;
+                        Coordinator::open(&runtime).map_err(|_| "coordinator unavailable")?
+                            .block_unconfigured_direct(&b.channel, &b.agent, &b.principal, &b.member_instance, &pins)
+                            .map_err(|_| "profile status unavailable")?;
+                        for (index, (_, choice)) in choices.into_iter().enumerate() {
+                            let mut model = GuardedModel {
+                                live_text: health.live_text.clone(),
+                                inner: factory(&choice, task_cancelled.clone())?,
+                                cancelled: task_cancelled.clone(),
+                            };
+                            choice.run_ready_with_desktop(shared.clone(), &mut model, Some(desktop.clone()), index == 0)?;
+                        }
+                        Ok::<_, &'static str>(Vec::<(String, String)>::new())
                     })();
                     if iteration.is_err() {
                         let marked = (|| {
@@ -2220,7 +2269,7 @@ mod runtime_tests {
     #[ignore = "explicit live provider call using registry-injected credential"]
     fn live_provider_streams_text_for_dedicated_synthetic_turn() {
         assert!(std::env::var_os("OPENCODE_API_KEY").is_some());
-        let binding = WorkerBinding {
+        let binding = WorkerBinding { allowed_models: Vec::new(),
             tenant: "synthetic-stream-tenant".into(), channel: "synthetic-stream-channel".into(), principal: "synthetic".into(), member_instance: "synthetic".into(), agent: "synthetic".into(), model_ref: "opencode-go".into(), model: "glm-5.3-flash".into(), instructions: "Answer the request directly. Do not call tools.".into(), max_steps: 1, max_tools: 0, budget_ms: 60000, human_input_allow_members: false, human_input_max_wait_seconds: 60,
             agent_secret: SecretRef::Environment { name: "OPENCODE_API_KEY".into() }, model_secret: SecretRef::Environment { name: "OPENCODE_API_KEY".into() },
         };
@@ -2679,7 +2728,7 @@ mod runtime_tests {
         let model_file = dir.path().join("model-token");
         std::fs::write(&model_file, "synthetic-model-key").unwrap();
         std::fs::set_permissions(&model_file, std::fs::Permissions::from_mode(0o600)).unwrap();
-        let binding = WorkerBinding {
+        let binding = WorkerBinding { allowed_models: Vec::new(),
             tenant: tenant.clone(),
             channel: channel.channel_id,
             principal: owner.clone(),
@@ -3848,7 +3897,7 @@ mod runtime_tests {
             version: 1,
             enabled: true,
             poll_seconds: 5,
-            bindings: vec![WorkerBinding {
+            bindings: vec![WorkerBinding { allowed_models: Vec::new(),
                 tenant: tenant.clone(),
                 channel: channel.channel_id.clone(),
                 principal: owner.clone(),
@@ -4171,7 +4220,7 @@ mod runtime_tests {
             version: 1,
             enabled: true,
             poll_seconds: 5,
-            bindings: vec![WorkerBinding {
+            bindings: vec![WorkerBinding { allowed_models: Vec::new(),
                 tenant: tenant.clone(),
                 channel: channel.channel_id.clone(),
                 principal: owner.clone(),
@@ -4590,7 +4639,7 @@ mod runtime_tests {
             version: 1,
             enabled: true,
             poll_seconds: 5,
-            bindings: vec![WorkerBinding {
+            bindings: vec![WorkerBinding { allowed_models: Vec::new(),
                 tenant: tenant.clone(),
                 channel: channel.channel_id.clone(),
                 principal: owner.clone(),

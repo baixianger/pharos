@@ -74,7 +74,7 @@ fn matches_session(event: &Value, id: &str) -> bool {
     match event.get("eventType").and_then(Value::as_str) {
         Some("sessionResyncRequired") => event.get("sessionId").and_then(Value::as_str) == Some(id),
         Some("sessionUpdated") => event.pointer("/session/sessionId").and_then(Value::as_str) == Some(id),
-        Some("turnCompleted") => event.pointer("/turn/sessionId").and_then(Value::as_str) == Some(id),
+        Some("turnUpdated" | "turnCompleted") => event.pointer("/turn/sessionId").and_then(Value::as_str) == Some(id),
         _ => false,
     }
 }
@@ -98,14 +98,37 @@ mod websocket_tests {
                 assert_eq!(req.headers()["authorization"], "Bearer synthetic-owner-token"); Ok(response)
             }).unwrap();
             socket.send(Message::Text(json!({"eventType":"sessionResyncRequired","sessionId":"s"}).to_string().into())).unwrap();
+            socket.send(Message::Text(json!({"eventType":"turnUpdated","turn":{"sessionId":"s"}}).to_string().into())).unwrap();
             socket.send(Message::Text(json!({"eventType":"turnCompleted","turn":{"sessionId":"s"}}).to_string().into())).unwrap();
-            socket.close(None).unwrap();
+            socket.send(Message::Text(json!({"eventType":"turnUpdated","turn":{"sessionId":"other"}}).to_string().into())).unwrap();
+        });
+        let owner = OwnerEndpoint { base: Url::parse(&format!("http://{addr}")).unwrap(), token_file: token };
+        let (tx, rx) = std::sync::mpsc::sync_channel(4);
+        assert_eq!(run("e-1", "s", &owner, &temp.path().join("missing-policy"), &AtomicBool::new(true), &tx), Err("invalid_event"));
+        let frames: Vec<_> = rx.try_iter().collect();
+        assert!(matches!(&frames[..], [NodeStreamClientFrame::SessionEvent { seq: 1, .. }, NodeStreamClientFrame::SessionEvent { seq: 2, .. }, NodeStreamClientFrame::SessionEvent { seq: 3, .. }]));
+        assert!(matches!(&frames[1], NodeStreamClientFrame::SessionEvent { event, .. } if event["eventType"] == "turnUpdated"));
+        assert!(matches!(&frames[2], NodeStreamClientFrame::SessionEvent { event, .. } if event["eventType"] == "turnCompleted"));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn oversized_owner_event_closes_without_forwarding() {
+        let temp = tempfile::tempdir().unwrap();
+        let token = temp.path().join("token");
+        pharos_platform::create_private_file(&token).unwrap().write_all(b"synthetic-owner-token").unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (tcp, _) = listener.accept().unwrap();
+            let mut socket = tungstenite::accept(tcp).unwrap();
+            let event = json!({"eventType":"turnUpdated", "turn":{"sessionId":"s", "content":"x".repeat(MAX_EVENT)}});
+            socket.send(Message::Text(event.to_string().into())).unwrap();
         });
         let owner = OwnerEndpoint { base: Url::parse(&format!("http://{addr}")).unwrap(), token_file: token };
         let (tx, rx) = std::sync::mpsc::sync_channel(4);
         assert_eq!(run("e-1", "s", &owner, &temp.path().join("missing-policy"), &AtomicBool::new(true), &tx), Err("owner_disconnected"));
-        let frames: Vec<_> = rx.try_iter().collect();
-        assert!(matches!(&frames[..], [NodeStreamClientFrame::SessionEvent { seq: 1, .. }, NodeStreamClientFrame::SessionEvent { seq: 2, .. }]));
+        assert!(rx.try_iter().next().is_none());
         server.join().unwrap();
     }
 }

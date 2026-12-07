@@ -659,7 +659,8 @@
                   "forbidden",
                   "notFound",
                   "conflict",
-                  "unavailable"
+                  "unavailable",
+                  "unsupportedOperation"
                 ],
                 "type": "string"
               }
@@ -813,6 +814,11 @@
           },
           {
             "properties": {
+              "displayName": {
+                "description": "Trusted display name when available; absence does not imply a name or delivery capability.",
+                "minLength": 1,
+                "type": "string"
+              },
               "role": {
                 "enum": [
                   "owner",
@@ -991,6 +997,13 @@
               "string",
               "null"
             ]
+          },
+          "targetMemberIds": {
+            "description": "Non-empty recipient lists return 501 without writing a message.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -2906,7 +2919,8 @@
                   "forbidden",
                   "notFound",
                   "conflict",
-                  "unavailable"
+                  "unavailable",
+                  "unsupportedOperation"
                 ]
               }
             },
@@ -3008,6 +3022,13 @@
               "string",
               "null"
             ]
+          },
+          "targetMemberIds": {
+            "description": "Non-empty recipient lists are not supported and return 501 without writing a message.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -5674,6 +5695,9 @@
       },
       "ServerPrincipal": {
         "properties": {
+          "displayName": {
+            "type": "string"
+          },
           "id": {
             "type": "string"
           }
@@ -6332,9 +6356,22 @@
           },
           "models": {
             "items": {
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "name"
+              ],
               "type": "object"
             },
-            "maxItems": 0,
+            "maxItems": 33,
             "type": "array"
           },
           "reasoningEffort": {
@@ -6399,6 +6436,27 @@
       },
       "ServerSuperAgentMessage": {
         "properties": {
+          "author": {
+            "properties": {
+              "actorId": {
+                "type": "string"
+              },
+              "displayName": {
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "user",
+                  "superagent"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "actorId"
+            ],
+            "type": "object"
+          },
           "body": {
             "type": "string"
           },
@@ -6523,6 +6581,11 @@
                 "$ref": "#/components/schemas/ServerSuperAgentConsent"
               }
             ]
+          },
+          "modelSelection": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
           }
         },
         "required": [
@@ -26033,6 +26096,40 @@
               }
             }
           },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ServerChannelMainError"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "properties": {
+                            "code": {
+                              "const": "unsupportedOperation"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Request rejected",
+            "headers": {
+              "Cache-Control": {
+                "description": "Handler responses use no-store; framework rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            }
+          },
           "503": {
             "content": {
               "application/json": {
@@ -44002,6 +44099,26 @@
               }
             },
             "description": "Rejected; status and error mapping remain subject to handler-level validation",
+            "headers": {
+              "Cache-Control": {
+                "description": "Handler responses use no-store; Axum path rejection may omit it.",
+                "required": true,
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostedError"
+                }
+              }
+            },
+            "description": "Recipient delivery is not supported; no message was written.",
             "headers": {
               "Cache-Control": {
                 "description": "Handler responses use no-store; Axum path rejection may omit it.",

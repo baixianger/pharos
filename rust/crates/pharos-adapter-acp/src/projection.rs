@@ -151,6 +151,8 @@ impl AcpTurnParts {
                 *input_slot = Some(input);
             }
         }
+        // ACP permits initial tool_call frames to include content and output.
+        self.on_tool_call_update(update);
     }
 
     fn on_tool_call_update(&mut self, update: &Value) {
@@ -300,8 +302,14 @@ fn raw_input(update: &Value) -> Option<String> {
 
 /// Captured `rawOutput` → `(stdout ++ stderr verbatim, exitCode)`.
 fn raw_output(update: &Value) -> (Option<String>, Option<i64>) {
-    let Some(raw_output) = update.get("rawOutput") else {
-        return (None, None);
+    let raw = update.get("rawOutput");
+    let Some(raw_output) = raw.filter(|v| v.get("stdout").is_some() || v.get("stderr").is_some()) else {
+        let texts: Vec<&str> = update.get("content").and_then(Value::as_array).into_iter().flatten()
+            .filter(|item| item.get("type").and_then(Value::as_str) == Some("content"))
+            .filter_map(|item| item.get("content"))
+            .filter(|content| content.get("type").and_then(Value::as_str) == Some("text"))
+            .filter_map(|content| content.get("text").and_then(Value::as_str)).collect();
+        return ((!texts.is_empty()).then(|| texts.join("\n")), None);
     };
     let stdout = raw_output
         .get("stdout")

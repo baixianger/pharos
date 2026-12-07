@@ -30,7 +30,7 @@ impl Events {
         let valid_event = match event.get("eventType").and_then(|v| v.as_str()) {
             Some("sessionResyncRequired") => event.get("sessionId").and_then(|v| v.as_str()) == Some(session),
             Some("sessionUpdated") => event.pointer("/session/sessionId").and_then(|v| v.as_str()) == Some(session),
-            Some("turnCompleted") => event.pointer("/turn/sessionId").and_then(|v| v.as_str()) == Some(session),
+            Some("turnCompleted" | "turnUpdated") => event.pointer("/turn/sessionId").and_then(|v| v.as_str()) == Some(session),
             _ => false,
         };
         if seq != w.next || !valid_event || serde_json::to_vec(&event).map_or(true, |v| v.len() > MAX_FRAME) || w.tx.try_send({ let mut frame = event; frame["seq"] = json!(seq); frame }).is_err() {
@@ -119,6 +119,35 @@ mod tests {
         assert!(rx.recv().await.is_none());
         let (_, mut rx) = events.add(&owner, "a").unwrap();
         events.clear_node("t", "n"); assert!(rx.recv().await.is_none());
+    }
+    #[tokio::test]
+    async fn turn_updates_preserve_parts_and_enforce_identity_sequence_and_size() {
+        let events = Events::default();
+        let owner = binding("tenant", "node");
+        let update = |session: &str| json!({
+            "eventType":"turnUpdated", "turn": {"sessionId": session, "turnId":"turn-1",
+                "parts":[{"type":"text", "text":"hello"}, {"type":"tool", "payload":{"answer":42}}]}
+        });
+        let (id, mut rx) = events.add(&owner, "session").unwrap();
+        assert!(!events.receive(&binding("other", "node"), &id, "session", 1, update("session")));
+        assert!(!events.receive(&binding("tenant", "other"), &id, "session", 1, update("session")));
+        let frame = update("session");
+        assert!(events.receive(&owner, &id, "session", 1, frame.clone()));
+        let mut expected = frame;
+        expected["seq"] = json!(1);
+        assert_eq!(rx.recv().await.unwrap(), expected);
+        assert!(!events.receive(&owner, &id, "session", 3, update("session")));
+        assert!(rx.recv().await.is_none());
+
+        let (id, mut rx) = events.add(&owner, "session").unwrap();
+        assert!(!events.receive(&owner, &id, "session", 1, update("other-session")));
+        assert!(rx.recv().await.is_none());
+
+        let (id, mut rx) = events.add(&owner, "session").unwrap();
+        let mut oversized = update("session");
+        oversized["turn"]["parts"][0]["text"] = json!("x".repeat(MAX_FRAME));
+        assert!(!events.receive(&owner, &id, "session", 1, oversized));
+        assert!(rx.recv().await.is_none());
     }
     #[test]
     fn full_unwatch_queue_fences_only_its_node_generation() {

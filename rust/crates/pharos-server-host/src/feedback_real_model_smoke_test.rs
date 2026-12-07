@@ -180,7 +180,7 @@ async fn opencode_go_real_model_creates_synthetic_task() {
     let evidence_membership = membership.clone();
     let evidence_channel = channel.clone();
     let evidence_thread = thread.clone();
-    let binding = WorkerBinding {
+    let binding = WorkerBinding { allowed_models: Vec::new(),
         tenant: tenant.clone(),
         channel: channel.clone(),
         principal: owner,

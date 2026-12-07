@@ -431,10 +431,10 @@ impl Coordinator {
             old_body,
             principal,
             member,
-            model,
-            steps,
-            tools,
-            budget,
+            _model,
+            _steps,
+            _tools,
+            _budget,
             old_consent,
             message_id,
         )) = old
@@ -442,10 +442,6 @@ impl Coordinator {
             if old_body != body
                 || principal != scope.principal
                 || member != scope.member_instance
-                || model != scope.model_ref
-                || steps != max_steps
-                || tools != max_tools
-                || budget != Some(budget_ms)
                 || old_consent != consent_json
             {
                 return Err(Error::Conflict);
@@ -894,6 +890,16 @@ impl Coordinator {
         Ok(())
     }
     /// Keep a retryable pre-acquisition failure durable without changing its pinned scope.
+    /// A removed host profile cannot execute, but remains visible as blocked.
+    pub fn block_unconfigured_direct(&self, channel: &str, agent: &str, principal: &str, member: &str, allowed_pins: &[String]) -> Result<()> {
+        let mut query = self.db.prepare("SELECT r.id,r.model_ref FROM sa_run r JOIN sa_direct d ON d.run=r.id WHERE r.channel=?1 AND r.agent=?2 AND r.principal=?3 AND r.member_instance=?4 AND r.status IN ('ready','blocked_retry')")?;
+        let rows = query.query_map(params![channel,agent,principal,member], |r| Ok((r.get::<_, String>(0)?,r.get::<_, String>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        drop(query);
+        for (run, pin) in rows {
+            if !allowed_pins.contains(&pin) { self.mark_blocked(&run, true)?; }
+        }
+        Ok(())
+    }
     pub fn mark_blocked(&self, run: &str, scope_mismatch: bool) -> Result<()> {
         let status = if scope_mismatch { "blocked_scope" } else { "blocked_retry" };
         self.db.execute("UPDATE sa_run SET status=?2 WHERE id=?1 AND status IN ('ready','blocked_scope','blocked_retry')", params![run, status])?;
@@ -1440,15 +1446,20 @@ impl Coordinator {
             "INSERT INTO sa_message(run,kind,body) VALUES(?1,'tool',?2)",
             params![run, message],
         )?;
-        let next = match status.as_str() {
+        let unresolved: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM sa_tool WHERE run=?1 AND state IN ('unknown','waiting'))", [&run], |r| r.get(0))?;
+        let next = if unresolved { status.as_str() } else { match status.as_str() {
             "cancelled_unknown" => "cancelled",
             "expired_unknown" => "expired",
             _ => "ready",
-        };
+        }};
         tx.execute(
             "UPDATE sa_run SET status=?2 WHERE id=?1",
             params![run, next],
         )?;
+        if !unresolved {
+            // Only the confirmed run may release its own retained fence.
+            tx.execute("UPDATE sa_channel SET active_run=NULL,epoch=epoch+1 WHERE channel=(SELECT channel FROM sa_run WHERE id=?1) AND active_run=?1", [&run])?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -1467,24 +1478,32 @@ impl Coordinator {
             .optional()?
             .flatten();
         if let Some(run) = run {
+            let status: String = tx.query_row("SELECT status FROM sa_run WHERE id=?1", [&run], |r| r.get(0))?;
             let unknown: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM sa_tool WHERE run=?1 AND state='unknown')",
                 [&run],
                 |r| r.get(0),
             )?;
+            let waiting: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM sa_tool WHERE run=?1 AND state='waiting')", [&run], |r| r.get(0))?;
+            if waiting { return Err(Error::Conflict); }
+            let uncertain = unknown || matches!(status.as_str(), "modeling" | "unknown");
             tx.execute(
                 "UPDATE sa_run SET status=?2 WHERE id=?1",
-                params![run, if unknown { "unknown" } else { "ready" }],
+                params![run, if uncertain { "unknown" } else { "ready" }],
             )?;
-            tx.execute(
-                "UPDATE sa_channel SET active_run=NULL,epoch=epoch+1 WHERE channel=?1",
-                [channel],
-            )?;
+            if uncertain {
+                tx.execute("UPDATE sa_channel SET epoch=epoch+1 WHERE channel=?1 AND active_run=?2", params![channel,run])?;
+            } else {
+                tx.execute("UPDATE sa_channel SET active_run=NULL,epoch=epoch+1 WHERE channel=?1", [channel])?;
+            }
         }
         tx.commit()?;
         Ok(())
     }
     /// Recover only the exact configured scope while the host holds its exclusive worker lease.
+    pub fn active_run_id(&self, channel: &str) -> Result<Option<String>> {
+        Ok(self.db.query_row("SELECT active_run FROM sa_channel WHERE channel=?1", [channel], |r| r.get(0)).optional()?.flatten())
+    }
     pub fn recover_scoped(&mut self, scope: &Scope) -> Result<bool> {
         if self.tenant_id() != scope.tenant { return Err(Error::Conflict); }
         let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -1498,14 +1517,20 @@ impl Coordinator {
         ).optional()?;
         let Some((channel, principal, member, model, agent, status)) = row else { return Err(Error::Conflict); };
         if channel != scope.channel || principal != scope.principal || member != scope.member_instance
-            || model != scope.model_ref || agent != scope.agent || !matches!(status.as_str(), "running" | "modeling") {
+            || model != scope.model_ref || agent != scope.agent || !matches!(status.as_str(), "running" | "modeling" | "unknown") {
             return Err(Error::Conflict);
         }
         let unknown: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM sa_tool WHERE run=?1 AND state='unknown')", [&run], |r| r.get(0))?;
         let waiting: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM sa_tool WHERE run=?1 AND state='waiting')", [&run], |r| r.get(0))?;
         if waiting { return Err(Error::Conflict); }
-        if tx.execute("UPDATE sa_run SET status=?2 WHERE id=?1 AND status=?3", params![run, if unknown { "unknown" } else { "ready" }, status])? != 1
-            || tx.execute("UPDATE sa_channel SET active_run=NULL,epoch=epoch+1 WHERE channel=?1 AND active_run=?2", params![channel,run])? != 1 { return Err(Error::Conflict); }
+        let uncertain = unknown || matches!(status.as_str(), "modeling" | "unknown");
+        if tx.execute("UPDATE sa_run SET status=?2 WHERE id=?1 AND status=?3", params![run, if uncertain { "unknown" } else { "ready" }, status])? != 1 { return Err(Error::Conflict); }
+        let changed = if uncertain {
+            tx.execute("UPDATE sa_channel SET epoch=epoch+1 WHERE channel=?1 AND active_run=?2", params![channel,run])?
+        } else {
+            tx.execute("UPDATE sa_channel SET active_run=NULL,epoch=epoch+1 WHERE channel=?1 AND active_run=?2", params![channel,run])?
+        };
+        if changed != 1 { return Err(Error::Conflict); }
         tx.commit()?;
         Ok(true)
     }

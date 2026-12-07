@@ -35,7 +35,15 @@ This revision intentionally expands the delivery-options response enum with `dor
 
 Optional `inputConfig` distinguishes effective/pending choices and writable fields; `nativeCommands` is a current per-session advertisement (missing means unknown, empty means none). Commands use `commands/native`, never an ordinary prompt fallback. Older remote peers that lack the typed action remain unsupported. Upgrade the owning Node before exposing these controls; a new snapshot does not establish deployed support.
 
-The private Super Agent run `stream` endpoint sends `partial` snapshots, `reset` and `terminal`. Reconnect only reads the same authenticated run; final authoritative messages come from the normal message/run routes. Older Servers may lack streaming, in which case retain read-only polling. Super Agent input choices currently remain read-only metadata. These changes do not require a change to the Session creation request introduced in0.7.0.
+The private Super Agent run `stream` endpoint sends `partial` snapshots, `reset` and `terminal`. Reconnect only reads the same authenticated run; final authoritative messages come from the normal message/run routes. Older Servers may lack streaming, in which case retain read-only polling. The SQLite Super Agent implementation can select an advertised allowed model for the next run; PostgreSQL selection and reasoning effort remain unsupported unless the Server explicitly reports support. These changes do not require a change to the Session creation request introduced in0.7.0.
+
+## Optional presentation and input fields
+
+`displayName` and message `author` are optional presentation data where their schema permits them. Preserve the stable principal, membership and provider identities for authorization and routing; a display name is not an identity. Handle absent fields and older peers without inventing names.
+
+`modelSelection` on a Super Agent message selects an allowed model for that run where supported. The Server validates the model against its actual allowed set; an OpenAPI field alone does not establish a deployed backend capability. SQLite currently supports next-run selection; PostgreSQL and effort controls remain separate, unsupported paths until implemented and verified.
+
+Session `inputConfig.supportsCombinedModelAndEffort` defaults to false. Only send a combined update if it is explicitly true and both specific fields are writable and accept the requested choices. Missing capability means unsupported or unknown, not permission to guess; effective and pending values may differ. Display provider-specific controls only from the owning Node's actual advertisement.
 
 ## Session creation contract
 

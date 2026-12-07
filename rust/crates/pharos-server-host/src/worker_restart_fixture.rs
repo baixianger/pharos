@@ -36,7 +36,7 @@ mod restart_acceptance {
         loop {
             if path.is_file() { return; }
             assert!(child.0.as_mut().unwrap().try_wait().expect("child status").is_none(), "child exited before fixture marker");
-            assert!(Instant::now()<until, "fixture marker timeout");
+            assert!(Instant::now()<until, "fixture marker timeout: {}", path.file_name().and_then(|v|v.to_str()).unwrap_or("unknown"));
             tokio::time::sleep(Duration::from_millis(40)).await;
         }
     }
@@ -57,7 +57,7 @@ mod restart_acceptance {
     }
     async fn await_state(runtime: &pharos_server::TenantRuntime, delivery: &str, expected: &str) {
         let until=Instant::now()+Duration::from_secs(20);
-        while state(runtime,delivery).0!=expected { assert!(Instant::now()<until,"run did not reach expected state"); tokio::time::sleep(Duration::from_millis(40)).await; }
+        loop { let actual=state(runtime,delivery).0; if actual==expected { break; } assert!(Instant::now()<until,"fixture delivery {delivery} expected {expected}, got {actual}"); tokio::time::sleep(Duration::from_millis(40)).await; }
     }
     struct BlockingModel { marker: std::path::PathBuf }
     impl ModelPort for BlockingModel {
@@ -330,7 +330,7 @@ mod restart_acceptance {
         let model_file = dir.path().join("model-token");
         std::fs::write(&model_file, "synthetic-model-key").unwrap();
         std::fs::set_permissions(&model_file, std::fs::Permissions::from_mode(0o600)).unwrap();
-        let binding = WorkerBinding {
+        let binding = WorkerBinding { allowed_models: Vec::new(),
             tenant: tenant.clone(),
             channel: channel.channel_id,
             principal: owner.clone(),
@@ -382,8 +382,12 @@ mod restart_acceptance {
             "tenant":binding.tenant,"channel":binding.channel,"principal":binding.principal,"memberInstance":binding.member_instance,"agent":binding.agent,
             "modelRef":binding.model_ref,"model":binding.model,"instructions":binding.instructions,"maxSteps":binding.max_steps,"maxTools":binding.max_tools,"budgetMs":binding.budget_ms,
             "humanInputAllowMembers":false,"humanInputMaxWaitSeconds":86400,
+            "agentSecret":{"kind":"file","path":token_file},"modelSecret":{"kind":"file","path":model_file}}, {
+            "tenant":binding2.tenant,"channel":binding2.channel,"principal":binding2.principal,"memberInstance":binding2.member_instance,"agent":binding2.agent,
+            "modelRef":binding2.model_ref,"model":binding2.model,"instructions":binding2.instructions,"maxSteps":binding2.max_steps,"maxTools":binding2.max_tools,"budgetMs":binding2.budget_ms,
+            "humanInputAllowMembers":false,"humanInputMaxWaitSeconds":86400,
             "agentSecret":{"kind":"file","path":token_file},"modelSecret":{"kind":"file","path":model_file}}],
-            "subscriptions":[{"id":"restart-subscription","tenant":tenant,"channel":binding.channel,"principal":owner,"provider":"github","repositoryId":42,"installationId":7,"secret":{"kind":"file","path":webhook_file}}, {"id":"linear-restart-subscription","tenant":tenant,"channel":binding.channel,"principal":owner,"provider":"linear","organizationId":"org-fixture","teamId":"team-fixture","projectId":"project-fixture","secret":{"kind":"file","path":webhook_file}}]});
+            "subscriptions":[{"id":"restart-subscription","tenant":tenant,"channel":binding.channel,"principal":owner,"provider":"github","repositoryId":42,"installationId":7,"secret":{"kind":"file","path":webhook_file}}, {"id":"linear-restart-subscription","tenant":tenant,"channel":binding2.channel,"principal":owner,"provider":"linear","organizationId":"org-fixture","teamId":"team-fixture","projectId":"project-fixture","secret":{"kind":"file","path":webhook_file}}]});
         private_write(&config_file,&serde_json::to_vec(&worker_json).unwrap());
         let marker=dir.path().join("acquired"); let addr1=dir.path().join("addr-one"); let addr2=dir.path().join("addr-two");
         let mut first=launch(&root,&web,&config_file,&addr1,&marker,"model"); file_ready(&addr1,&mut first).await;
@@ -399,17 +403,33 @@ mod restart_acceptance {
         first.stop(); drop(first);
         let mut second=launch(&root,&web,&config_file,&addr2,&marker,"normal"); file_ready(&addr2,&mut second).await;
         let address=std::fs::read_to_string(&addr2).unwrap(); assert_eq!(send(&address).send().await.expect("duplicate webhook request").status(),200);
-        let until=Instant::now()+Duration::from_secs(25);
+        await_state(&runtime,"restart-delivery","unknown").await;
+        let db=runtime.open_database().unwrap();
+        let (count,run,final_steps,stored_deadline):(i64,String,i64,i64)=db.query_row("SELECT count(*),max(r.id),max(r.steps),max(r.deadline_ms) FROM sa_delivery d JOIN sa_run r ON r.id=d.run WHERE d.subscription='restart-subscription' AND d.delivery='restart-delivery'",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
+        assert_eq!((count,final_steps,stored_deadline),(1,steps,deadline)); drop(db);
+        assert!(runtime.collaboration().unwrap().tasks(&user,&binding.channel).unwrap().is_empty());
+        // Explicitly abandon the unknown run; a new delivery is a new request.
+        Coordinator::open(&runtime).unwrap().cancel(&run).unwrap();
+        // A different delivery ID with the same body is deliberately deduplicated.
+        let next_payload=serde_json::json!({"action":"opened","repository":{"id":42},"installation":{"id":7},"issue":{"id":2}}).to_string();
+        let mut next_mac=Hmac::<Sha256>::new_from_slice(b"synthetic-webhook-secret-for-fixture").unwrap(); next_mac.update(next_payload.as_bytes());
+        let next_signature=format!("sha256={}",hex::encode(next_mac.finalize().into_bytes()));
+        assert_eq!(client.post(format!("http://{address}/webhooks/github/restart-subscription")).header("host","pharos.constpi.com").header("x-github-delivery","post-recovery-delivery").header("x-github-event","issues").header("x-hub-signature-256",&next_signature).body(next_payload).send().await.unwrap().status(),200);
+        let until=Instant::now()+Duration::from_secs(20);
         loop {
             let db=runtime.open_database().unwrap();
-            let (count,status,stored_deadline):(i64,String,i64)=db.query_row("SELECT count(*),coalesce(max(r.status),''),coalesce(max(r.deadline_ms),0) FROM sa_delivery d JOIN sa_run r ON r.id=d.run WHERE d.subscription='restart-subscription' AND d.delivery='restart-delivery'",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
-            assert_eq!(count,1); assert_eq!(stored_deadline,deadline); drop(db);
-            if status=="complete" { break; } assert!(Instant::now()<until,"restarted run did not complete");
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            let exists:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM sa_delivery WHERE subscription='restart-subscription' AND delivery='post-recovery-delivery')",[],|r|r.get(0)).unwrap();
+            drop(db);
+            if exists { break; }
+            if Instant::now()>=until {
+                let db=runtime.open_database().unwrap();
+                let mut q=db.prepare("SELECT delivery FROM sa_delivery WHERE subscription='restart-subscription' ORDER BY delivery").unwrap();
+                let ids=q.query_map([],|r|r.get::<_,String>(0)).unwrap().collect::<std::result::Result<Vec<_>,_>>().unwrap();
+                panic!("synthetic new delivery not admitted; fixture deliveries: {ids:?}");
+            }
+            tokio::time::sleep(Duration::from_millis(40)).await;
         }
-        let db=runtime.open_database().unwrap();
-        let final_steps:i64=db.query_row("SELECT r.steps FROM sa_delivery d JOIN sa_run r ON r.id=d.run WHERE d.subscription='restart-subscription' AND d.delivery='restart-delivery'",[],|r|r.get(0)).unwrap();
-        assert_eq!(final_steps,4); drop(db);
+        await_state(&runtime,"post-recovery-delivery","complete").await;
         let tasks=runtime.collaboration().unwrap().tasks(&user,&binding.channel).unwrap();
         assert_eq!(tasks.len(),1); assert_eq!(tasks[0].objective,"Inspect synthetic issue");
         second.stop(); drop(second);
@@ -428,14 +448,17 @@ mod restart_acceptance {
         let db=runtime.open_database().unwrap();
         let tool_state:String=db.query_row("SELECT t.state FROM sa_delivery d JOIN sa_tool t ON t.run=d.run WHERE d.subscription='linear-restart-subscription' AND d.delivery='unknown-delivery'",[],|r|r.get(0)).unwrap();
         assert_eq!(tool_state,"unknown"); drop(db);
-        assert_eq!(runtime.collaboration().unwrap().threads(&user,&binding.channel).unwrap().len(),2);
+        assert_eq!(runtime.collaboration().unwrap().threads(&user,&binding2.channel).unwrap().len(),1);
         third.stop(); drop(third);
         let mut fourth=launch(&root,&web,&config_file,&addr4,&effect_marker,"normal"); file_ready(&addr4,&mut fourth).await;
         let address=std::fs::read_to_string(&addr4).unwrap(); assert_eq!(unknown_send(&address).send().await.expect("unknown duplicate request").status(),200);
         let db=runtime.open_database().unwrap();
         let (count,run_state):(i64,String)=db.query_row("SELECT count(*),coalesce(max(r.status),'') FROM sa_delivery d JOIN sa_run r ON r.id=d.run WHERE d.subscription='linear-restart-subscription' AND d.delivery='unknown-delivery'",[],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
         assert_eq!(count,1); assert_eq!(run_state,"unknown"); drop(db);
-        assert_eq!(runtime.collaboration().unwrap().threads(&user,&binding.channel).unwrap().len(),2);
+        let db=runtime.open_database().unwrap();
+        let fenced:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM sa_channel c JOIN sa_delivery d ON d.run=c.active_run WHERE c.channel=?1 AND d.subscription='linear-restart-subscription' AND d.delivery='unknown-delivery')",[&binding2.channel],|r|r.get(0)).unwrap();
+        assert!(fenced); drop(db);
+        assert_eq!(runtime.collaboration().unwrap().threads(&user,&binding2.channel).unwrap().len(),1);
         assert_eq!(runtime.collaboration().unwrap().tasks(&user,&binding.channel).unwrap().len(),1);
         fourth.stop(); drop(fourth);
         // Real elapsed budget: restart may serve other traffic, but it must not invoke
@@ -451,9 +474,12 @@ mod restart_acceptance {
         loop { let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64; if now>expired_before.2 { break; } assert!(Instant::now()<expiry_bound,"fixture expiry wait exceeded bound"); tokio::time::sleep(Duration::from_millis(50)).await; }
         let expired_addr=dir.path().join("expired-addr"); let no_model=dir.path().join("expired-model-must-not-run");
         let mut expired_host=launch(&root,&web,&short_file,&expired_addr,&no_model,"model"); file_ready(&expired_addr,&mut expired_host).await;
-        await_state(&runtime,"expired-delivery","expired").await; let expired_after=state(&runtime,"expired-delivery");
+        await_state(&runtime,"expired-delivery","unknown").await;
+        let db=runtime.open_database().unwrap(); let expired_run:String=db.query_row("SELECT run FROM sa_delivery WHERE subscription='restart-subscription' AND delivery='expired-delivery'",[],|r|r.get(0)).unwrap(); drop(db);
+        assert!(Coordinator::open(&runtime).unwrap().expire_if_due(&expired_run).unwrap());
+        let expired_after=state(&runtime,"expired-delivery"); assert_eq!(expired_after.0,"expired");
         assert_eq!((expired_after.1,expired_after.2),(expired_before.1,expired_before.2)); assert!(!no_model.exists());
-        assert_eq!(runtime.collaboration().unwrap().threads(&user,&binding.channel).unwrap().len(),2);
+        assert_eq!(runtime.collaboration().unwrap().threads(&user,&binding.channel).unwrap().len(),1);
         expired_host.stop(); drop(expired_host);
         // A different model config cannot recover another model's in-flight run.
         let model_marker=dir.path().join("model-before-change"); let model_addr=dir.path().join("model-before-addr");
@@ -463,12 +489,15 @@ mod restart_acceptance {
         let mut changed=worker_json.clone(); changed["bindings"][0]["model"]=serde_json::json!("synthetic-other-model");
         let changed_file=dir.path().join("changed-model-config.json"); private_write(&changed_file,&serde_json::to_vec(&changed).unwrap());
         let changed_addr=dir.path().join("changed-model-addr"); let mut changed_host=launch(&root,&web,&changed_file,&changed_addr,&model_marker,"normal");
-        assert!(!await_terminal(&mut changed_host).await.success()); assert!(!changed_addr.exists()); changed_host.stop(); drop(changed_host);
-        assert_eq!(state(&runtime,"model-changed"),model_before); assert_eq!(runtime.collaboration().unwrap().threads(&user,&binding.channel).unwrap().len(),2);
+        file_ready(&changed_addr,&mut changed_host).await; await_state(&runtime,"model-changed","unknown").await;
+        let changed_state=state(&runtime,"model-changed"); assert_eq!((changed_state.1,changed_state.2),(model_before.1,model_before.2));
+        assert_eq!(runtime.collaboration().unwrap().threads(&user,&binding.channel).unwrap().len(),1); changed_host.stop(); drop(changed_host);
         // Restore the original model to release this synthetic stale run before
         // the independently fenced live Channel-membership scenario.
         let restored_addr=dir.path().join("original-model-addr"); let mut restored=launch(&root,&web,&config_file,&restored_addr,&model_marker,"normal");
-        file_ready(&restored_addr,&mut restored).await; await_state(&runtime,"model-changed","complete").await; restored.stop(); drop(restored);
+        file_ready(&restored_addr,&mut restored).await; await_state(&runtime,"model-changed","unknown").await; restored.stop(); drop(restored);
+        let db=runtime.open_database().unwrap(); let model_run:String=db.query_row("SELECT run FROM sa_delivery WHERE subscription='restart-subscription' AND delivery='model-changed'",[],|r|r.get(0)).unwrap(); drop(db);
+        Coordinator::open(&runtime).unwrap().cancel(&model_run).unwrap();
         let member_marker=dir.path().join("member-before-change"); let member_addr=dir.path().join("member-before-addr");
         let mut member_host=launch(&root,&web,&config_file,&member_addr,&member_marker,"model"); file_ready(&member_addr,&mut member_host).await;
         send_action(&client,&std::fs::read_to_string(&member_addr).unwrap(),"membership-changed","unassigned").await;
@@ -480,7 +509,9 @@ mod restart_acceptance {
         assert_eq!(state(&runtime,"membership-changed"),member_before); assert_eq!(runtime.collaboration().unwrap().threads(&user,&binding.channel).unwrap().len(),threads_before);
         let store=runtime.collaboration().unwrap(); store.set_member(&user,&binding.channel,&actor,"member",true).unwrap(); drop(store);
         let restored_addr=dir.path().join("member-restored-addr"); let mut restored=launch(&root,&web,&config_file,&restored_addr,&member_marker,"normal");
-        file_ready(&restored_addr,&mut restored).await; await_state(&runtime,"membership-changed","complete").await; restored.stop(); drop(restored);
+        file_ready(&restored_addr,&mut restored).await; await_state(&runtime,"membership-changed","unknown").await; restored.stop(); drop(restored);
+        let db=runtime.open_database().unwrap(); let member_run:String=db.query_row("SELECT run FROM sa_delivery WHERE subscription='restart-subscription' AND delivery='membership-changed'",[],|r|r.get(0)).unwrap(); drop(db);
+        Coordinator::open(&runtime).unwrap().cancel(&member_run).unwrap();
         let threads_before_revoke=runtime.collaboration().unwrap().threads(&user,&binding.channel).unwrap().len();
         // A revoked Agent cannot use startup recovery to reacquire its old run.
         let revoked_marker=dir.path().join("revoked-acquired"); let addr5=dir.path().join("addr-five"); let addr6=dir.path().join("addr-six");

@@ -41,6 +41,9 @@ pub struct SessionConfigView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionInputConfig {
+    /// The adapter can stage both fields together, all or none.
+    #[serde(default)]
+    pub supports_combined_model_and_effort: bool,
     pub model: InputConfigField,
     pub reasoning_effort: InputConfigField,
     pub approval_policy: InputConfigField,
@@ -80,6 +83,7 @@ impl SessionInputConfig {
             scope: "nextTurn".to_owned(),
         };
         Self {
+            supports_combined_model_and_effort: false,
             model: field(),
             reasoning_effort: field(),
             approval_policy: field(),

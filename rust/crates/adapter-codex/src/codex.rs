@@ -1492,6 +1492,7 @@ impl SessionAdapter for CodexSessionAdapter {
         };
         let unknown = || field(None, None, Vec::new(), "notReportedByProvider");
         Ok(Some(SessionInputConfig {
+            supports_combined_model_and_effort: true,
             model: field(
                 current("model"),
                 pending.0,

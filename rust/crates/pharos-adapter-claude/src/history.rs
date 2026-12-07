@@ -1,5 +1,4 @@
-//! Bounded, read-only text history from a Claude CLI transcript.
-//! Select the latest main-chain leaf as in Anthropic SDK; tool details are not projected.
+//! Bounded, read-only main-chain history from a Claude CLI transcript.
 use pharos_api::{CanonicalTurn, TurnPart, TurnStatus};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -281,7 +280,8 @@ fn scan(
         };
     }
     chain.reverse();
-    let mut turns = Vec::new();
+    let mut turns: Vec<CanonicalTurn> = Vec::new();
+    let mut calls: HashMap<String, usize> = HashMap::new();
     for i in chain {
         let v = &entries[i];
         if v["isMeta"] == true {
@@ -292,33 +292,25 @@ fn scan(
             Some("assistant") => "assistant",
             _ => continue,
         };
-        let mut texts = Vec::new();
-        match &v["message"]["content"] {
-            Value::String(s) if role == "user" => texts.push(s.clone()),
-            Value::Array(parts) => {
-                for p in parts {
-                    if p["type"] == "text" {
-                        if let Some(s) = p["text"].as_str() {
-                            texts.push(s.into());
+        let mut parts = Vec::new();
+        // Tool results are user records but belong to the preceding exact call,
+        // not to a synthetic human turn.
+        if role == "user" {
+            if let Some(blocks) = v["message"]["content"].as_array() {
+                for block in blocks.iter().filter(|b| b["type"] == "tool_result") {
+                    if let Some(id) = block["tool_use_id"].as_str() {
+                        if let Some(turn) = calls.get(id).and_then(|index| turns.get_mut(*index)) {
+                            super::project_message(&mut turn.parts, &serde_json::json!({"content":[block]}), true);
                         }
                     }
                 }
             }
-            _ => {}
+            super::project_message(&mut parts, &v["message"], true);
+        } else {
+            super::project_message(&mut parts, &v["message"], false);
         }
-        if texts.is_empty() {
-            continue;
-        }
-        let parts = texts
-            .into_iter()
-            .map(|text| {
-                if role == "user" {
-                    TurnPart::UserText { text }
-                } else {
-                    TurnPart::Text { text }
-                }
-            })
-            .collect();
+        if parts.is_empty() { continue; }
+        for part in &parts { if let TurnPart::ToolCall { call_id, .. } = part { calls.insert(call_id.clone(), turns.len()); } }
         turns.push(CanonicalTurn {
             turn_id: v["uuid"].as_str().unwrap_or("").into(),
             session_id: session.into(),
@@ -351,6 +343,26 @@ mod tests {
     }
     fn record(id: &str, parent: Option<&str>, typ: &str, session: &str, cwd: &Path) -> String {
         serde_json::json!({"uuid":id,"parentUuid":parent,"type":typ,"sessionId":session,"cwd":cwd,"message":{"role":typ,"content":[{"type":"text","text":id}]}}).to_string()
+    }
+    #[test]
+    fn tool_results_stay_with_exact_call_across_pages_without_fake_user_turn() {
+        let (d, home, file, id) = fixture();
+        let cwd = d.path().join("workspace");
+        let mut f = fs::File::create(&file).unwrap();
+        writeln!(f, "{}", record("u", None, "user", &id, &cwd)).unwrap();
+        let mut assistant: Value = serde_json::from_str(&record("a", Some("u"), "assistant", &id, &cwd)).unwrap();
+        assistant["message"]["content"] = serde_json::json!([{ "type":"tool_use", "id":"one", "name":"Read", "input":{} }, { "type":"tool_use", "id":"two", "name":"Bash", "input":{} }]);
+        writeln!(f, "{assistant}").unwrap();
+        let mut result: Value = serde_json::from_str(&record("r", Some("a"), "user", &id, &cwd)).unwrap();
+        result["message"]["content"] = serde_json::json!([{ "type":"tool_result", "tool_use_id":"two", "is_error":true, "content":"failed" }, { "type":"tool_result", "tool_use_id":"one", "content":"ok" }]);
+        writeln!(f, "{result}").unwrap();
+        writeln!(f, "{}", record("final", Some("r"), "assistant", &id, &cwd)).unwrap();
+        let (latest, cursor) = page_in(&home, &file, &id, cwd.to_str().unwrap(), "s", None, 1).unwrap();
+        assert_eq!(latest[0].turn_id, "final");
+        let (old, _) = page_in(&home, &file, &id, cwd.to_str().unwrap(), "s", cursor.as_deref(), 1).unwrap();
+        assert_eq!(old[0].turn_id, "a");
+        assert!(matches!(&old[0].parts[0], TurnPart::ToolCall { status: pharos_api::ToolCallStatus::Completed, output: Some(text), .. } if text == "ok"));
+        assert!(matches!(&old[0].parts[1], TurnPart::ToolCall { status: pharos_api::ToolCallStatus::Failed, error: Some(text), .. } if text == "failed"));
     }
     #[test]
     fn pages_follow_latest_branch_and_reject_foreign_source() {

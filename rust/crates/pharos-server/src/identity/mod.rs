@@ -69,6 +69,14 @@ pub async fn authenticate_headers(
     auth: &IdentityAuth,
     headers: &HeaderMap,
 ) -> Result<Option<String>, axum::http::StatusCode> {
+    Ok(authenticate_headers_profile(auth, headers).await?.map(|(id, _)| id))
+}
+
+/// Return the authenticated user's own name, never a caller-selected profile.
+pub async fn authenticate_headers_profile(
+    auth: &IdentityAuth,
+    headers: &HeaderMap,
+) -> Result<Option<(String, Option<String>)>, axum::http::StatusCode> {
     if headers
         .get_all(axum::http::header::AUTHORIZATION)
         .iter()
@@ -101,14 +109,15 @@ pub async fn authenticate_headers(
             .await
             .map_err(|response| response.status())?;
     match session {
-        Some(session) => Ok(Some(
+        Some(session) => Ok(Some((
             session
                 .user
                 .id()
                 .typed()
                 .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?
                 .to_string(),
-        )),
+            session.user.name.typed().ok().and_then(Option::as_ref).filter(|name| !name.trim().is_empty()).cloned(),
+        ))),
         None => Ok(None),
     }
 }

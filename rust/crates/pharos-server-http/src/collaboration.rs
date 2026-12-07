@@ -779,17 +779,21 @@ async fn members<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync +
         if current != m.membership_instance {
             continue;
         }
-        if m.kind == ChatActorKind::Agent {
+        let display_name = if m.kind == ChatActorKind::Agent {
             let registry = match pharos_server::agents::Registry::open(&r) {
                 Ok(v) => v,
                 Err(_) => return err(StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
             };
             match registry.candidate_by_id(&m.actor_id) {
-                Ok(a) if a.owner == m.owner_principal_id && a.membership == current => (),
+                Ok(a) if a.owner == m.owner_principal_id && a.membership == current => Some(a.name),
                 _ => continue,
             }
+        } else { None };
+        let mut member = json!({"kind":match m.kind{ChatActorKind::User=>"user",ChatActorKind::Agent=>"agent"},"actorId":m.actor_id,"ownerPrincipalId":m.owner_principal_id,"sessionRef":m.session_ref,"role":m.role});
+        if let Some(name) = display_name.filter(|name| !name.trim().is_empty()) {
+            member["displayName"] = json!(name);
         }
-        output.push(json!({"kind":match m.kind{ChatActorKind::User=>"user",ChatActorKind::Agent=>"agent"},"actorId":m.actor_id,"ownerPrincipalId":m.owner_principal_id,"sessionRef":m.session_ref,"role":m.role}));
+        output.push(member);
     }
     success(json!({"members":output}))
 }

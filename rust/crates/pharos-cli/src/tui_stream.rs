@@ -37,7 +37,10 @@ fn publish(
 ) {
     if let Ok(mut slot) = latest.lock() {
         if !cancelled.load(Ordering::Acquire)
-            && !matches!(slot.as_ref().map(|u| &u.event), Some(StreamEvent::Terminal))
+            && !matches!(
+                slot.as_ref().map(|u| &u.event),
+                Some(StreamEvent::Terminal | StreamEvent::AccessDenied)
+            )
         {
             *slot = Some(StreamUpdate {
                 target: target.clone(),
@@ -64,6 +67,7 @@ pub(crate) enum StreamEvent {
     Terminal,
     /// Stream is unavailable or disconnected. Continue ordinary polling.
     Unavailable,
+    AccessDenied,
 }
 #[derive(Clone, Debug)]
 pub(crate) struct StreamUpdate {
@@ -165,8 +169,14 @@ impl Stream {
                         &publish,
                     )
                 })();
-                if result.is_err() && !stop.load(Ordering::Acquire) {
-                    publish(StreamEvent::Unavailable);
+                if let Err(error) = result
+                    && !stop.load(Ordering::Acquire)
+                {
+                    publish(if error == "HTTP 401" || error == "HTTP 403" {
+                        StreamEvent::AccessDenied
+                    } else {
+                        StreamEvent::Unavailable
+                    });
                 }
             });
         if result.is_err() {
@@ -422,6 +432,67 @@ mod tests {
         assert_eq!(
             slot.lock().unwrap().as_ref().unwrap().event,
             StreamEvent::Terminal
+        );
+    }
+
+    #[test]
+    fn revoked_stream_reports_access_denied_and_keeps_that_signal() {
+        use std::{io::Write, net::TcpListener, time::Instant};
+        static LIMIT: WorkerLimit = WorkerLimit(AtomicUsize::new(0));
+        for status in [401, 403] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let base = Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+            let server = thread::spawn(move || {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let mut request = [0u8; 2048];
+                let _ = socket.read(&mut request).unwrap();
+                write!(
+                    socket,
+                    "HTTP/1.1 {status} Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                )
+                .unwrap();
+            });
+            let target = StreamTarget {
+                generation: 1,
+                tenant: "t".into(),
+                channel: "c".into(),
+                run: "r".into(),
+            };
+            let stream = Stream::start_with_limit(
+                base.clone(),
+                base,
+                "synthetic".into(),
+                "t".into(),
+                target,
+                &LIMIT,
+            );
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let update = loop {
+                if let Some(update) = stream.take() {
+                    break update;
+                }
+                assert!(Instant::now() < deadline);
+                thread::yield_now();
+            };
+            assert_eq!(update.event, StreamEvent::AccessDenied);
+            server.join().unwrap();
+        }
+        let slot = Mutex::new(None);
+        let cancelled = AtomicBool::new(false);
+        let target = StreamTarget {
+            generation: 1,
+            tenant: "t".into(),
+            channel: "c".into(),
+            run: "r".into(),
+        };
+        publish(&slot, &cancelled, &target, StreamEvent::AccessDenied);
+        publish(&slot, &cancelled, &target, StreamEvent::Unavailable);
+        assert_eq!(
+            slot.lock().unwrap().as_ref().unwrap().event,
+            StreamEvent::AccessDenied
         );
     }
 

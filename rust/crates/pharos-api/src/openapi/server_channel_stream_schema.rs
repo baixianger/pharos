@@ -12,8 +12,9 @@ pub(super) fn install(doc: &mut Value) {
     }
     schemas.insert("ServerChannelMainMessage".into(),json!({"type":"object","required":["id","channelId","author","body","replyToMessageId","createdAtMs"],"properties":{"id":{"type":"string"},"channelId":{"type":"string"},"author":{"$ref":"#/components/schemas/HostedMessageAuthor"},"body":{"type":"string"},"createdAtMs":{"type":"integer","format":"int64"},"replyToMessageId":{"type":["string","null"],"description":"Source message in this Channel main stream, or null."}}}));
     schemas.insert("ServerChannelMainSend".into(),json!({"type":"object","additionalProperties":false,"required":["body"],"properties":{"body":{"type":"string","description":"Nonblank and at most 16384 UTF-8 bytes."},"replyToMessageId":{"type":["string","null"],"description":"Existing message in this Channel main stream."}}}));
+    schemas["ServerChannelMainSend"]["properties"]["targetMemberIds"] = json!({"type":"array","items":{"type":"string"},"description":"Non-empty recipient lists are not supported and return 501 without writing a message."});
     schemas.insert("ServerChannelMainPage".into(),json!({"type":"object","required":["messages"],"properties":{"messages":{"type":"array","items":{"$ref":"#/components/schemas/ServerChannelMainMessage"}},"nextCursor":{"type":["string","null"]},"previousCursor":{"type":["string","null"]}},"oneOf":[{"required":["nextCursor"]},{"required":["previousCursor"]}]}));
-    schemas.insert("ServerChannelMainError".into(),json!({"type":"object","required":["error"],"properties":{"error":{"type":"object","required":["code"],"properties":{"code":{"enum":["unauthorized","invalidRequest","forbidden","notFound","conflict","unavailable"]}}}}}));
+    schemas.insert("ServerChannelMainError".into(),json!({"type":"object","required":["error"],"properties":{"error":{"type":"object","required":["code"],"properties":{"code":{"enum":["unauthorized","invalidRequest","forbidden","notFound","conflict","unavailable","unsupportedOperation"]}}}}}));
     let base = "/api/v1/tenants/{tenantId}/channels/{channelId}/messages";
     let key =
         json!({"type":"string","pattern":"^(?!\\.{1,2}$)[A-Za-z0-9._~-]{1,128}$"});
@@ -39,7 +40,7 @@ pub(super) fn install(doc: &mut Value) {
     ] {
         let mut op = json!({"operationId":id,"x-pharos-role":"server","x-pharos-schema-status":"complete","security":[{"ServerSessionCookie":[]},{"ServerSecureSessionCookie":[]}],"description":"User cookie session only; Authorization headers are rejected. Current tenant and Channel membership required. This is the shared Channel main stream, not a child Thread.","responses":{"200":{"description":"Success","content":{"application/json":{"schema":{"$ref":format!("#/components/schemas/{response}")}}}}}});
         let statuses: &[&str] = if method == "post" {
-            &["400", "401", "403", "404", "409", "503"]
+            &["400", "401", "403", "404", "409", "501", "503"]
         } else {
             &["400", "401", "403", "404", "503"]
         };
@@ -50,6 +51,7 @@ pub(super) fn install(doc: &mut Value) {
                 "403" => "forbidden",
                 "404" => "notFound",
                 "409" => "conflict",
+                "501" => "unsupportedOperation",
                 _ => "unavailable",
             };
             op["responses"][code] = json!({"description":"Request rejected","content":{"application/json":{"schema":{"allOf":[{"$ref":"#/components/schemas/ServerChannelMainError"},{"properties":{"error":{"properties":{"code":{"const":value}}}}}]}}}});

@@ -4,8 +4,8 @@ use crossterm::event::{Event, KeyCode, KeyEventKind, MouseButton, MouseEventKind
 use ratatui::{layout::{Position, Rect}, widgets::{Clear, List, ListItem, Paragraph}};
 const THEMES: [(&str,&str);6] = [("mocha","Catppuccin Mocha"),("latte","Catppuccin Latte"),("frappe","Catppuccin Frappé"),("macchiato","Catppuccin Macchiato"),("nord","Nord"),("terminal","Terminal")];
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum SettingsAction { None, Permissions, ToggleMouse }
-pub(crate) struct Settings { projects:usize, sessions:usize, saved_projects:usize, saved_sessions:usize, project_minus:Rect, project_plus:Rect, session_minus:Rect, session_plus:Rect, path: PathBuf, selected: usize, original: usize, pub open: bool, area: Rect, list_rect: Rect, save_rect: Rect, cancel_rect: Rect, offset: usize, error: Option<String>, mouse: bool, permissions: bool, mouse_rect: Rect, permissions_rect: Rect }
+pub(crate) enum SettingsAction { None, ToggleMouse }
+pub(crate) struct Settings { projects:usize, sessions:usize, saved_projects:usize, saved_sessions:usize, project_minus:Rect, project_plus:Rect, session_minus:Rect, session_plus:Rect, path: PathBuf, selected: usize, original: usize, pub open: bool, area: Rect, list_rect: Rect, save_rect: Rect, cancel_rect: Rect, offset: usize, error: Option<String>, mouse: bool, mouse_rect: Rect }
 impl Settings {
  pub(crate) fn new(path: PathBuf, explicit: Option<&str>) -> Result<Self,String> {
   let loaded = read_theme(&path); let counts = read_limits(&path);
@@ -15,14 +15,14 @@ impl Settings {
   let name=name.strip_prefix("catppuccin-").unwrap_or(name);
   let selected=THEMES.iter().position(|v|v.0==name).ok_or("Unknown TUI theme")?;
   crate::tui_style::configure(Some(THEMES[selected].0))?;
-  Ok(Self{projects:limits.0,sessions:limits.1,saved_projects:limits.0,saved_sessions:limits.1,project_minus:Rect::default(),project_plus:Rect::default(),session_minus:Rect::default(),session_plus:Rect::default(),path,selected,original:selected,open:false,area:Rect::default(),list_rect:Rect::default(),save_rect:Rect::default(),cancel_rect:Rect::default(),offset:0,error,mouse:false,permissions:false,mouse_rect:Rect::default(),permissions_rect:Rect::default()})
+  Ok(Self{projects:limits.0,sessions:limits.1,saved_projects:limits.0,saved_sessions:limits.1,project_minus:Rect::default(),project_plus:Rect::default(),session_minus:Rect::default(),session_plus:Rect::default(),path,selected,original:selected,open:false,area:Rect::default(),list_rect:Rect::default(),save_rect:Rect::default(),cancel_rect:Rect::default(),offset:0,error,mouse:false,mouse_rect:Rect::default()})
  }
  pub(crate) fn recent_limits(&self) -> (usize,usize) { (self.saved_projects,self.saved_sessions) }
  pub(crate) fn show(&mut self) { self.original=self.selected;self.projects=self.saved_projects;self.sessions=self.saved_sessions;self.open=true; }
  fn save(&mut self) { match save_theme(&self.path,THEMES[self.selected].0,self.projects,self.sessions) { Ok(())=>{self.original=self.selected;self.saved_projects=self.projects;self.saved_sessions=self.sessions;self.open=false;self.error=None},Err(e)=>self.error=Some(e) } }
  fn cancel(&mut self) { self.preview(self.original); self.projects=self.saved_projects; self.sessions=self.saved_sessions; self.open=false; }
  fn preview(&mut self, n:usize) {self.selected=n.min(THEMES.len()-1);let _=crate::tui_style::configure(Some(THEMES[self.selected].0));}
- pub(crate) fn set_context(&mut self, mouse: bool, permissions: bool) { self.mouse=mouse; self.permissions=permissions; }
+ pub(crate) fn set_context(&mut self, mouse: bool) { self.mouse=mouse; }
  pub(crate) fn handle(&mut self,event:&Event) -> SettingsAction {
   match event {
    Event::Key(k) if k.kind==KeyEventKind::Press => match k.code {
@@ -30,16 +30,16 @@ impl Settings {
     KeyCode::Char('[')=>self.projects=self.projects.saturating_sub(1).max(1), KeyCode::Char(']')=>self.projects=(self.projects+1).min(20),
     KeyCode::Char('-')=>self.sessions=self.sessions.saturating_sub(1).max(1), KeyCode::Char('+')|KeyCode::Char('=')=>self.sessions=(self.sessions+1).min(20),
     KeyCode::Esc=>self.cancel(),
-    KeyCode::Enter=>self.save(), KeyCode::F(7)=>return SettingsAction::ToggleMouse, KeyCode::Char('p') if self.permissions=>{self.cancel();return SettingsAction::Permissions}, _=>{}
+    KeyCode::Enter=>self.save(), KeyCode::F(7)=>return SettingsAction::ToggleMouse, _=>{}
    },
-   Event::Mouse(m) if m.kind==MouseEventKind::Down(MouseButton::Left) => {let p=Position::new(m.column,m.row); if self.project_minus.contains(p) { self.projects=self.projects.saturating_sub(1).max(1); } else if self.project_plus.contains(p) { self.projects=(self.projects+1).min(20); } else if self.session_minus.contains(p) { self.sessions=self.sessions.saturating_sub(1).max(1); } else if self.session_plus.contains(p) { self.sessions=(self.sessions+1).min(20); } else if self.mouse_rect.contains(p) { return SettingsAction::ToggleMouse; } else if self.permissions && self.permissions_rect.contains(p) { self.cancel(); return SettingsAction::Permissions; } else if self.save_rect.contains(p) { self.save(); } else if self.cancel_rect.contains(p) { self.cancel(); } else if self.list_rect.contains(p) { let i=self.offset+usize::from(p.y-self.list_rect.y); if i<THEMES.len() {self.preview(i)} }}, _=>{}
+   Event::Mouse(m) if m.kind==MouseEventKind::Down(MouseButton::Left) => {let p=Position::new(m.column,m.row); if self.project_minus.contains(p) { self.projects=self.projects.saturating_sub(1).max(1); } else if self.project_plus.contains(p) { self.projects=(self.projects+1).min(20); } else if self.session_minus.contains(p) { self.sessions=self.sessions.saturating_sub(1).max(1); } else if self.session_plus.contains(p) { self.sessions=(self.sessions+1).min(20); } else if self.mouse_rect.contains(p) { return SettingsAction::ToggleMouse; } else if self.save_rect.contains(p) { self.save(); } else if self.cancel_rect.contains(p) { self.cancel(); } else if self.list_rect.contains(p) { let i=self.offset+usize::from(p.y-self.list_rect.y); if i<THEMES.len() {self.preview(i)} } else if !self.area.contains(p) { self.cancel(); }}, _=>{}
   }
   SettingsAction::None
  }
  pub(crate) fn draw(&mut self, f:&mut ratatui::Frame<'_>, area:Rect) {
   let w=area.width.min(34);let h=area.height.min(15);self.area=Rect::new(area.x+(area.width-w)/2,area.y+(area.height-h)/2,w,h);
   let inner=self.area.inner(ratatui::layout::Margin::new(1,1)); let buttons_h=u16::from(inner.height>0); let error_h=u16::from(self.error.is_some() && inner.height>1);
-  let extra=inner.height.saturating_sub(buttons_h+error_h).min(4); let list_h=inner.height.saturating_sub(buttons_h+error_h+extra); self.list_rect=Rect::new(inner.x,inner.y,inner.width,list_h);
+  let extra=inner.height.saturating_sub(buttons_h+error_h).min(3); let list_h=inner.height.saturating_sub(buttons_h+error_h+extra); self.list_rect=Rect::new(inner.x,inner.y,inner.width,list_h);
   let button_y=inner.y+inner.height.saturating_sub(buttons_h);self.save_rect=Rect::new(inner.x,button_y,inner.width.min(8),buttons_h);self.cancel_rect=Rect::new(inner.x+self.save_rect.width,button_y,inner.width.saturating_sub(self.save_rect.width).min(10),buttons_h);
   let visible=usize::from(list_h); if self.selected < self.offset { self.offset=self.selected; } if visible>0 && self.selected >= self.offset+visible { self.offset=self.selected+1-visible; }
   f.render_widget(Clear,self.area);f.render_widget(crate::tui_style::dialog("Settings"),self.area);
@@ -53,9 +53,8 @@ impl Settings {
   f.render_widget(Paragraph::new(format!("[-] Sessions/project: {} [+]",self.sessions)),session_rect);
   self.project_plus=Rect::new(inner.x+(15+self.projects.to_string().len()) as u16,project_y,3.min(inner.width.saturating_sub((15+self.projects.to_string().len()) as u16)),project_rect.height);
   self.session_plus=Rect::new(inner.x+(23+self.sessions.to_string().len()) as u16,session_y,3.min(inner.width.saturating_sub((23+self.sessions.to_string().len()) as u16)),session_rect.height);
-  self.mouse_rect=Rect::new(inner.x,inner.y+list_h+extra.min(2),inner.width,u16::from(extra>2)); self.permissions_rect=Rect::new(inner.x,inner.y+list_h+extra.min(3),inner.width,u16::from(extra>3));
+  self.mouse_rect=Rect::new(inner.x,inner.y+list_h+extra.min(2),inner.width,u16::from(extra>2));
   f.render_widget(Paragraph::new(if self.mouse {"F7 Mouse: on"} else {"F7 Mouse: off"}),self.mouse_rect);
-  f.render_widget(Paragraph::new(if self.permissions {"p  Super Agent permissions"} else {"Super Agent permissions —"}),self.permissions_rect);
   if let Some(error)=&self.error {if error_h>0 {f.render_widget(Paragraph::new(error.as_str()).style(crate::tui_style::error()),Rect::new(inner.x,inner.y+list_h+extra,inner.width,error_h));}}
   f.render_widget(Paragraph::new("[Save]"),self.save_rect); f.render_widget(Paragraph::new("[Cancel]"),self.cancel_rect);
  }
@@ -102,14 +101,12 @@ fn save_theme(path:&Path,name:&str,projects:usize,sessions:usize)->Result<(),Str
   s.show();s.handle(&key(KeyCode::Down));t.draw(|f|s.draw(f,f.area())).unwrap();s.handle(&click(s.save_rect));assert!(!s.open);assert_eq!(read_theme(&path).unwrap().as_deref(),Some("latte"));
  }
 
- #[test] fn permissions_entry_is_disabled_or_draft_scoped() {
-  use crossterm::event::{MouseEvent,MouseEventKind,MouseButton};
+ #[test] fn outside_click_cancels_preview() {
+  use crossterm::event::{MouseEvent,MouseEventKind,MouseButton,KeyModifiers};
   let dir=tempfile::tempdir().unwrap();let mut s=Settings::new(dir.path().join("settings.json"),None).unwrap();
-  let mut t=ratatui::Terminal::new(ratatui::backend::TestBackend::new(80,24)).unwrap();
-  s.show();s.set_context(true,false);t.draw(|f|s.draw(f,f.area())).unwrap();
-  let click=|r:Rect|Event::Mouse(MouseEvent{kind:MouseEventKind::Down(MouseButton::Left),column:r.x,row:r.y,modifiers:KeyModifiers::NONE});
-  assert_eq!(s.handle(&click(s.permissions_rect)),SettingsAction::None);assert!(s.open);
-  s.set_context(true,true);assert_eq!(s.handle(&click(s.permissions_rect)),SettingsAction::Permissions);assert!(!s.open);assert!(!s.path.exists());
+  let mut t=ratatui::Terminal::new(ratatui::backend::TestBackend::new(80,24)).unwrap();s.show();s.handle(&key(KeyCode::Down));t.draw(|f|s.draw(f,f.area())).unwrap();
+  s.handle(&Event::Mouse(MouseEvent{kind:MouseEventKind::Down(MouseButton::Left),column:0,row:0,modifiers:KeyModifiers::NONE}));
+  assert!(!s.open);assert_eq!(s.selected,s.original);assert!(!s.path.exists());
  }
 
 }
