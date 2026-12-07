@@ -2,6 +2,9 @@
 //!
 //! Session state, RPC correlation and vendor-specific events remain with the
 //! calling adapter until their contracts are shared without losing behavior.
+pub mod diff;
+pub mod projection;
+
 use pharos_agent_session::AdapterError;
 use serde_json::Value;
 use std::io::Write;

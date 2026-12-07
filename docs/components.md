@@ -9,7 +9,7 @@ summary: Core components track implementation ownership and scoped acceptance; P
 
 | Component | Implementation | Regression | Status |
 |---|---|---|---|
-| Shared ACP child | `rust/crates/pharos-adapter-acp` used by Cursor ACP | Isolated stdio framing and two independent mock children; Cursor ACP contract tests | Process lifecycle and frame writes extracted; session runtime, correlation and vendor behavior remain in Cursor. AGY remains independent. Not a complete generic ACP provider. |
+| Shared ACP child | `rust/crates/pharos-adapter-acp` used by Cursor ACP | Isolated stdio framing and two independent mock children; Cursor ACP contract tests | Process lifecycle, frame writes, diff parsing and ordered turn projection extracted; session runtime, correlation and vendor behavior remain in Cursor. AGY remains independent. Not a complete generic ACP provider. |
 
 ## Provider module isolation (in progress)
 

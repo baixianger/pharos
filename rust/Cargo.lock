@@ -4650,6 +4650,7 @@ name = "pharos-adapter-acp"
 version = "0.1.0"
 dependencies = [
  "pharos-agent-session",
+ "pharos-api",
  "serde_json",
 ]
 
