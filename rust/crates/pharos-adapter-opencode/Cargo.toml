@@ -1,0 +1,18 @@
+[package]
+name = "pharos-adapter-opencode"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "OpenCode SessionAdapter implementations"
+
+[dependencies]
+pharos-agent-session.workspace = true
+pharos-api.workspace = true
+pharos-protocol.workspace = true
+reqwest = { workspace = true, features = ["blocking"] }
+serde_json.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

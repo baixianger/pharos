@@ -20,8 +20,6 @@ mod kanban;
 mod member_settings;
 pub mod multi_provider;
 pub mod node_sessions;
-pub mod opencode_adapter;
-pub mod opencode_http_adapter;
 mod persist;
 mod question;
 mod real;
@@ -55,7 +53,7 @@ pub use member_settings::{
     MemberSettingsView, StoredAvatar,
 };
 pub use node_sessions::{NodeSessionError, SessionAdapterChoice, build_node_sessions};
-pub use opencode_adapter::OpenCodeCliAdapter;
+pub use pharos_adapter_opencode::OpenCodeCliAdapter;
 pub use persist::{StoreError, decode_base64, encode_base64};
 pub use question::{
     FileQuestionService, InMemoryQuestionService, NativeQuestionService, QuestionListResponse, QuestionService,

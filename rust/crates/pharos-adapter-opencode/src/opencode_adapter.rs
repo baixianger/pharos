@@ -565,7 +565,7 @@ fn apply_opencode_event(shared: &Arc<Mutex<TurnShared>>, cv: &Arc<Condvar>, even
     }
 }
 
-pub(crate) fn resolve_opencode_executable() -> Result<PathBuf, String> {
+pub fn resolve_opencode_executable() -> Result<PathBuf, String> {
     if let Some(raw) = std::env::var_os("PHAROS_OPENCODE_BIN") {
         let path = PathBuf::from(raw);
         if path.is_file() {
