@@ -600,6 +600,7 @@ mod tests {
     fn native_queue_options_are_independent_of_history_and_receipt_is_not_completion() {
         let (mut view, _commands, replies, _) = test_view();
         view.machine = false;
+        view.local_machine_id = Some("local-machine".into());
         view.opened_session = Some("session-1".into());
         view.generation = 4;
         replies.send(Reply::History(4, None, Err("history unavailable".into()))).unwrap();
@@ -610,7 +611,7 @@ mod tests {
         replies.send(Reply::DeliveryOptions(3, "session-1".into(), Ok(serde_json::json!({"sessionId":"session-1","provider":"codex","mode":"live"})))).unwrap();
         view.update(); assert_eq!(view.delivery_mode, "nativeQueue");
         view.pending_send = true; view.draft = "queued text".into();
-        replies.send(Reply::Receipt(4, Ok(serde_json::json!({"receipt":{"state":"queued"},"pending":{"sessionId":"session-1","text":"queued text","transport":"nativeQueue"}})))).unwrap();
+        replies.send(Reply::Receipt(4, Ok(serde_json::json!({"receipt":{"state":"queued"},"pending":{"machineId":"local-machine","sessionId":"session-1","text":"queued text","transport":"nativeQueue"}})))).unwrap();
         view.update(); assert!(!view.pending_send && view.draft.is_empty());
         assert!(view.pending_status.contains("Queued")); assert!(!view.pending_status.contains("complete"));
     }
@@ -705,13 +706,14 @@ mod tests {
         for older_page_in_flight in [false, true] {
             let (mut view, commands, replies, _) = test_view();
             view.machine = false; view.generation = 4; view.scroll = 0;
+            view.local_machine_id = Some("local-machine".into());
             view.opened_session = Some("session-1".into());
             view.history_has_older_pages = true;
             view.history_cursor = Some("old-boundary".into());
             view.history_turns = vec![test_turn("zero", "older"), test_turn("one", "partial")];
             view.history_loading = true;
             view.history_refreshing = !older_page_in_flight;
-            let receipt = || Reply::Receipt(4, Ok(serde_json::json!({"receipt":{"state":"terminal","turn":{"status":"completed"}},"pending":{"sessionId":"session-1","text":"sent","transport":"live"}})));
+            let receipt = || Reply::Receipt(4, Ok(serde_json::json!({"receipt":{"state":"terminal","turn":{"status":"completed"}},"pending":{"machineId":"local-machine","sessionId":"session-1","text":"sent","transport":"live"}})));
             replies.send(receipt()).unwrap(); view.update();
             assert!(commands.try_recv().is_err(), "receipt must not issue an overlapping read");
             assert!(view.history_loading);
@@ -723,6 +725,24 @@ mod tests {
             replies.send(receipt()).unwrap(); view.update();
             assert!(matches!(commands.try_recv(), Ok(Command::History(4, _, None))));
             assert!(view.history_refreshing, "latest read must retain explicitly loaded older pages");
+        }
+    }
+    #[test]
+    fn confirmed_receipt_without_a_matching_machine_keeps_draft_and_skips_refresh() {
+        for pending_machine in [None, Some("other-machine")] {
+            let (mut view, commands, replies, _) = test_view();
+            view.machine = false; view.generation = 4;
+            view.local_machine_id = Some("local-machine".into());
+            view.opened_session = Some("session-1".into());
+            view.pending_send = true;
+            view.draft = "unsent text".into();
+            let mut pending = serde_json::json!({"sessionId":"session-1","text":"sent","transport":"live"});
+            if let Some(machine) = pending_machine { pending["machineId"] = serde_json::json!(machine); }
+            replies.send(Reply::Receipt(4, Ok(serde_json::json!({"receipt":{"state":"terminal","turn":{"status":"completed"}},"pending":pending})))).unwrap();
+            view.update();
+            assert!(!view.pending_send, "the send outcome itself is resolved");
+            assert_eq!(view.draft, "unsent text", "an unowned receipt must not clear this Session's draft");
+            assert!(commands.try_recv().is_err(), "an unowned receipt must not refresh the browsed Session");
         }
     }
     #[test]
