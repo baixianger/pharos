@@ -10,6 +10,8 @@ Evidence classes follow ADR-0016: **Verified** means confirmed in current vendor
 
 This machine's login `PATH` does not contain an `opencode` binary. The Desktop app CLI is present at `/Applications/OpenCode.app/Contents/Resources/opencode-cli` (CFBundleShortVersionString 2.2.6, observed 2026-11-28). Pharos already resolves that path (then `PHAROS_OPENCODE_BIN`, then PATH / Homebrew). Global config is `~/.config/opencode` (no `opencode.json`, no `plugins/` directory today). Session data lives under `~/.local/share/opencode`. The user's background-service password file was not read.
 
+2026-12-07 correction: v1 abort and v2 interrupt are Session-scoped and accept no expected-turn fence in the [official API](https://opencode.ai/docs/build/api#session). The adapter therefore does not advertise exact `turn.interrupt` or correlated interruption. Session-level stopping and SSE outcome observation remain distinct; an acknowledgement does not prove which turn was stopped. Offline regression covers both HTTP versions; no fresh live interruption was run for this correction.
+
 ## Summary
 
 | Topic | What OpenCode provides | Pharos mapping | Status of wiring | Effort |
@@ -28,7 +30,7 @@ Recorded so later work does not re-research the transport.
 - **2026-11-16 product decision:** Pharos starts and owns OpenCode (and DSH) HTTP servers itself, following T3 Code (`OpenCodeRuntime` / `OpenCode2Server`). No tmux hosts these services. Credentials stay in memory. Never touch the user's DSH Host on port 3080, and never use ports 8787 or 18791. Same isolation applies here: do not attach to the user's `opencode service` or read `~/.config/opencode/service.json`.
 - **Version gate (Verified, adapter code):** HTTP requires OpenCode **1.14.19+** or any **2.x**. V1 health `GET /global/health` + `OPENCODE_SERVER_PASSWORD`; V2 health `GET /api/info` + `OPENCODE_PASSWORD`. Username is always `opencode`. Launch: `opencode serve --hostname 127.0.0.1 --port {port}`. Multiple instances via `PHAROS_OPENCODE_INSTANCES` / `providerInstanceId`.
 - **Live evidence already on file (2026-11-16):** OpenCode 1.14.19 and 2.2.4 passed real HTTP approval and queued follow-up probes; 2.x multi-instance routing and recovery also passed. ACP approval probes exist but are superseded as the default transport.
-- **HTTP adapter capabilities today:** `session.list`, `message.send`, `session.observe`, `turn.interrupt`; create/resume; SSE (`/global/event` on V1, `/api/event` on V2, Basic auth); permission and form HITL (including location-scoped / "global" forms). Turn completion is taken from the event stream, not from the prompt HTTP status.
+- **HTTP adapter capabilities today:** `session.list`, `message.send`, `session.observe`; create/resume; SSE (`/global/event` on V1, `/api/event` on V2, Basic auth); permission and form HITL (including location-scoped / "global" forms). Turn completion is taken from the event stream, not from the prompt HTTP status.
 - **Legacy CLI adapter** still exists (`opencode run --format json --session …`) and is not the recommended path.
 - **ADR-0016 (2026-11-27):** OpenCode is **not** a Step-1 `pharos hook --` vendor. Official surface is TypeScript plugin events / hooks, not `hooks.json`.
 

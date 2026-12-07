@@ -12,6 +12,14 @@ macOS 客户端 2.0.10 已发布本机历史分页、Session 输入框及 native
 
 Cursor argv 与 Cursor ACP 是不同的恢复入口；历史记录的 transport 不匹配时，在调用厂商前拒绝恢复，不跨存储碰运气。Antigravity ACP 只声明已经实现的客户端能力，不声明文件读写；未实现的反向 RPC 返回 method-not-found。ACP v1 恢复按 initialize 分别公布的 loadSession / sessionCapabilities.resume 选择；未公布则不调用。返回非 v1 协议时关闭连接，不假装兼容。以上为开发源码与离线协议回归；不代表安装版或所有厂商版本已实机验收。
 
+### Gemini 身份迁移
+
+`gemini` / `gemini-cli` 不再是 Antigravity 的序列化或路由别名。旧配置若实际使用 Antigravity，改用 `agy` 或 `antigravity`；不会自动修改持久化旧记录，因为名称不能证明来源。真正的 Gemini CLI 使用显式配置的 ACP 实例（独立 instance ID 与命令），不能把其 native ID 交给 AGY。尚未接入的 Gemini 原生发现/恢复入口明确不可用，不生成 AGY 恢复命令。此项收紧反序列化与路由，不新增 API 字段或宣称内置 Gemini 已验收。
+
+### OpenCode 中断边界
+
+OpenCode HTTP v1 `/abort` 与 v2 `/interrupt` 都以 Session 为目标，缺少厂商端 expected-turn 比对。因此不声明可精确定位某一轮的 `turn.interrupt`；普通 Session 级停止与 SSE 结果观察仍保留，停止确认不冒充回合已取消。依据 [官方 API](https://opencode.ai/docs/build/api#session) 的 Session 中断定义核查于 2026-12-07。
+
 ## 四种操作分别判断
 
 | 操作 | 含义 | 不能由它推断的能力 |

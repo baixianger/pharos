@@ -235,8 +235,8 @@ impl ChatMentionWake {
 pub enum AdapterKind {
     Codex,
     Dsh,
-    /// Google Antigravity CLI (`agy`), which replaced Gemini CLI on June 18, 2026.
-    #[serde(alias = "gemini", alias = "antigravity", alias = "gemini-cli")]
+    /// Google Antigravity CLI (`agy`); Gemini CLI is a separate provider.
+    #[serde(alias = "antigravity")]
     Agy,
     Cursor,
     /// Cursor's ACP transport; distinct from its one-shot CLI transport.
@@ -322,8 +322,15 @@ mod tests {
     }
 
     #[test]
-    fn gemini_and_gemini_cli_deserialize_to_agy() {
-        for raw in ["\"agy\"", "\"gemini\"", "\"gemini-cli\"", "\"antigravity\""] {
+    fn genuine_gemini_names_are_not_antigravity_adapter_aliases() {
+        for raw in ["\"gemini\"", "\"gemini-cli\""] {
+            assert!(serde_json::from_str::<AdapterKind>(raw).is_err(), "{raw} must not select AGY");
+        }
+    }
+
+    #[test]
+    fn antigravity_names_deserialize_to_agy() {
+        for raw in ["\"agy\"", "\"antigravity\""] {
             let parsed: AdapterKind = serde_json::from_str(raw).unwrap();
             assert_eq!(parsed, AdapterKind::Agy, "failed for {raw}");
         }
