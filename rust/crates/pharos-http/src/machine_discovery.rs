@@ -26,6 +26,7 @@ use pharos_api::{
     MachineSessionsResponse, MachineSystemMetrics, MachineUsageSnapshot, SessionActivityStatus,
     SessionSummary,
 };
+use pharos_agent_session::DiscoverySourceSpec;
 use pharos_session::{DiscoveredSessionRecord, LifecycleStore};
 use serde::Deserialize;
 use serde_json::Value;
@@ -36,65 +37,18 @@ const HEAD_SLICE_BYTES: usize = 16 * 1024;
 const TAIL_SLICE_BYTES: usize = 16 * 1024;
 const MAX_TITLE_CHARS: usize = 96;
 
-#[derive(Debug, Clone, Copy)]
-struct DiscoverySourceSpec {
-    agent: &'static str,
-    rel_dirs: &'static [&'static str],
-    extensions: &'static [&'static str],
-    max_depth: usize,
+/// Vendor-owned layouts. Each provider crate owns its directories, depth,
+/// environment override and any path filter; this pass only walks them.
+fn discovery_specs() -> Vec<DiscoverySourceSpec> {
+    vec![
+        pharos_codex_adapter::discovery_spec(),
+        pharos_adapter_claude::discovery_spec(),
+        pharos_adapter_dsh::discovery_spec(),
+        pharos_adapter_cursor::discovery_spec(),
+        pharos_adapter_agy::discovery_spec(),
+        pharos_adapter_opencode::discovery_spec(),
+    ]
 }
-
-const DISCOVERY_SPECS: &[DiscoverySourceSpec] = &[
-    DiscoverySourceSpec {
-        agent: "codex",
-        rel_dirs: &[".codex/sessions"],
-        extensions: &["jsonl"],
-        max_depth: 4,
-    },
-    DiscoverySourceSpec {
-        agent: "claude",
-        rel_dirs: &[".claude/projects"],
-        extensions: &["jsonl"],
-        max_depth: 3,
-    },
-    DiscoverySourceSpec {
-        agent: "dsh",
-        rel_dirs: &[".dsh/sessions"],
-        extensions: &["jsonl", "json"],
-        max_depth: 3,
-    },
-    DiscoverySourceSpec {
-        agent: "cursor-acp",
-        // CLI chats + ACP sessions + IDE transcripts (see docs/research/vendor-integration/cursor.md).
-        // `.cursor/sessions` kept for older layouts; identity often lives in the parent UUID dir name.
-        rel_dirs: &[
-            ".cursor/sessions",
-            ".cursor/chats",
-            ".cursor/acp-sessions",
-            ".cursor/projects",
-        ],
-        extensions: &["jsonl", "json"],
-        max_depth: 4,
-    },
-    DiscoverySourceSpec {
-        agent: "agy",
-        rel_dirs: &[
-            ".gemini/antigravity/conversations",
-            ".gemini/antigravity-cli/conversations",
-        ],
-        extensions: &["jsonl", "json"],
-        max_depth: 3,
-    },
-    DiscoverySourceSpec {
-        agent: "opencode",
-        rel_dirs: &[
-            ".local/share/opencode/sessions",
-            ".local/share/opencode/storage/session",
-        ],
-        extensions: &["json", "jsonl"],
-        max_depth: 3,
-    },
-];
 
 #[derive(Debug, Default, Clone)]
 pub struct DiscoveryScanResult {
@@ -159,11 +113,11 @@ pub fn scan_local_sessions(
     let mut seen_paths = HashSet::new();
     let mut stale_set = HashSet::new();
     if cache_unavailable {
-        stale_set.extend(DISCOVERY_SPECS.iter().map(|spec| spec.agent.to_string()));
+        stale_set.extend(discovery_specs().iter().map(|spec| spec.agent.to_string()));
     }
 
-    for spec in DISCOVERY_SPECS {
-        let dirs = candidate_dirs_for_spec(spec, &base_root, custom_root.is_none());
+    for spec in discovery_specs() {
+        let dirs = candidate_dirs_for_spec(&spec, &base_root, custom_root.is_none());
         let mut files = Vec::new();
         for dir in dirs {
             match fs::symlink_metadata(&dir) {
@@ -182,8 +136,8 @@ pub fn scan_local_sessions(
                 stale_set.insert(spec.agent.to_string());
             }
         }
-        if spec.agent == "cursor-acp" {
-            files.retain(|path| keep_cursor_discovery_path(path));
+        if let Some(filter) = spec.path_filter {
+            files.retain(|path| filter(path.as_path()));
         }
 
         for path in files {
@@ -826,25 +780,11 @@ fn candidate_dirs_for_spec(
         .iter()
         .map(|rel| base_root.join(rel))
         .collect();
-    if allow_env_overrides {
-        match spec.agent {
-            "codex" => {
-                if let Some(env_home) = std::env::var_os("CODEX_HOME") {
-                    dirs.push(PathBuf::from(env_home).join("sessions"));
-                }
-            }
-            "claude" => {
-                if let Some(env_dir) = std::env::var_os("CLAUDE_CONFIG_DIR") {
-                    dirs.push(PathBuf::from(env_dir).join("projects"));
-                }
-            }
-            "dsh" => {
-                if let Some(env_home) = std::env::var_os("DSH_HOME") {
-                    dirs.push(PathBuf::from(env_home).join("sessions"));
-                }
-            }
-            _ => {}
-        }
+    if allow_env_overrides
+        && let Some((variable, subdir)) = spec.env_dir
+        && let Some(env_home) = std::env::var_os(variable)
+    {
+        dirs.push(PathBuf::from(env_home).join(subdir));
     }
     dirs
 }
@@ -1177,24 +1117,6 @@ fn normalize_agent(raw: &str) -> &str {
 }
 
 /// Cursor on-disk layout: keep chat/ACP `meta.json` and IDE transcript jsonl; skip subagents.
-fn keep_cursor_discovery_path(path: &Path) -> bool {
-    let normalized = path.to_string_lossy().replace('\\', "/");
-    let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-    if normalized.contains("/agent-transcripts/") {
-        return !normalized.contains("/subagents/")
-            && path
-                .extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| e.eq_ignore_ascii_case("jsonl"));
-    }
-    if file_name.eq_ignore_ascii_case("meta.json") {
-        return normalized.contains("/.cursor/chats/")
-            || normalized.contains("/.cursor/acp-sessions/")
-            || normalized.contains("/.cursor/sessions/");
-    }
-    normalized.contains("/.cursor/sessions/")
-}
-
 fn looks_like_uuid(value: &str) -> bool {
     let trimmed = value.trim();
     if trimmed.len() < 32 || trimmed.len() > 64 {
@@ -1543,6 +1465,21 @@ fn unavailable_telemetry(reason: &str) -> MachineSystemMetrics {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn discovery_specs_cover_each_parsed_agent_once() {
+        let specs = super::discovery_specs();
+        let agents: Vec<&str> = specs.iter().map(|spec| spec.agent).collect();
+        assert_eq!(
+            agents,
+            ["codex", "claude", "dsh", "cursor-acp", "agy", "opencode"]
+        );
+        let unique: std::collections::HashSet<&str> = agents.iter().copied().collect();
+        assert_eq!(unique.len(), agents.len());
+        assert!(specs.iter().all(|spec| {
+            !spec.rel_dirs.is_empty() && !spec.extensions.is_empty() && spec.max_depth > 0
+        }));
+    }
+
     use super::*;
 
     #[test]

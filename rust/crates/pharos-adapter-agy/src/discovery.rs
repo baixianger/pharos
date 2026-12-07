@@ -13,6 +13,21 @@ use std::path::Path;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
+/// Provider-owned discovery layout for Antigravity's conversation files.
+pub fn discovery_spec() -> pharos_agent_session::DiscoverySourceSpec {
+    pharos_agent_session::DiscoverySourceSpec {
+        agent: "agy",
+        rel_dirs: &[
+            ".gemini/antigravity/conversations",
+            ".gemini/antigravity-cli/conversations",
+        ],
+        extensions: &["jsonl", "json"],
+        max_depth: 3,
+        env_dir: None,
+        path_filter: None,
+    }
+}
+
 /// One top-level Antigravity conversation, as read from its catalog.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AgyDiscoveredSession {
@@ -215,6 +230,18 @@ mod tests {
             rows[0].source_path,
             format!("{}#conv-1", db_path.display())
         );
+    }
+
+    #[test]
+    fn agy_layout_is_unchanged() {
+        let spec = discovery_spec();
+        assert_eq!(spec.agent, "agy");
+        assert_eq!(spec.rel_dirs, [
+            ".gemini/antigravity/conversations",
+            ".gemini/antigravity-cli/conversations",
+        ].as_slice());
+        assert_eq!(spec.extensions, ["jsonl", "json"].as_slice());
+        assert_eq!(spec.max_depth, 3);
     }
 
     #[test]

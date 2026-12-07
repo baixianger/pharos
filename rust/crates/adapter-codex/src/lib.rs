@@ -37,3 +37,29 @@ pub use transport::{
     AppServerTransport, CodexTransport, DaemonProxyAppServer, RecordedAppServer, RecordedRequest,
     StdioAppServer,
 };
+
+
+/// Provider-owned discovery layout for this vendor's session store.
+    pub fn discovery_spec() -> pharos_agent_session::DiscoverySourceSpec {
+        pharos_agent_session::DiscoverySourceSpec {
+            agent: "codex",
+            rel_dirs: &[".codex/sessions"],
+            extensions: &["jsonl"],
+            max_depth: 4,
+            env_dir: Some(("CODEX_HOME", "sessions")),
+            path_filter: None,
+        }
+    }
+
+#[cfg(test)]
+mod discovery_spec_tests {
+    #[test]
+    fn codex_layout_is_unchanged() {
+        let spec = super::discovery_spec();
+        assert_eq!(spec.agent, "codex");
+        assert_eq!(spec.rel_dirs, [".codex/sessions"].as_slice());
+        assert_eq!(spec.extensions, ["jsonl"].as_slice());
+        assert_eq!(spec.max_depth, 4);
+        assert_eq!(spec.env_dir, Some(("CODEX_HOME", "sessions")));
+    }
+}
