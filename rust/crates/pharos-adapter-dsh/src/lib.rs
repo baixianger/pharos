@@ -54,6 +54,12 @@ pub use pharos_agent_session::{
         }
     }
 
+/// Display-only resume command for a discovered session. The core trims and
+/// validates the id and owns the agent/alias routing; this never executes.
+pub fn resume_command(native_id: &str) -> String {
+    format!("dsh --resume {native_id}")
+}
+
 #[cfg(test)]
 mod discovery_spec_tests {
     #[test]
@@ -64,5 +70,10 @@ mod discovery_spec_tests {
         assert_eq!(spec.extensions, ["jsonl", "json"].as_slice());
         assert_eq!(spec.max_depth, 3);
         assert_eq!(spec.env_dir, Some(("DSH_HOME", "sessions")));
+    }
+
+    #[test]
+    fn resume_command_renders_the_existing_string() {
+        assert_eq!(super::resume_command("native-1"), "dsh --resume native-1");
     }
 }

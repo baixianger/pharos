@@ -13,6 +13,13 @@ use std::path::Path;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
+/// Antigravity conversation catalogs, relative to the user's home. The core
+/// walk uses these paths but the provider owns them.
+pub const SUMMARY_DATABASE_PATHS: &[&str] = &[
+    ".gemini/antigravity-cli/conversation_summaries.db",
+    ".gemini/antigravity/conversation_summaries.db",
+];
+
 /// Provider-owned discovery layout for Antigravity's conversation files.
 pub fn discovery_spec() -> pharos_agent_session::DiscoverySourceSpec {
     pharos_agent_session::DiscoverySourceSpec {
@@ -26,6 +33,12 @@ pub fn discovery_spec() -> pharos_agent_session::DiscoverySourceSpec {
         env_dir: None,
         path_filter: None,
     }
+}
+
+/// Display-only resume command for a discovered Antigravity conversation.
+/// The core trims/validates the id and never routes Gemini here.
+pub fn resume_command(native_id: &str) -> String {
+    format!("agy --conversation {native_id}")
 }
 
 /// One top-level Antigravity conversation, as read from its catalog.
@@ -230,6 +243,17 @@ mod tests {
             rows[0].source_path,
             format!("{}#conv-1", db_path.display())
         );
+    }
+
+    #[test]
+    fn resume_command_renders_the_existing_string() {
+        assert_eq!(resume_command("native-1"), "agy --conversation native-1");
+    }
+
+    #[test]
+    fn catalog_paths_are_provider_owned() {
+        assert_eq!(SUMMARY_DATABASE_PATHS.len(), 2);
+        assert!(SUMMARY_DATABASE_PATHS.iter().all(|path| path.ends_with("conversation_summaries.db")));
     }
 
     #[test]

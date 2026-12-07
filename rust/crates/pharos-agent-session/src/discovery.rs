@@ -1,10 +1,11 @@
 //! Provider-neutral description of a vendor's on-disk session layout.
 //!
-//! The core discovery pass stays shared: it walks bounded directories, parses
-//! files through the provider's parser and stores the resulting records. Only
-//! the vendor-owned knowledge (which directories, which extensions, how deep,
-//! which environment override and which files are not sessions) lives here as a
-//! small value supplied by each provider crate.
+//! The core discovery pass stays shared: it walks bounded directories and runs
+//! one shared, bounded JSON/JSONL metadata reader; it never has a per-vendor
+//! parser or a `match(agent)` format branch. Only the vendor-owned knowledge
+//! (which directories, which extensions, how deep, which environment override
+//! and which files are not sessions) lives here as a small value supplied by
+//! each provider crate.
 
 use std::path::Path;
 
