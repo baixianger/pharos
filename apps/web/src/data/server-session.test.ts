@@ -120,3 +120,12 @@ it('forwards interactions and config reads to the remote session', async () => {
   await expect(client.invoke('interactions', ['session'])).resolves.toMatchObject({ approvals: [], questions: [] })
   await expect(client.invoke('config', ['session'])).resolves.toMatchObject({ sessionId: 'session' })
 })
+
+it('forwards progress reads to the remote session', async () => {
+  const fetcher = vi.fn(async (input: RequestInfo | URL) => String(input).endsWith('/progress')
+    ? Response.json({ goal: null, todos: [{ text: 'read history', status: 'inProgress' }] })
+    : Response.json([]))
+  const client = createServerSession(scope, selection, fetcher)
+  await expect(client.invoke('progress', ['session'])).resolves.toMatchObject({ todos: [{ text: 'read history', status: 'inProgress' }] })
+  expect(fetcher.mock.calls.some(([url]) => String(url).endsWith('/progress'))).toBe(true)
+})

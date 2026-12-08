@@ -142,3 +142,18 @@ test('cancel returns the real nonterminal receipt without inventing acceptance',
     assert.equal(calls,1)
   } finally {gateway.disposeTestSockets();globalThis.fetch=oldFetch;globalThis.WebSocket=oldSocket;globalThis.location=oldLocation}
 })
+
+test('session snapshot projects the agent plan as todos', async () => {
+  const { projectionValues } = await import('../src/pharos-host/map-session.js')
+  const values = projectionValues(
+    { sessionId: 's' },
+    [],
+    { goal: { objective: 'Ship parity', status: 'active' }, todos: [
+      { text: 'read history', status: 'completed' },
+      { text: 'send message', status: 'inProgress' },
+    ] },
+    { mode: 'safe' },
+  )
+  assert.deepEqual(values.todos.map(todo => [todo.content, todo.status]), [['read history', 'completed'], ['send message', 'in_progress']])
+  assert.deepEqual(values.goal, { objective: 'Ship parity', status: 'active' })
+})
