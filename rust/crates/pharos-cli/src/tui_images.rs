@@ -3,18 +3,39 @@
 use ratatui::{Frame, layout::Rect};
 use ratatui_image::{
     Resize, StatefulImage,
-    picker::{Picker, ProtocolType},
+    picker::{Picker, ProtocolType, cap_parser::QueryStdioOptions},
     protocol::StatefulProtocol,
 };
 use std::{
     collections::HashMap,
     io::{Cursor, IsTerminal},
+    time::Duration,
 };
 
 const MAX_BYTES: usize = 4 * 1024 * 1024;
 const MAX_EDGE: u32 = 4096;
 const MAX_PIXELS: u64 = 16_000_000;
 const MAX_PLACEMENTS: usize = 128;
+/// How long the terminal capability query may block the first frame.
+///
+/// The upstream default is two seconds, which only pays off for a terminal that
+/// never answers it (a PTY driven by a script, tmux without passthrough). The
+/// query runs once, before the event loop reads stdin, so its timeout is added
+/// to every cold start; real terminals answer in a few milliseconds.
+const DEFAULT_QUERY_TIMEOUT_MS: u64 = 250;
+const MIN_QUERY_TIMEOUT_MS: u64 = 50;
+const MAX_QUERY_TIMEOUT_MS: u64 = 2_000;
+
+fn query_timeout_from(value: Option<&str>) -> Duration {
+    value
+        .and_then(|raw| raw.trim().parse::<u64>().ok())
+        .map(|ms| Duration::from_millis(ms.clamp(MIN_QUERY_TIMEOUT_MS, MAX_QUERY_TIMEOUT_MS)))
+        .unwrap_or(Duration::from_millis(DEFAULT_QUERY_TIMEOUT_MS))
+}
+
+fn query_timeout() -> Duration {
+    query_timeout_from(std::env::var("PHAROS_TUI_IMAGE_QUERY_MS").ok().as_deref())
+}
 
 #[derive(Clone, Copy, Hash, Eq, PartialEq)]
 pub(crate) enum Provider {
@@ -72,7 +93,11 @@ impl TerminalImages {
         if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
             return None;
         }
-        let picker = Picker::from_query_stdio().ok()?;
+        let picker = Picker::from_query_stdio_with_options(QueryStdioOptions {
+            timeout: query_timeout(),
+            ..Default::default()
+        })
+        .ok()?;
         if matches!(picker.protocol_type(), ProtocolType::Halfblocks) {
             return None;
         }
@@ -200,5 +225,22 @@ mod tests {
         assert!(!images.supports_native());
         terminal.draw(|frame| assert!(!images.provider(frame, Rect::new(0, 0, 2, 1), Provider::Claude, "row-1"))).unwrap();
         assert!(terminal.backend().buffer().content.iter().all(|cell| cell.symbol() == " "));
+    }
+
+    #[test]
+    fn terminal_query_timeout_is_bounded_and_overridable() {
+        let default = Duration::from_millis(DEFAULT_QUERY_TIMEOUT_MS);
+        assert_eq!(query_timeout_from(None), default);
+        assert_eq!(query_timeout_from(Some("bogus")), default);
+        assert_eq!(query_timeout_from(Some("120")), Duration::from_millis(120));
+        assert_eq!(query_timeout_from(Some(" 120 ")), Duration::from_millis(120));
+        assert_eq!(
+            query_timeout_from(Some("1")),
+            Duration::from_millis(MIN_QUERY_TIMEOUT_MS)
+        );
+        assert_eq!(
+            query_timeout_from(Some("99999")),
+            Duration::from_millis(MAX_QUERY_TIMEOUT_MS)
+        );
     }
 }
