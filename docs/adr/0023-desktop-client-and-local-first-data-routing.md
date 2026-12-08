@@ -99,7 +99,10 @@ Apple 签名/公证、Homebrew 配方信任、Pharos 账号登录与 Node 机器
 
 这是确认后的短暂断开重连，不承诺运行中的 Agent 无中断热替换。当前实现先接受 macOS，Linux/Windows 与旧版首次过渡分别验收；不能由 unit tests、服务自启或断线重连推导发布完成。普通 Homebrew `upgrade` 与 `brew services restart` 是不同职责，Pharos 更新器负责已确认的停/起编排，参见 [Homebrew services](https://docs.brew.sh/Manpage#services-subcommand)。
 
-### 10. 同账户的局域网只读直连（2026-12-05 已接受，实现验收中）
+### 10. 同账户的局域网只读直连（2026-12-05 已接受，2026-12-08 被 §11 取代）
+
+> 2026-12-08 决定：跨机器一律经 Server 中继（见 §11），本条不再作为产品路径；保留原文作为历史与背景。
+
 
 本机 Session / Machine 继续走本机 Node，不依赖云登录。其他机器可以选择局域网 Node 只读路径；协作、Super Agent、Channel / Thread 仍由 Server 负责。发现、可达、登录与访问授权是四件不同的事：同一网络上的其他账户 B 可以广播地址，但不能因此被账户 A 读取。
 
@@ -111,6 +114,16 @@ Apple 签名/公证、Homebrew 配方信任、Pharos 账号登录与 Node 机器
 - mDNS/DNS-SD 共用 Rust 跨平台实现，地址只是提示。允许手工选择地址时仍执行同样的身份校验；缺路由、身份冲突或认证失败不静默换路，也不跨路径重放操作。
 
 采用既有登记身份和 TLS，避免维护完整的旧 mesh 组、复制状态和第二套信任体系。代价是首次直连不具备离线可用性。TUI 先在同一机器选择器中明确区分 LAN 与 Server 来源，只按经过验证的 Node ID 关联机器，不能按同名机器合并。接口、验收和发布边界见 [TUI](../tui.md) 与[组件登记](../components.md)；本条决定不代表功能已发布或三平台实机互通已验收。
+
+### 11. 客户端路由补充：本地共用一条直连，跨机一律走 Server（2026-12-08 已接受，取代 §10 的局域网只读路径）
+
+本条补齐 §2 未写明的客户端边界，并取代 §10 的局域网只读直连：跨机器不再走 LAN 直连，一律经 Server 中继。
+
+- **本地直连只有一套实现。** TUI/CLI 与 Desktop 共用同一个 Node 连接层：同一份 Node OpenAPI 客户端、同一个本机 endpoint + owner token、同一套错误与回执语义。不为 GUI 另写一套本机直连，也不把 TUI 的直连能力复制进 Web。Desktop 复用 `apps/web` 的 `node-owner` 连接（endpoint + bearer），而不是另建客户端。
+- **TUI 也要跨机器 Session。** TUI 的跨机器能力与 Desktop/Web 走同一条路径：Server → 节点出站 WSS → 目标 Node。TUI 不打开点对点通道，也不要求目标机器与自己在同一网段。
+- **跨机器一律 Server 中继。** 浏览器没有本机通道，桌面和 TUI 的跨机器请求同样不例外；Server 负责身份、目录可见性、幂等操作与回执。Channel/Thread 只存在于 Server，不做 node-to-node 聊天记录同步。
+- **不建设本地 owner/P2P 控制面。** 配对传输（TCP/Iroh）不是产品路径：为每台机器再起一套控制面等同于本机部署一套 Server，收益不抵复杂度。`pairing` 相关端点保留在代码中但不作为客户端入口；跨机访问不依赖 Tailscale 或局域网直连。
+- **由此产生的待补能力**在 Server 侧，而不是客户端分叉：远程 Session 的 `status`、`config`、`interactions`/`progress`/`surface`。这些补上之后，浏览器 Web 与 TUI 的跨机体验才与本机直连对齐。
 
 ## 后果
 
@@ -124,13 +137,3 @@ Apple 签名/公证、Homebrew 配方信任、Pharos 账号登录与 Node 机器
 - Owner decision 2026-12-03：先做简单的 shell 地址与 Homebrew 方案；Node 安装必须启动常驻服务，并记录到本 ADR。
 - OpenAPI snapshots: `contracts/openapi/`；workflow: `docs/api/openapi-workflow.md`.
 - Connection layer: [ADR-0024](0024-server-connection-layer-and-scaling-roadmap.md).
-
-### 10. 客户端路由补充：本地共用一条直连，跨机一律走 Server（2026-12-08）
-
-本条补齐 §2 未写明的客户端边界，并记录本轮讨论的取舍。
-
-- **本地直连只有一套实现。** TUI/CLI 与 Desktop 共用同一个 Node 连接层：同一份 Node OpenAPI 客户端、同一个本机 endpoint + owner token、同一套错误与回执语义。不为 GUI 另写一套本机直连，也不把 TUI 的直连能力复制进 Web。Desktop 复用 `apps/web` 的 `node-owner` 连接（endpoint + bearer），而不是另建客户端。
-- **TUI 也要跨机器 Session。** TUI 的跨机器能力与 Desktop/Web 走同一条路径：Server → 节点出站 WSS → 目标 Node。TUI 不打开点对点通道，也不要求目标机器与自己在同一网段。
-- **跨机器一律 Server 中继。** 浏览器没有本机通道，桌面和 TUI 的跨机器请求同样不例外；Server 负责身份、目录可见性、幂等操作与回执。Channel/Thread 只存在于 Server，不做 node-to-node 聊天记录同步。
-- **不建设本地 owner/P2P 控制面。** 配对传输（TCP/Iroh）不是产品路径：为每台机器再起一套控制面等同于本机部署一套 Server，收益不抵复杂度。`pairing` 相关端点保留在代码中但不作为客户端入口；跨机访问不依赖 Tailscale 或局域网直连。
-- **由此产生的待补能力**在 Server 侧，而不是客户端分叉：远程 Session 的 `status`、`config`、`interactions`/`progress`/`surface`。这些补上之后，浏览器 Web 与 TUI 的跨机体验才与本机直连对齐。
