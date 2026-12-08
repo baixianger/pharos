@@ -2681,12 +2681,15 @@ impl LocalView {
             match reply {
                 LanReply::Peers(Ok(ids)) => {
                     self.lan_busy = false;
+                    // Cross-machine Sessions go through the Server (ADR-0023 §11).
+                    // Discovery still runs so the status stays honest, but LAN
+                    // peers no longer become selectable machine entries.
                     self.lan_status = if ids.is_empty() {
                         "No LAN peers".into()
                     } else {
-                        "LAN".into()
+                        "LAN discovery only".into()
                     };
-                    self.lan_peers = ids;
+                    self.lan_peers.clear();
                 }
                 LanReply::Peers(Err(error)) => {
                     self.lan_busy = false;
