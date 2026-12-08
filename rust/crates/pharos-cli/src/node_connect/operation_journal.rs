@@ -71,7 +71,16 @@ impl Journal {
         if !m.is_dir() || m.uid() != unsafe { libc::geteuid() } || m.mode() & 0o077 != 0 { return Err("insecure operation journal directory".into()); }
         let lock = OpenOptions::new().read(true).write(true).create(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(dir.join("lock")).map_err(|e| e.to_string())?;
         secure_file(&lock)?;
-        if unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&lock), libc::LOCK_EX | libc::LOCK_NB) } != 0 { return Err("operation journal locked".into()); }
+        // A forked child can briefly inherit this descriptor before exec, so a
+        // concurrent test run may observe a lock that no writer owns. Retry
+        // briefly; a real second owner still fails with the same error.
+        let mut attempts = 0;
+        loop {
+            if unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&lock), libc::LOCK_EX | libc::LOCK_NB) } == 0 { break; }
+            attempts += 1;
+            if attempts >= 5 { return Err("operation journal locked".into()); }
+            std::thread::sleep(std::time::Duration::from_millis(20 * attempts));
+        }
         // Never silently abandon an older journal: doing so could repeat side effects.
         match fs::symlink_metadata(dir.join("operations.json")) { Ok(_) => return Err("legacy operation journal requires migration".into()), Err(e) if e.kind() == std::io::ErrorKind::NotFound => (), Err(e) => return Err(e.to_string()) }
         let path = dir.join("operations.sqlite3");
