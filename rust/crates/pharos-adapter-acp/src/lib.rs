@@ -14,22 +14,19 @@ pub use extension::AcpSurfaceExtension;
 
 use pharos_agent_session::AdapterError;
 use serde_json::Value;
-use std::io::{ErrorKind, Write};
+use std::io::Write;
 use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
-use std::time::Duration;
-
-/// Spawn attempts for a transient `ETXTBSY` (`ExecutableFileBusy`).
-const BUSY_SPAWN_ATTEMPTS: u32 = 5;
 
 fn spawn_child(executable: &Path, args: &[String]) -> std::io::Result<Child> {
-    Command::new(executable)
+    let mut command = Command::new(executable);
+    command
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         // An undrained stderr pipe can block a long-running provider.
-        .stderr(Stdio::null())
-        .spawn()
+        .stderr(Stdio::null());
+    pharos_agent_session::process::spawn_retrying_busy(&mut command)
 }
 
 pub struct AcpChild {
@@ -40,29 +37,12 @@ pub struct AcpChild {
 
 impl AcpChild {
     pub fn spawn(executable: &Path, args: &[String]) -> Result<(Self, ChildStdout), AdapterError> {
-        let mut attempt = 1;
-        let mut child = loop {
-            match spawn_child(executable, args) {
-                Ok(child) => break child,
-                // A file that another writer has open cannot be executed: the
-                // kernel answers ETXTBSY until that writer closes, which is a
-                // transient state (binary replaced under exec, fixture written
-                // by a concurrent test). Retry briefly instead of surfacing it.
-                Err(error)
-                    if error.kind() == ErrorKind::ExecutableFileBusy
-                        && attempt < BUSY_SPAWN_ATTEMPTS =>
-                {
-                    std::thread::sleep(Duration::from_millis(10 * u64::from(attempt)));
-                    attempt += 1;
-                }
-                Err(error) => {
-                    return Err(AdapterError::new(format!(
-                        "start ACP command ({}) failed: {error}",
-                        executable.display()
-                    )))
-                }
-            }
-        };
+        let mut child = spawn_child(executable, args).map_err(|error| {
+            AdapterError::new(format!(
+                "start ACP command ({}) failed: {error}",
+                executable.display()
+            ))
+        })?;
         let stdin = child
             .stdin
             .take()

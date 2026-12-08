@@ -4,6 +4,7 @@ pub mod delivery;
 pub mod discovery;
 pub mod ephemeral;
 pub mod error;
+pub mod process;
 mod process_identity;
 pub mod http_host;
 pub mod http_worker;

@@ -216,12 +216,12 @@ impl SessionAdapter for OpenCodeCliAdapter {
         command.arg(prompt);
         command.current_dir(&session.workspace_path);
 
-        let mut child = command
+        command
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|error| {
+            .stderr(Stdio::piped());
+        let mut child =
+            pharos_agent_session::process::spawn_retrying_busy(&mut command).map_err(|error| {
                 AdapterError::new(format!(
                     "start opencode CLI ({}) failed: {error}",
                     self.executable.display()

@@ -184,8 +184,7 @@ impl DshHost {
             command.env(key, value);
         }
 
-        let mut child = command
-            .spawn()
+        let mut child = pharos_agent_session::process::spawn_retrying_busy(&mut command)
             .map_err(|e| AdapterError::new(format!("spawn dsh web: {e}")))?;
 
         let stdout = child

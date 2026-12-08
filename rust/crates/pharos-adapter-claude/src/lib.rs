@@ -173,14 +173,14 @@ impl ClaudeProcess {
         if let Some(dir) = cwd {
             command.current_dir(dir);
         }
-        let mut child = command
+        command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             // Raw CLI diagnostics may contain private provider data. They are
             // not protocol messages, and an unread pipe can block the CLI.
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|error| {
+            .stderr(Stdio::null());
+        let mut child =
+            pharos_agent_session::process::spawn_retrying_busy(&mut command).map_err(|error| {
                 AdapterError::new(format!(
                     "start claude CLI ({}) failed: {error}; the `claude` binary is not installed",
                     executable.display()
