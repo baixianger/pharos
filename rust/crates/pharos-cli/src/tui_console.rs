@@ -1171,6 +1171,7 @@ enum RemoteWork {
     Initialize(String, u64),
     Inventory(String, Option<String>, u64),
     History(String, String, Option<String>, u64),
+    Progress(String, String, u64),
     Usage(String, bool, u64),
     Create(crate::tui_local_view::RemoteCreateAction),
     Send(String, String, String, String, u64),
@@ -1179,6 +1180,7 @@ enum RemoteReply {
     Nodes(String, u64, Result<Vec<(String, String)>, String>),
     Inventory(String, u64, bool, Result<Value, String>),
     History(String, Option<String>, u64, Result<Value, String>),
+    Progress(String, u64, Result<Value, String>),
     Usage(String, u64, Result<Value, String>),
     Create(
         crate::tui_local_view::RemoteCreateAction,
@@ -1235,6 +1237,10 @@ fn run_ui(
                     let append = cursor.is_some();
                     let result = client.inventory_page(&node, cursor.as_deref());
                     let _ = remote_reply_tx.send(RemoteReply::Inventory(node, g, append, result));
+                }
+                RemoteWork::Progress(node, id, g) => {
+                    let result = client.progress(&node, &id);
+                    let _ = remote_reply_tx.send(RemoteReply::Progress(node, g, result));
                 }
                 RemoteWork::History(node, id, cursor, g) => {
                     let result = client.history_page(&node, &id, cursor.as_deref());
@@ -1539,6 +1545,9 @@ fn run_ui(
                 crate::tui_local_view::LocalAction::Inventory(node, cursor, g) => {
                     let _ = remote_tx.send(RemoteWork::Inventory(node, cursor, g));
                 }
+                crate::tui_local_view::LocalAction::Progress(node, id, g) => {
+                    let _ = remote_tx.send(RemoteWork::Progress(node, id, g));
+                }
                 crate::tui_local_view::LocalAction::History(node, id, cursor, g) => {
                     let _ = remote_tx.send(RemoteWork::History(node, id, cursor, g));
                 }
@@ -1578,6 +1587,7 @@ fn run_ui(
                     local.remote_inventory(&node, g, result, append)
                 }
                 RemoteReply::History(node, cursor, g, result) => local.remote_history(&node, cursor, g, result),
+                RemoteReply::Progress(node, g, result) => local.remote_progress(&node, g, result),
                 RemoteReply::Usage(node, g, result) => local.remote_usage(&node, g, result),
                 RemoteReply::Create(action, result) => local.create_reply(action, result),
                 RemoteReply::Send(node, session, g, result) => local.remote_sent(&node, &session, g, result),

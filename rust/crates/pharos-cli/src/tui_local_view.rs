@@ -48,6 +48,7 @@ enum Command {
     Send(u64, String, String, String, String),
     DeliveryOptions(u64, String),
     Config(u64, String),
+    Progress(u64, String),
     PatchConfig(u64, String, serde_json::Value),
     Receipt(u64, String),
     Pending(u64),
@@ -62,6 +63,7 @@ enum Reply {
     Send(u64, Result<serde_json::Value, (bool, String)>),
     DeliveryOptions(u64, String, Result<serde_json::Value, String>),
     Config(u64, String, Result<serde_json::Value, String>),
+    Progress(u64, String, Result<serde_json::Value, String>),
     Receipt(u64, Result<serde_json::Value, String>),
     Pending(u64, Result<Option<serde_json::Value>, String>),
     Queued(u64, Result<(Vec<serde_json::Value>,usize), String>),
@@ -511,6 +513,8 @@ mod tests {
             opened_session: None, pinned_session: None, recent_limits: (4, 4),
             opened_title: String::new(),
             history_turns: Vec::new(),
+            progress_todos: Vec::new(),
+            progress_goal: None,
             queued_records: Vec::new(),
             queued_total: 0,
             queue_expanded: false,
@@ -579,6 +583,47 @@ mod tests {
         };
         (view, commands, reply_tx, lan_tx)
     }
+    #[test]
+    fn progress_updates_map_goal_and_todos() {
+        let (mut view, _commands, _reply, _lan) = test_view();
+        view.opened_session = Some("s".into());
+        view.route = MachineRoute::Local;
+        view.apply_progress(Some(serde_json::json!({
+            "goal": {"objective": "Ship parity", "status": "active"},
+            "todos": [
+                {"text": "read history", "status": "completed"},
+                {"text": "send message", "status": "inProgress"},
+                {"text": "", "status": "pending"}
+            ]
+        })));
+        assert_eq!(view.progress_goal.as_deref(), Some("Ship parity"));
+        assert_eq!(view.progress_todos, vec![
+            ("read history".to_owned(), "completed".to_owned()),
+            ("send message".to_owned(), "inProgress".to_owned()),
+        ]);
+        view.apply_progress(Some(serde_json::json!({"todos": []})));
+        assert!(view.progress_goal.is_none() && view.progress_todos.is_empty());
+    }
+
+    #[test]
+    fn todo_block_renders_above_the_composer() {
+        let (mut view, _commands, _reply, _lan) = test_view();
+        view.machine = false;
+        view.send_allowed = true;
+        view.opened_session = Some("s".into());
+        view.apply_progress(Some(serde_json::json!({"todos": [
+            {"text": "read history", "status": "completed"},
+            {"text": "send message", "status": "inProgress"}
+        ]})));
+        let mut visual = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        visual.draw(|f| view.draw(f, f.area())).unwrap();
+        let cells = visual.backend().buffer();
+        let row_text = |y: u16| (0..80).map(|x| cells[(x,y)].symbol()).collect::<String>();
+        let todos_top = view.composer_rect.y.saturating_sub(3);
+        assert!(row_text(todos_top).contains("read history"));
+        assert!(row_text(todos_top + 1).contains("send message"));
+    }
+
     #[test]
     fn composer_and_forget_confirmation_preserve_draft() {
         let (mut view, commands, reply_tx, _) = test_view();
@@ -1614,6 +1659,7 @@ pub(crate) enum LocalAction {
     OpenMachineSessions,
     Inventory(String, Option<String>, u64),
     History(String, String, Option<String>, u64),
+    Progress(String, String, u64),
     Usage(String, bool, u64),
     Create(RemoteCreateAction),
     /// One message for a Server-routed Session; the console relays it.
@@ -1651,6 +1697,8 @@ pub(crate) struct LocalView {
     recent_limits: (usize, usize),
     opened_title: String,
     history_turns: Vec<serde_json::Value>,
+    progress_todos: Vec<(String, String)>,
+    progress_goal: Option<String>,
     queued_records: Vec<serde_json::Value>,
     queued_total: usize,
     queue_expanded: bool,
@@ -1836,6 +1884,7 @@ impl LocalView {
                     Command::Config(g, id) => { let response = result.and_then(|n| n.session_config(&id)); let _ = sender.send(Reply::Config(g,id,response)); }
                     Command::PatchConfig(g, id, patch) => { let response = result.and_then(|n| n.patch_session_config(&id,patch)); let _ = sender.send(Reply::Config(g,id,response)); }
                     Command::DeliveryOptions(g, id) => { let response = result.and_then(|n| n.delivery_options(&id)); let _ = sender.send(Reply::DeliveryOptions(g, id, response)); }
+                    Command::Progress(g, id) => { let response = result.and_then(|n| n.progress(&id)); let _ = sender.send(Reply::Progress(g, id, response)); }
                     Command::Receipt(g, machine) => { let response = result.and_then(|n| n.pending_receipt(&machine)); let _ = sender.send(Reply::Receipt(g, response)); }
                     Command::Pending(g) => { let response = result.and_then(|n| n.pending()); let _ = sender.send(Reply::Pending(g, response)); }
                     Command::Queued(g,machine,session) => { let response=result.and_then(|n|n.queued(&machine,&session));let _=sender.send(Reply::Queued(g,response)); }
@@ -1875,6 +1924,8 @@ impl LocalView {
             opened_session: None, pinned_session: None, recent_limits: (4, 4),
             opened_title: String::new(),
             history_turns: Vec::new(),
+            progress_todos: Vec::new(),
+            progress_goal: None,
             queued_records: Vec::new(),
             queued_total: 0,
             queue_expanded: false,
@@ -2187,6 +2238,24 @@ impl LocalView {
             Err(e) => self.body = format!("Remote inventory unavailable: {}", self.error_info(&e)),
         }
     }
+    pub(crate) fn remote_progress(&mut self, node: &str, g: u64, result: Result<serde_json::Value, String>) {
+        if self.route == MachineRoute::Server(node.to_owned()) && self.generation == g {
+            self.apply_progress(result.ok());
+        }
+    }
+
+    /// The Node reports the agent's own goal/todos; they are display-only.
+    fn apply_progress(&mut self, value: Option<serde_json::Value>) {
+        let Some(value) = value else { return };
+        self.progress_goal = value.get("goal").and_then(|goal| goal.get("objective")).and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(str::to_owned);
+        self.progress_todos = value.get("todos").and_then(|v| v.as_array()).map(|rows| rows.iter().filter_map(|row| {
+            let text = row.get("text").and_then(|v| v.as_str()).filter(|s| !s.is_empty())?;
+            let status = row.get("status").and_then(|v| v.as_str()).unwrap_or("pending");
+            Some((text.to_owned(), status.to_owned()))
+        }).collect()).unwrap_or_default();
+        self.stream_dirty = true;
+    }
+
     pub(crate) fn remote_history(
         &mut self,
         node: &str,
@@ -2217,6 +2286,7 @@ impl LocalView {
                             self.history_has_older_pages = self.history_cursor.is_some();
                             self.send_allowed = true;
                             self.delivery_mode = "server".into();
+                            self.action = Some(LocalAction::Progress(node.to_owned(), self.opened_session.clone().unwrap_or_default(), g));
                             self.body.clear();
                         }
                         Err(_) => self.body = "Invalid Session history".into(),
@@ -2513,6 +2583,7 @@ impl LocalView {
                 if let Some(machine)=self.local_machine_id.clone() { let _=self.refresh_work.send(Command::Queued(self.generation,machine,row.id.clone())); }
                 let _ = self.work.send(Command::DeliveryOptions(self.generation, row.id.clone()));
                 let _ = self.work.send(Command::Config(self.generation, row.id.clone()));
+                let _ = self.work.send(Command::Progress(self.generation, row.id.clone()));
             }
         }
     }
@@ -2927,6 +2998,9 @@ impl LocalView {
                             self.pending_status = self.error_info(&e);
                         },
                     }
+                }
+                Reply::Progress(g, id, result) if g == self.generation && self.opened_session.as_deref() == Some(id.as_str()) => {
+                    self.apply_progress(result.ok());
                 }
                 Reply::Config(g, id, result) if g == self.generation && self.route == MachineRoute::Local && self.opened_session.as_deref() == Some(id.as_str()) => {
                     match result { Ok(value) => { self.options.config = value; if self.pending_status == "Updating options…" { self.pending_status.clear(); } }, Err(_) => self.pending_status = "Session options unavailable".into() }
@@ -3678,8 +3752,23 @@ impl LocalView {
         let draft_layout = crate::tui_input::layout(&self.draft, usize::from(panes[1].width.saturating_sub(2)), &self.draft_cursor);
         let max_composer = panes[1].height.saturating_sub(4).max(3);
         let composer_height = (draft_layout.rows.len().saturating_add(4).clamp(5, 10) as u16).min(max_composer);
-        let history_parts = crate::tui_layout::conversation(panes[1], 0, composer_height);
+        let todos_height = if self.progress_todos.is_empty() { 0 } else { (self.progress_todos.len().min(3) as u16).min(panes[1].height.saturating_sub(composer_height + 1)) };
+        let history_parts = crate::tui_layout::conversation(panes[1], todos_height, composer_height);
         self.composer_rect = history_parts[2];
+        if todos_height > 0 {
+            let rows: Vec<ratatui::text::Line<'_>> = self.progress_todos.iter().take(usize::from(todos_height)).map(|(text, status)| {
+                let (mark, style) = match status.as_str() {
+                    "completed" => ("✓", crate::tui_style::muted()),
+                    "inProgress" | "in_progress" => ("▸", crate::tui_style::accent()),
+                    _ => ("·", crate::tui_style::muted()),
+                };
+                ratatui::text::Line::from(vec![
+                    ratatui::text::Span::styled(format!("{mark} "), style),
+                    ratatui::text::Span::raw(truncate_line(text, usize::from(history_parts[1].width.saturating_sub(4)))),
+                ])
+            }).collect();
+            frame.render_widget(Paragraph::new(rows), Rect::new(history_parts[1].x + 1, history_parts[1].y, history_parts[1].width.saturating_sub(2), todos_height));
+        }
         let options_bar = Rect::new(self.composer_rect.x.saturating_add(1), self.composer_rect.y.saturating_add(1), self.composer_rect.width.saturating_sub(2), self.composer_rect.height.saturating_sub(1).min(1));
         let usage = crate::tui_context::ContextUsage::from_turn_rows(&self.history_turns);
         let composer_title = if self.pending_send { "Pending · Ctrl-G" } else if self.send_allowed && self.route == MachineRoute::Local && self.delivery_mode == "nativeQueue" { "Native queue · Enter" } else if self.send_allowed { "Message · Enter" } else { "Read only" };

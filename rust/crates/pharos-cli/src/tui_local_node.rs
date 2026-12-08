@@ -211,6 +211,10 @@ impl LocalNode {
         #[cfg(unix)] std::fs::File::open(path.parent().ok_or("Invalid pending path")?).and_then(|d| d.sync_all()).map_err(|_| "Cannot sync pending Session send")?;
         Ok(())
     }
+    pub(crate) fn progress(&self, session: &str) -> Result<Value, String> {
+        if session.is_empty() || session == "." || session == ".." || session.starts_with("peer:") || session.chars().any(char::is_control) { return Err("Invalid local Session ID".into()); }
+        self.get(&["sessions", session, "progress"])
+    }
     pub(crate) fn delivery_options(&self, session: &str) -> Result<Value, String> {
         if session.is_empty() || session == "." || session == ".." || session.starts_with("peer:") || session.chars().any(char::is_control) { return Err("Invalid local Session ID".into()); }
         self.get(&["sessions", session, "delivery-options"])
