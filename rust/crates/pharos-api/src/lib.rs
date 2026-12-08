@@ -1764,8 +1764,8 @@ mod tests {
 
     #[test]
     fn contracts_version() {
-        assert_eq!(CONTRACTS_VERSION, "0.8.0");
-        assert_eq!(HealthResponse::ok_meshd().contracts_version, "0.8.0");
+        assert_eq!(CONTRACTS_VERSION, "0.9.0");
+        assert_eq!(HealthResponse::ok_meshd().contracts_version, "0.9.0");
     }
 
     #[test]
@@ -1816,7 +1816,7 @@ mod tests {
                     .is_none()
             );
         }
-        assert_eq!(doc["info"]["version"], "0.8.0");
+        assert_eq!(doc["info"]["version"], "0.9.0");
     }
 
     #[test]
@@ -2094,7 +2094,7 @@ mod session_surface_tests {
     fn surface_contract_reexports_are_additive() {
         assert_eq!(SESSION_SURFACE_CONTRACT_VERSION, 1);
         // Session surfaces have their own version within the HTTP contract.
-        assert_eq!(CONTRACTS_VERSION, "0.8.0");
+        assert_eq!(CONTRACTS_VERSION, "0.9.0");
         assert_eq!(
             session_surface_capability_entries_for_test(SurfaceAdapterKind::Codex).len(),
             SurfaceSectionKind::all().len()

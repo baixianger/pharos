@@ -27,6 +27,14 @@ Rust exporters in `rust/crates/pharos-api` are the source of truth. Committed sn
 6. If incomplete count drops, lower `contracts/openapi/incomplete-baseline.json` ceilings in the same commit.
 7. Breaking wire changes need PR label `openapi-breaking-ok` or commit trailer `OpenAPI-Breaking: ok`, and bump `CONTRACTS_VERSION` / `info.version`.
 
+## Input capability migration (0.9.0)
+
+Contract 0.9.0 records three deliberate response expansions: Session input fields may report `scope: "session"`; Server errors may report `unsupportedOperation`; and a Super Agent input configuration may include up to 33 advertised model choices instead of an always-empty list. The existing runtime changes require this contract bump even though request routes and required request fields remain unchanged.
+
+Regenerate clients from these snapshots before enabling the new controls. Clients must treat unsupported or unknown scope/error values conservatively and consume the returned model list instead of assuming it is empty. `session` describes the owning provider's configuration scope; it does not grant write capability. `unsupportedOperation` is a failed/unsupported operation, never permission to replay a request through another route. A nonempty model catalog is not proof that PostgreSQL model selection or reasoning-effort controls are supported. These limits continue to follow the actual Server/Node capabilities.
+
+The protocol's separately versioned transport envelopes and agent-runtime integer version are unchanged. This API contract version does not publish an application release or deploy a service.
+
 ## Session capability migration (0.8.0)
 
 This revision intentionally expands the delivery-options response enum with `dormant` and marks the Session config PATCH JSON body as required. The latter documents the existing handler requirement; callers must send an object rather than an empty body. Regenerate clients from the committed snapshots and handle unknown response modes conservatively.

@@ -2783,7 +2783,7 @@
   "info": {
     "description": "Partial current HTTP contract; coverage metadata identifies operations that still need payload schemas. Not a complete SDK-generation input.",
     "title": "Pharos Backend API",
-    "version": "0.8.0"
+    "version": "0.9.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -11931,7 +11931,7 @@
     }
   },
   "x-pharos-contract-source": "rust/crates/pharos-api/src/openapi.rs",
-  "x-pharos-contracts-version": "0.8.0",
+  "x-pharos-contracts-version": "0.9.0",
   "x-pharos-coverage": "partial",
   "x-pharos-openapi-auth-profile": "protected",
   "x-pharos-session-surface-version": 1,
