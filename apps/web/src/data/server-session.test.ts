@@ -62,6 +62,18 @@ it('requires an initial resync and closes on an event sequence gap', () => {
   socket.onmessage?.({ data: JSON.stringify({ eventType: 'sessionUpdated', session: { sessionId: 'session' }, seq: 2 }) })
   expect(onFrame).toHaveBeenCalledTimes(1); expect(onError).toHaveBeenCalledTimes(1); expect(onClose).toHaveBeenCalledTimes(1); expect(socket.close).toHaveBeenCalledTimes(1)
 })
+it('accepts turnUpdated frames as session-scoped progress', () => {
+  class Socket { static instance: Socket; onmessage: ((event: {data: string}) => void) | null = null; onerror: (() => void) | null = null; onclose: (() => void) | null = null; close = vi.fn(); constructor(_url: URL) { Socket.instance = this } }
+  vi.stubGlobal('WebSocket', Socket)
+  const client = createServerSession(scope, selection); const onFrame = vi.fn(); const onError = vi.fn(); const onClose = vi.fn()
+  client.openStream('session-events', null, null, { onFrame, onError, onClose })
+  const socket = Socket.instance
+  socket.onmessage?.({ data: JSON.stringify({ eventType: 'sessionResyncRequired', sessionId: 'session', seq: 0 }) })
+  socket.onmessage?.({ data: JSON.stringify({ eventType: 'turnUpdated', turn: { sessionId: 'session', turnId: 'turn-1' }, seq: 1 }) })
+  expect(onFrame).toHaveBeenCalledTimes(2)
+  expect(onError).not.toHaveBeenCalled()
+  client.close()
+})
 it('encodes canonical node and colon-containing session IDs in HTTP and event URLs', async () => {
   const fetcher = vi.fn(async (input: RequestInfo | URL) => { void input; return Response.json([]) })
   class Socket { static address = ''; onmessage = null; onerror = null; onclose = null; close() {} constructor(url: URL) { Socket.address = String(url) } }
