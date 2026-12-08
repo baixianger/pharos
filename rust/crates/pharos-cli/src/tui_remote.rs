@@ -114,14 +114,30 @@ impl RemoteClient {
         if let Some(cursor) = cursor {
             query.push(("cursor", cursor));
         }
-        self.get(&["nodes", node, "inventory"], &query)
-            .map_err(|e| {
-                if e == "HTTP 409" {
-                    "Inventory changed or expired; refresh the list (HTTP 409)".into()
-                } else {
-                    e
-                }
-            })
+        match self.get(&["nodes", node, "inventory"], &query) {
+            Ok(value) => Ok(value),
+            // A Server older than the client's pagination contract accepts only
+            // `cursor`. Retry the minimal request instead of failing the whole
+            // remote view; the response keeps the same session shape.
+            Err(error) if error == "HTTP 400" => {
+                let minimal: Vec<(&str, &str)> = cursor
+                    .map(|cursor| vec![("cursor", cursor)])
+                    .unwrap_or_default();
+                self.get(&["nodes", node, "inventory"], &minimal)
+                    .map_err(|error| {
+                        if error == "HTTP 409" {
+                            "Inventory changed or expired; refresh the list (HTTP 409)".into()
+                        } else {
+                            error
+                        }
+                    })
+            }
+            Err(error) => Err(if error == "HTTP 409" {
+                "Inventory changed or expired; refresh the list (HTTP 409)".into()
+            } else {
+                error
+            }),
+        }
     }
     pub(crate) fn usage(&self, node: &str, refresh: bool) -> Result<Value, String> {
         segment(node)?;
