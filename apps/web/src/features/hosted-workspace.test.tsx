@@ -507,3 +507,29 @@ it('restores channel and thread positions only after their delayed messages load
   fireEvent.click(screen.getByRole('button',{name:'Change tenant'}));await resolveMessage('/tenants/other/channels/a/messages','other-channel-a',true)
   await waitFor(()=>expect(channelViewport().scrollTop).toBe(0))
 })
+
+it('submits one create request for a double click on Create thread', async () => {
+  let posts = 0
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    const path = String(input)
+    if (path.endsWith('/channels')) return Response.json({ channels: [{ id: 'c', name: 'Channel' }] })
+    if (path.endsWith('/threads') && init?.method === 'POST') { posts += 1; return Response.json({ id: 'th', channelId: 'c', title: 'T' }) }
+    if (path.endsWith('/threads')) return Response.json({ threads: [] })
+    if (path.endsWith('/members')) return Response.json({ members: [] })
+    if (path.endsWith('/tasks')) return Response.json({ tasks: [] })
+    if (path.endsWith('/execution-targets')) return Response.json({ targets: [] })
+    if (path.includes('/messages?')) return Response.json({ messages: [], previousCursor: null })
+    if (path.endsWith('/messages')) return Response.json({ messages: [] })
+    return new Response('{}', { status: 404 })
+  })
+  function View() { const [intent, setIntent] = useState<HostedIntent | null>(null); return <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><HostedWorkspace tenant="t" principal="u" intent={intent} setIntent={setIntent} onUnauthorized={() => {}} initialSelection={{ channelId: 'c' }} externalNavigation /></QueryClientProvider> }
+  render(<View />)
+  await screen.findByLabelText('Message channel')
+  fireEvent.click(screen.getByRole('button', { name: 'New thread' }))
+  fireEvent.change(await screen.findByLabelText('Thread title'), { target: { value: 'T' } })
+  const button = screen.getByRole('button', { name: 'Create thread' })
+  fireEvent.click(button)
+  fireEvent.click(button)
+  await waitFor(() => expect(posts).toBeGreaterThan(0))
+  expect(posts).toBe(1)
+})

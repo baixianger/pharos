@@ -242,8 +242,12 @@ export function HostedWorkspace({ tenant, principal, intent, setIntent, onUnauth
   const accessError = [channels.error, members.error, channelTasks.error, channelMessages.error, threads.error, messages.error, task.error, targets.error].find(value => value instanceof HostedError && value.status === 401)
   const handled = useRef<unknown>(null)
   useEffect(() => { if (accessError && handled.current !== accessError) { handled.current = accessError; onUnauthorized() } }, [accessError, onUnauthorized])
+  const running = useRef(false)
   async function run(request: Intent) {
-    if (pending || request.principal !== principal || request.tenant !== tenant) return
+    // A click pair can arrive before React re-renders the disabled button;
+    // the ref makes the guard synchronous so one intent is submitted once.
+    if (running.current || pending || request.principal !== principal || request.tenant !== tenant) return
+    running.current = true
     setPending(true); setError(''); setIntent(request)
     try {
       if (request.kind === 'channel') await client.createChannel(request.tenant, request.value, request.key)
@@ -260,7 +264,7 @@ export function HostedWorkspace({ tenant, principal, intent, setIntent, onUnauth
       if (failure instanceof HostedError && failure.status === 401) onUnauthorized()
       if (failure instanceof HostedError && failure.status && failure.status < 500) { setIntent(null); setError(`Request rejected (HTTP ${failure.status}). Refresh before trying again.`) }
       else setError('The result is unknown. Retry the same request to recover it.')
-    } finally { if (alive.current) setPending(false) }
+    } finally { running.current = false; if (alive.current) setPending(false) }
   }
   const start = (kind: Intent['kind'], value: string, extra: Partial<Intent> = {}) => { if (!intent && value.trim()) void run({ principal, tenant, channel, thread, kind, value, key: crypto.randomUUID(), ...extra }) }
   const canReview = !members.error && !members.isFetching && members.isSuccess && members.data?.some(member => member.kind === 'user' && member.actorId === principal && (member.role === 'owner' || member.role === 'reviewer'))
