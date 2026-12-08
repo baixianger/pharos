@@ -1479,7 +1479,7 @@ fn handle_fs_browse(
         };
 
     let Some(root) = policy.roots().iter().find(|r| canonical.starts_with(r)) else {
-        return error_receipt(operation_id, NodeStreamErrorCode::OutsideAuthorizedRoots, "path is outside authorized roots");
+        return error_receipt(operation_id, NodeStreamErrorCode::OutsideAuthorizedRoots, format!("path is outside authorized roots: {}", canonical.display()));
     };
     let mut entries = match authorized_directories::browse(root, &canonical) {
         Ok(entries) => entries,
@@ -1529,7 +1529,7 @@ fn handle_project_create(
         };
 
     let Some(root) = policy.roots().iter().find(|r| canonical.starts_with(r)) else {
-        return error_receipt(operation_id, NodeStreamErrorCode::OutsideAuthorizedRoots, "path is outside authorized roots");
+        return error_receipt(operation_id, NodeStreamErrorCode::OutsideAuthorizedRoots, format!("path is outside authorized roots: {}", canonical.display()));
     };
     let created = match authorized_directories::create(root, &canonical) {
         Ok(created) => created,
