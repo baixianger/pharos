@@ -122,6 +122,7 @@ Apple 签名/公证、Homebrew 配方信任、Pharos 账号登录与 Node 机器
 - **本地直连只有一套实现。** TUI/CLI 与 Desktop 共用同一个 Node 连接层：同一份 Node OpenAPI 客户端、同一个本机 endpoint + owner token、同一套错误与回执语义。不为 GUI 另写一套本机直连，也不把 TUI 的直连能力复制进 Web。Desktop 复用 `apps/web` 的 `node-owner` 连接（endpoint + bearer），而不是另建客户端。
 - **TUI 也要跨机器 Session。** TUI 的跨机器能力与 Desktop/Web 走同一条路径：Server → 节点出站 WSS → 目标 Node。TUI 不打开点对点通道，也不要求目标机器与自己在同一网段。
 - **跨机器一律 Server 中继。** 浏览器没有本机通道，桌面和 TUI 的跨机器请求同样不例外；Server 负责身份、目录可见性、幂等操作与回执。Channel/Thread 只存在于 Server，不做 node-to-node 聊天记录同步。
+- **授权根不预设任何目录。** 产品默认零授权，由用户按目录显式启用；不假定 `~/personal`、`Projects` 等任一目录命名，也不在安装或首次运行时自动放宽。某个目录能否执行由本机策略决定，Server 只能展示被拒路径并提示授权，不能代替用户写入。
 - **不建设本地 owner/P2P 控制面。** 配对传输（TCP/Iroh）不是产品路径：为每台机器再起一套控制面等同于本机部署一套 Server，收益不抵复杂度。`pairing` 相关端点保留在代码中但不作为客户端入口；跨机访问不依赖 Tailscale 或局域网直连。
 - **由此产生的待补能力**在 Server 侧，而不是客户端分叉：远程 Session 的 `status`、`config`、`interactions`/`progress`/`surface`。这些补上之后，浏览器 Web 与 TUI 的跨机体验才与本机直连对齐。
 
