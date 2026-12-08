@@ -316,6 +316,16 @@ impl AdapterSessionService {
         if bound.is_some() && self.lifecycle.get(session_id)?.is_some_and(|r| r.archived || r.deleted) {
             return Err(SessionError::UnsupportedOperation { operation: "send".into(), message: "session is archived or deleted".into() });
         }
+        // A discovered Session has no Pharos lifecycle record. Sending to it
+        // would adopt and resume someone else's provider process, which then
+        // binds the Session and takes over its history. Discovery is read-only;
+        // an explicit source-bound send is the only path that may revive one.
+        if bound.is_none() && session_id.starts_with("discovered:") && self.lifecycle.get(session_id)?.is_none() {
+            return Err(SessionError::UnsupportedOperation {
+                operation: "send".into(),
+                message: "discovered session is read-only; Pharos does not own it".into(),
+            });
+        }
         if require_live && bound.is_none() && !self.owns_live_session(session_id) {
             return Err(SessionError::UnsupportedOperation { operation: "send".into(), message: "session is no longer owned and live".into() });
         }
@@ -2579,6 +2589,27 @@ pub mod testutil {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn discovered_session_send_is_refused_without_adopting_it() {
+        use super::*;
+        let tmp = tempdir().unwrap();
+        let service = AdapterSessionService::new(
+            Box::new(FakeAdapter::new("s")),
+            GoalsStore::open_path(&tmp.path().join("goals.db")).unwrap(),
+            Arc::new(RecordingEventSink::default()),
+            "host",
+            "claude",
+        );
+        let error = service
+            .send_message(
+                "discovered:claude:local:efed2276-752b-4c84-af2e-9da0f2f0067b",
+                SendSessionMessageRequest { text: "probe".into(), request_id: Some("r1".into()) },
+            )
+            .unwrap_err();
+        assert!(matches!(error, SessionError::UnsupportedOperation { .. }), "unexpected: {error:?}");
+        assert!(service.lifecycle.get("discovered:claude:local:efed2276-752b-4c84-af2e-9da0f2f0067b").unwrap().is_none());
+    }
+
     #[cfg(unix)]
     #[test]
     fn update_admission_holds_during_turn_and_rejects_before_receipt() {

@@ -1064,13 +1064,13 @@ impl SessionService for RealSessionService {
             return Err(PharosApiError::SessionNotFound { id: session_id.into() });
         }
         use sha2::{Digest, Sha256};
-        let binding = hex::encode(Sha256::digest(session_id.as_bytes()));
+        let binding_hash = hex::encode(Sha256::digest(session_id.as_bytes()));
         let bound_source = store.native_binding(session_id).map_err(map_session_error)?;
         if bound_source.is_none() && store.get_session_metadata(session_id).map_err(map_session_error)?.is_some() {
             if session_id.starts_with("discovered:") {
                 return Err(unsupported_operation("history", "adopted native history source is not bound"));
             }
-            let prefix = format!("m:{binding}:");
+            let prefix = format!("m:{binding_hash}:");
             let before = cursor.map(|c| c.strip_prefix(&prefix).and_then(|s| s.parse::<i64>().ok())
                 .filter(|n| *n > 0).ok_or_else(|| PharosApiError::InvalidRequest { message: "invalid history cursor".into() })).transpose()?;
             let (turns, next) = store.session_turns_page(session_id, before, limit).map_err(map_session_error)?;
@@ -1078,6 +1078,16 @@ impl SessionService for RealSessionService {
             return Ok(SessionHistoryPage { turns, next_cursor: next.map(|n| format!("{prefix}{n}")), capabilities: SessionHistoryCapabilities { read_history: true, send_message: send } });
         }
         let (source, native) = if let Some(binding) = bound_source {
+            // A bound Session keeps its source path, so a Claude binding stays
+            // readable through the same Claude reader used for discovery.
+            if binding.provider == "claude" {
+                let prefix = format!("a:{binding_hash}:");
+                let vendor_cursor = cursor.map(|c| c.strip_prefix(&prefix).filter(|s| !s.is_empty()).ok_or_else(|| PharosApiError::InvalidRequest { message: "invalid history cursor".into() })).transpose()?.map(str::to_owned);
+                let session = session_id.to_owned();
+                let (source, native, cwd) = (binding.source_path.clone(), binding.native_id.clone(), binding.cwd.clone());
+                let (turns, next) = tokio::task::spawn_blocking(move || pharos_adapter_claude::history::page(std::path::Path::new(&source), &native, &cwd, &session, vendor_cursor.as_deref(), limit)).await.map_err(|_| unsupported_operation("history", "Claude history reader unavailable"))?.map_err(|reason| unsupported_operation("history", reason))?;
+                return Ok(SessionHistoryPage { turns, next_cursor: next.map(|s| format!("{prefix}{s}")), capabilities: SessionHistoryCapabilities { read_history: true, send_message: false } });
+            }
             if binding.provider != "codex" { return Err(unsupported_operation("history", "paged history unavailable")); }
             (binding.source_path, binding.native_id)
         } else {
@@ -1085,7 +1095,7 @@ impl SessionService for RealSessionService {
                 .ok_or_else(|| PharosApiError::SessionNotFound { id: session_id.into() })?;
             if record.machine_id != "local" { return Err(unsupported_operation("history", "paged history is unavailable for this source")); }
             if record.agent == "claude" {
-                let prefix = format!("a:{binding}:");
+                let prefix = format!("a:{binding_hash}:");
                 let vendor_cursor = cursor.map(|c| c.strip_prefix(&prefix).filter(|s| !s.is_empty()).ok_or_else(|| PharosApiError::InvalidRequest { message: "invalid history cursor".into() })).transpose()?.map(str::to_owned);
                 let session = session_id.to_owned();
                 let (turns, next) = tokio::task::spawn_blocking(move || pharos_adapter_claude::history::page(std::path::Path::new(&record.source_path), &record.native_id, &record.cwd, &session, vendor_cursor.as_deref(), limit)).await.map_err(|_| unsupported_operation("history", "Claude history reader unavailable"))?.map_err(|reason| unsupported_operation("history", reason))?;
@@ -1094,7 +1104,7 @@ impl SessionService for RealSessionService {
             if record.agent != "codex" { return Err(unsupported_operation("history", "paged history is unavailable for this source")); }
             (record.source_path, record.native_id)
         };
-        let prefix = format!("c:{binding}:");
+        let prefix = format!("c:{binding_hash}:");
         let vendor_cursor = cursor.map(|c| c.strip_prefix(&prefix).filter(|s| !s.is_empty()).ok_or_else(|| PharosApiError::InvalidRequest { message: "invalid history cursor".into() })).transpose()?.map(str::to_owned);
         let session = session_id.to_owned();
         let (turns, next) = tokio::task::spawn_blocking(move || pharos_codex_adapter::history::page(
