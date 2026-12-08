@@ -148,9 +148,26 @@ impl RemoteClient {
         self.get(&["nodes", node, "usage"], &[])
     }
     pub(crate) fn history(&self, node: &str, session: &str) -> Result<Value, String> {
+        self.history_page(node, session, None)
+    }
+    /// One page of a remote transcript. The full `/history` response is bounded
+    /// by the Node stream frame budget, so long Sessions must be walked by page.
+    pub(crate) fn history_page(
+        &self,
+        node: &str,
+        session: &str,
+        cursor: Option<&str>,
+    ) -> Result<Value, String> {
         segment(node)?;
         segment(session)?;
-        self.get(&["nodes", node, "sessions", session, "history"], &[])
+        if cursor.is_some_and(|c| c.is_empty() || c.len() > 512 || c.chars().any(char::is_control)) {
+            return Err("Invalid history cursor".into());
+        }
+        let mut query = vec![("limit", "30")];
+        if let Some(cursor) = cursor {
+            query.push(("cursor", cursor));
+        }
+        self.get(&["nodes", node, "sessions", session, "history-page"], &query)
             .map_err(|e| {
                 if e == "HTTP 501" {
                     "History unsupported by this Node (HTTP 501)".into()

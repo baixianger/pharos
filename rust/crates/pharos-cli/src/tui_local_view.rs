@@ -1463,7 +1463,7 @@ mod tests {
                 Ok(serde_json::json!([{"parts":[{"text":"stale"}]}])),
             ))
             .unwrap();
-        view.remote_history("node-a", 8, Ok(serde_json::json!([])));
+        view.remote_history("node-a", None, 8, Ok(serde_json::json!([])));
         view.update();
         assert_eq!(view.body, "keep");
         lan_tx
@@ -1613,7 +1613,7 @@ pub(crate) enum LocalAction {
     NeedCloud,
     OpenMachineSessions,
     Inventory(String, Option<String>, u64),
-    History(String, String, u64),
+    History(String, String, Option<String>, u64),
     Usage(String, bool, u64),
     Create(RemoteCreateAction),
     /// One message for a Server-routed Session; the console relays it.
@@ -2190,6 +2190,7 @@ impl LocalView {
     pub(crate) fn remote_history(
         &mut self,
         node: &str,
+        cursor: Option<String>,
         g: u64,
         result: Result<serde_json::Value, String>,
     ) {
@@ -2198,11 +2199,31 @@ impl LocalView {
             && self.generation == g
         {
             self.history_loading = false;
-            self.history_turns.clear(); self.clear_history_layout(); self.history_cache_dirty = true;
-            self.body = match result {
-                Ok(v) => match v.as_array() { Some(rows) => { self.history_turns = rows.clone(); self.history_cache_dirty = true; self.send_allowed = true; self.delivery_mode = "server".into(); String::new() }, None => "Invalid Session history".into() },
-                Err(e) => format!("History unavailable: {}", self.error_info(&e)),
-            };
+            match result {
+                Ok(v) => {
+                    let parsed: Result<pharos_api::SessionHistoryPage, _> = serde_json::from_value(v);
+                    match parsed {
+                        Ok(page) => {
+                            let mut turns = serde_json::to_value(page.turns).ok()
+                                .and_then(|v| v.as_array().cloned()).unwrap_or_default();
+                            if cursor.is_some() {
+                                turns = prepend_history(turns, &mut self.history_turns);
+                                self.history_has_older_pages = true;
+                            }
+                            let changed = self.history_turns != turns;
+                            self.history_turns = turns;
+                            self.history_cache_dirty |= changed;
+                            self.history_cursor = page.next_cursor;
+                            self.history_has_older_pages = self.history_cursor.is_some();
+                            self.send_allowed = true;
+                            self.delivery_mode = "server".into();
+                            self.body.clear();
+                        }
+                        Err(_) => self.body = "Invalid Session history".into(),
+                    }
+                }
+                Err(e) => self.body = format!("History unavailable: {}", self.error_info(&e)),
+            }
             self.scroll = 0;
             self.stream_dirty = true;
         }
@@ -2225,7 +2246,7 @@ impl LocalView {
                 self.pending_status.clear();
                 self.draft.clear();
                 self.draft_cursor = Default::default();
-                self.action = Some(LocalAction::History(node.into(), session.into(), g));
+                self.action = Some(LocalAction::History(node.into(), session.into(), None, g));
             }
             Err(error) => {
                 self.pending_status = format!("Send failed · {}", self.error_info(&error));
@@ -2415,11 +2436,22 @@ impl LocalView {
         self.machine_follow_selection = true;
     }
     fn load_older(&mut self) {
-        if !self.history_loading && self.route == MachineRoute::Local {
-            if let (Some(id), Some(cursor)) = (self.opened_session.clone(), self.history_cursor.clone()) {
+        if self.history_loading {
+            return;
+        }
+        let (Some(id), Some(cursor)) = (self.opened_session.clone(), self.history_cursor.clone()) else {
+            return;
+        };
+        match self.route.clone() {
+            MachineRoute::Local => {
                 self.history_loading = true;
                 let _ = self.work.send(Command::History(self.generation, id, Some(cursor)));
             }
+            MachineRoute::Server(node) => {
+                self.history_loading = true;
+                self.action = Some(LocalAction::History(node, id, Some(cursor), self.generation));
+            }
+            MachineRoute::Lan(_) => {}
         }
     }
     fn open_selected(&mut self) {
@@ -2469,6 +2501,7 @@ impl LocalView {
                 self.action = Some(LocalAction::History(
                     id.clone(),
                     row.id.clone(),
+                    None,
                     self.generation,
                 ));
             } else {
@@ -2598,7 +2631,7 @@ impl LocalView {
             if let Some(id) = self.opened_session.clone() {
                 match &self.route {
                     MachineRoute::Local => { if self.refresh_work.send(Command::History(self.generation, id, None)).is_ok() { self.history_loading = true; self.history_refreshing = true; self.stream_needs_resync = false; } },
-                    MachineRoute::Server(node) => { self.action = Some(LocalAction::History(node.clone(), id, self.generation)); self.history_loading = true; self.stream_needs_resync = false; },
+                    MachineRoute::Server(node) => { self.action = Some(LocalAction::History(node.clone(), id, None, self.generation)); self.history_loading = true; self.stream_needs_resync = false; },
                     MachineRoute::Lan(_) => {}
                 }
             }
