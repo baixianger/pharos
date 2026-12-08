@@ -1281,8 +1281,21 @@ fn direct_history_projects_each_original_turn_and_confirmed_effects() {
     let third=history(&three.run_id).join(" "); assert_eq!(third.matches("first unique").count(),1); assert_eq!(third.matches("second unique").count(),1); assert_eq!(third.matches("confirmed receipt").count(),1);
     let l=c.acquire(&three.run_id).unwrap(); c.run_turn(&l,&mut Model{call:false}).unwrap();
     let mut other=scope.clone(); other.model_ref="model\0v2".into();
-    let isolated=c.enqueue_direct(&other,&owner,"isolated","isolated",4,0,60_000,&consent).unwrap();
+    let switched=c.enqueue_direct(&other,&owner,"switched","switched",4,0,60_000,&consent).unwrap();
+    assert!(history(&switched.run_id).join(" ").contains("confirmed receipt"));
+    let different_owner=DirectOwner{principal:"bob".into(),member_instance:"member-b".into()};
+    let isolated=c.enqueue_direct(&other,&different_owner,"isolated","isolated",4,0,60_000,&consent).unwrap();
     assert!(!history(&isolated.run_id).join(" ").contains("confirmed receipt"));
+    let replaced_member=DirectOwner{principal:"alice".into(),member_instance:"member-new".into()};
+    let isolated_member=c.enqueue_direct(&other,&replaced_member,"isolated-member","isolated member",4,0,60_000,&consent).unwrap();
+    assert!(!history(&isolated_member.run_id).join(" ").contains("confirmed receipt"));
+    let mut other_agent=other.clone(); other_agent.agent="agent-other".into();
+    let isolated_agent=c.enqueue_direct(&other_agent,&owner,"isolated-agent","isolated agent",4,0,60_000,&consent).unwrap();
+    assert!(!history(&isolated_agent.run_id).join(" ").contains("confirmed receipt"));
+    let mut other_channel=other.clone(); other_channel.channel="channel-other".into();
+    let other_consent=DirectConsent{channel_id:"channel-other".into(),actions:vec![],thread_ids:vec![]};
+    let isolated_channel=c.enqueue_direct(&other_channel,&owner,"isolated-channel","isolated channel",4,0,60_000,&other_consent).unwrap();
+    assert!(!history(&isolated_channel.run_id).join(" ").contains("confirmed receipt"));
     drop(db); drop(c); if std::env::var_os("PHAROS_SA_EVIDENCE_ROOT").is_none(){fs::remove_dir_all(path).unwrap();}
 }
 
