@@ -1,5 +1,5 @@
 //! Server access for the TUI. Credentials stay in the session file.
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::{io::Read, path::PathBuf, time::{Duration, Instant}};
 use url::Url;
 
@@ -163,6 +163,57 @@ impl RemoteClient {
     pub(crate) fn capabilities(&self, node: &str) -> Result<Value, String> {
         segment(node)?;
         self.get(&["nodes", node, "capabilities"], &[])
+    }
+
+    /// Send one message to a remote Session. The Server relays it to the owning
+    /// Node; a repeated request id must not be submitted again by the caller.
+    pub(crate) fn send(
+        &self,
+        node: &str,
+        session: &str,
+        text: &str,
+        request_id: &str,
+    ) -> Result<Value, String> {
+        segment(node)?;
+        segment(session)?;
+        if request_id.is_empty()
+            || request_id.len() > 128
+            || request_id.chars().any(char::is_control)
+        {
+            return Err("Invalid request ID".into());
+        }
+        let url = crate::tenant_commands::endpoint(
+            &self.base,
+            &[
+                "api",
+                "v1",
+                "tenants",
+                &self.tenant,
+                "nodes",
+                node,
+                "sessions",
+                session,
+                "messages",
+            ],
+        )?;
+        let session =
+            crate::tenant_commands::read_session(&self.session_file, &self.base, &self.origin)?;
+        let response = crate::tenant_commands::request(
+            &self.agent,
+            "POST",
+            url,
+            &self.origin,
+            Some(&session),
+            Some(json!({"text": text, "requestId": request_id})),
+            Some(request_id),
+        )?;
+        let mut bytes = Vec::new();
+        response
+            .into_reader()
+            .take(8 * 1024 * 1024 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| "Cannot read Server response")?;
+        serde_json::from_slice(&bytes).map_err(|_| "Invalid Server response".into())
     }
 
     /// Submit once, then use only the durable receipt endpoint. A timeout,

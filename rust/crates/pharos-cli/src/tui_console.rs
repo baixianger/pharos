@@ -1173,6 +1173,7 @@ enum RemoteWork {
     History(String, String, u64),
     Usage(String, bool, u64),
     Create(crate::tui_local_view::RemoteCreateAction),
+    Send(String, String, String, String, u64),
 }
 enum RemoteReply {
     Nodes(String, u64, Result<Vec<(String, String)>, String>),
@@ -1183,6 +1184,7 @@ enum RemoteReply {
         crate::tui_local_view::RemoteCreateAction,
         Result<Value, String>,
     ),
+    Send(String, String, u64, Result<Value, String>),
 }
 fn run_ui(
     base: Url,
@@ -1241,6 +1243,10 @@ fn run_ui(
                 RemoteWork::Usage(node, refresh, g) => {
                     let result = client.usage(&node, refresh);
                     let _ = remote_reply_tx.send(RemoteReply::Usage(node, g, result));
+                }
+                RemoteWork::Send(node, session, text, request_id, g) => {
+                    let result = client.send(&node, &session, &text, &request_id);
+                    let _ = remote_reply_tx.send(RemoteReply::Send(node, session, g, result));
                 }
                 RemoteWork::Create(action) => {
                     use crate::tui_local_view::RemoteCreateAction;
@@ -1539,6 +1545,10 @@ fn run_ui(
                 crate::tui_local_view::LocalAction::Usage(node, refresh, g) => {
                     let _ = remote_tx.send(RemoteWork::Usage(node, refresh, g));
                 }
+                crate::tui_local_view::LocalAction::RemoteSend(node, session, text, g) => {
+                    let request_id = uuid::Uuid::new_v4().to_string();
+                    let _ = remote_tx.send(RemoteWork::Send(node, session, text, request_id, g));
+                }
                 crate::tui_local_view::LocalAction::Create(action) => {
                     let _ = remote_tx.send(RemoteWork::Create(action));
                 }
@@ -1570,6 +1580,7 @@ fn run_ui(
                 RemoteReply::History(node, g, result) => local.remote_history(&node, g, result),
                 RemoteReply::Usage(node, g, result) => local.remote_usage(&node, g, result),
                 RemoteReply::Create(action, result) => local.create_reply(action, result),
+                RemoteReply::Send(node, session, g, result) => local.remote_sent(&node, &session, g, result),
             }
         }
         let mut auth_failed = false;

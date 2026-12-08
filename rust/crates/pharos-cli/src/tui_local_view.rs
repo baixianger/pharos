@@ -1616,6 +1616,8 @@ pub(crate) enum LocalAction {
     History(String, String, u64),
     Usage(String, bool, u64),
     Create(RemoteCreateAction),
+    /// One message for a Server-routed Session; the console relays it.
+    RemoteSend(String, String, String, u64),
 }
 /// State for embedding local views in the shared terminal event loop.
 pub(crate) struct LocalView {
@@ -2198,12 +2200,38 @@ impl LocalView {
             self.history_loading = false;
             self.history_turns.clear(); self.clear_history_layout(); self.history_cache_dirty = true;
             self.body = match result {
-                Ok(v) => match v.as_array() { Some(rows) => { self.history_turns = rows.clone(); self.history_cache_dirty = true; String::new() }, None => "Invalid Session history".into() },
+                Ok(v) => match v.as_array() { Some(rows) => { self.history_turns = rows.clone(); self.history_cache_dirty = true; self.send_allowed = true; self.delivery_mode = "server".into(); String::new() }, None => "Invalid Session history".into() },
                 Err(e) => format!("History unavailable: {}", self.error_info(&e)),
             };
             self.scroll = 0;
             self.stream_dirty = true;
         }
+    }
+    /// A Server-routed send finished. Refresh the transcript on success; on a
+    /// failure keep the draft so the user can decide what to do, never resend.
+    pub(crate) fn remote_sent(
+        &mut self,
+        node: &str,
+        session: &str,
+        g: u64,
+        result: Result<serde_json::Value, String>,
+    ) {
+        if self.generation != g || self.opened_session.as_deref() != Some(session) {
+            return;
+        }
+        self.pending_send = false;
+        match result {
+            Ok(_) => {
+                self.pending_status.clear();
+                self.draft.clear();
+                self.draft_cursor = Default::default();
+                self.action = Some(LocalAction::History(node.into(), session.into(), g));
+            }
+            Err(error) => {
+                self.pending_status = format!("Send failed · {}", self.error_info(&error));
+            }
+        }
+        self.stream_dirty = true;
     }
     pub(crate) fn remote_usage(
         &mut self,
@@ -3040,6 +3068,13 @@ impl LocalView {
         format!("{} · F9 Details", crate::tui_status::error_title(kind))
     }
     fn submit_draft(&mut self, transport: &str) {
+        if let (MachineRoute::Server(node), Some(id)) = (self.route.clone(), self.opened_session.clone()) {
+            if self.draft.trim().is_empty() || self.pending_send { return; }
+            self.pending_send = true;
+            self.pending_status = "Sending…".into();
+            self.action = Some(LocalAction::RemoteSend(node, id, self.draft.clone(), self.generation));
+            return;
+        }
         if let (Some(machine), Some(id)) = (self.local_machine_id.clone(), self.opened_session.clone()) {
             if let Err(e) = crate::tui_local_node::validate_pending_size(&machine, &id, &self.draft, transport) { self.pending_status = e; }
             else { self.pending_send = true; self.pending_status = "Sending…".into(); let _ = self.work.send(Command::Send(self.generation, machine, id, self.draft.clone(), transport.into())); }
@@ -3096,8 +3131,13 @@ impl LocalView {
                         } else { self.pending_status = "Check receipt first · Ctrl-G".into(); }
                     },
                     (KeyCode::Enter, KeyModifiers::ALT | KeyModifiers::SHIFT) if self.send_allowed && !self.pending_send => { self.draft_cursor.insert(&mut self.draft, "\n", 16384); },
-                    (KeyCode::Enter, KeyModifiers::NONE) if self.send_allowed && !self.pending_send && !self.draft.trim().is_empty() && self.route == MachineRoute::Local => {
-                        if self.draft.trim_start().starts_with('/') {
+                    (KeyCode::Enter, KeyModifiers::NONE) if self.send_allowed && !self.pending_send && !self.draft.trim().is_empty() && matches!(self.route, MachineRoute::Local | MachineRoute::Server(_)) => {
+                        if !matches!(self.route, MachineRoute::Local) {
+                            // Server-routed Sessions are relayed; slash commands and the
+                            // dormant-consent flow belong to the local Node only.
+                            let transport = self.delivery_mode.clone();
+                            self.submit_draft(&transport);
+                        } else if self.draft.trim_start().starts_with('/') {
                             if self.delivery_mode == "live" && self.draft.starts_with('/') && self.options.known_command(&self.draft) { self.submit_draft("nativeCommand"); }
                             else { self.pending_status = "Command unavailable for this Session".into(); }
                         } else if self.delivery_mode == "dormant" { self.dormant_consent = true; }
@@ -3606,7 +3646,7 @@ impl LocalView {
         self.composer_rect = history_parts[2];
         let options_bar = Rect::new(self.composer_rect.x.saturating_add(1), self.composer_rect.y.saturating_add(1), self.composer_rect.width.saturating_sub(2), self.composer_rect.height.saturating_sub(1).min(1));
         let usage = crate::tui_context::ContextUsage::from_turn_rows(&self.history_turns);
-        let composer_title = if self.pending_send { "Pending · Ctrl-G" } else if self.send_allowed && self.route == MachineRoute::Local && self.delivery_mode == "nativeQueue" { "Native queue · Enter" } else if self.send_allowed && self.route == MachineRoute::Local { "Message · Enter" } else { "Read only" };
+        let composer_title = if self.pending_send { "Pending · Ctrl-G" } else if self.send_allowed && self.route == MachineRoute::Local && self.delivery_mode == "nativeQueue" { "Native queue · Enter" } else if self.send_allowed { "Message · Enter" } else { "Read only" };
         let visible_height = usize::from(self.composer_rect.height.saturating_sub(3));
         let offset = draft_layout.visible_start(visible_height);
         frame.render_widget(crate::tui_style::input_panel(composer_title), self.composer_rect);
