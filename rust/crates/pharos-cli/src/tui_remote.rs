@@ -54,6 +54,52 @@ impl RemoteClient {
                 .build(),
         })
     }
+    /// Operations whose outcome is unknown must stay recoverable after a
+    /// restart, so the idempotency key is written beside the session file
+    /// before the POST and removed only when a receipt settles it.
+    fn journal_path(&self) -> PathBuf {
+        self.session_file.with_extension("operations.json")
+    }
+    fn journal_record(&self, node: &str, kind: &str, key: &str) -> Result<(), String> {
+        use std::io::Write;
+        let path = self.journal_path();
+        let mut options = std::fs::OpenOptions::new();
+        options.create(true).append(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&path).map_err(|_| "Cannot write operation journal".to_string())?;
+        let line = json!({"node": node, "kind": kind, "key": key});
+        writeln!(file, "{line}").map_err(|_| "Cannot write operation journal".to_string())?;
+        file.sync_all().map_err(|_| "Cannot write operation journal".to_string())
+    }
+    fn journal_release(&self, key: &str) {
+        let path = self.journal_path();
+        let Ok(text) = std::fs::read_to_string(&path) else { return };
+        let remaining: Vec<&str> = text
+            .lines()
+            .filter(|line| !line.contains(&format!("\"{key}\"")))
+            .collect();
+        if remaining.len() == text.lines().count() {
+            return;
+        }
+        if remaining.is_empty() {
+            let _ = std::fs::remove_file(&path);
+            return;
+        }
+        let mut body = remaining.join("\n");
+        body.push('\n');
+        if std::fs::write(&path, body).is_ok() {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+            }
+        }
+    }
+
     fn get(&self, tail: &[&str], query: &[(&str, &str)]) -> Result<Value, String> {
         let mut path = vec!["api", "v1", "tenants", &self.tenant];
         path.extend_from_slice(tail);
@@ -245,6 +291,7 @@ impl RemoteClient {
             _ => return Err("Invalid operation".into()),
         }
         let url = crate::tenant_commands::endpoint(&self.base, &path)?;
+        self.journal_record(node, kind, &key)?;
         let session = crate::tenant_commands::read_session(&self.session_file, &self.base, &self.origin)?;
         let response = crate::tenant_commands::request(&self.agent, "POST", url, &self.origin, Some(&session), Some(body), Some(&key));
         // Even a lost POST response can be recovered by looking up its key.
@@ -267,20 +314,23 @@ impl RemoteClient {
                         let receipt = value.get("receipt").ok_or(unknown)?;
                         if receipt.get("type").and_then(Value::as_str) != Some("operationReceipt")
                             || receipt.get("ok").and_then(Value::as_bool) != Some(true) { return Err(unknown.into()); }
-                        return receipt.get("result").filter(|v| v.is_object()).cloned().ok_or_else(|| unknown.into());
+                        let result = receipt.get("result").filter(|v| v.is_object()).cloned().ok_or_else(|| unknown.to_owned())?;
+                        self.journal_release(&key);
+                        return Ok(result);
                     }
                     Some("failed") => {
                         let receipt = value.get("receipt").ok_or(unknown)?;
                         if receipt.get("type").and_then(Value::as_str) != Some("operationReceipt")
                             || receipt.get("ok").and_then(Value::as_bool) != Some(false) { return Err(unknown.into()); }
+                        self.journal_release(&key);
                         return Err("Node rejected the operation".into());
                     }
-                    Some("outcomeUnknown") => return Err(unknown.into()),
+                    Some("outcomeUnknown") => return Err(format!("{unknown} (operation {key})")),
                     Some("pending") => {},
                     _ => return Err(unknown.into()),
                 }
             }
-            if Instant::now() >= deadline { return Err(unknown.into()); }
+            if Instant::now() >= deadline { return Err(format!("{unknown} (operation {key})")); }
             std::thread::sleep(Duration::from_millis(500));
             view = self.get(&["nodes", node, "operations", &key], &[]).ok();
         }
@@ -308,6 +358,29 @@ impl RemoteClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    #[test]
+    fn operation_journal_keeps_unknown_keys_and_drops_settled_ones() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("session");
+        std::fs::write(&file, serde_json::json!({"base":"https://pharos.example/","origin":"https://pharos.example/","cookie":"x=y"}).to_string()).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let base = Url::parse("https://pharos.example/").unwrap();
+        let client = RemoteClient::new(base.clone(), base, file.clone(), "tenant".into()).unwrap();
+        client.journal_record("node", "session", "key-a").unwrap();
+        client.journal_record("node", "session", "key-b").unwrap();
+        let journal = file.with_extension("operations.json");
+        let text = std::fs::read_to_string(&journal).unwrap();
+        assert!(text.contains("key-a") && text.contains("key-b"));
+        assert_eq!(std::fs::metadata(&journal).unwrap().permissions().mode() & 0o777, 0o600);
+        client.journal_release("key-a");
+        let text = std::fs::read_to_string(&journal).unwrap();
+        assert!(!text.contains("key-a") && text.contains("key-b"));
+        client.journal_release("key-b");
+        assert!(!journal.exists());
+    }
+
     #[cfg(unix)]
     #[test]
     fn durable_browse_posts_once_and_waits_for_receipt() {
@@ -375,7 +448,9 @@ mod tests {
         });
         let client = RemoteClient::new(base.clone(), base, file, "tenant".into()).unwrap();
         let result = client.create_session("node", &pharos_api::CreateSessionRequest::default());
-        assert_eq!(result.unwrap_err(), "Session creation outcome unknown; check the original Node before retrying");
+        let error = result.unwrap_err();
+        assert!(error.starts_with("Session creation outcome unknown; check the original Node before retrying"));
+        assert!(error.contains("(operation "), "an unknown outcome must name its recoverable operation: {error}");
         worker.join().unwrap();
     }
     #[test]
