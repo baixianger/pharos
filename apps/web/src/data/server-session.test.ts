@@ -99,3 +99,15 @@ it('releases a proven pre-dispatch refusal but keeps an ambiguous 503 fenced', a
   expect(await client.invoke('recoverSubmission', ['session'])).toEqual({state:'pending'})
   await expect(client.invoke('sendMessage', ['session','draft',{}])).rejects.toThrow('uncertain')
 })
+
+it('forwards interactions and config reads to the remote session', async () => {
+  const fetcher = vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input)
+    if (url.endsWith('/interactions')) return Response.json({ approvals: [], questions: [] })
+    if (url.endsWith('/config')) return Response.json({ sessionId: 'session' })
+    return Response.json([])
+  })
+  const client = createServerSession(scope, selection, fetcher)
+  await expect(client.invoke('interactions', ['session'])).resolves.toMatchObject({ approvals: [], questions: [] })
+  await expect(client.invoke('config', ['session'])).resolves.toMatchObject({ sessionId: 'session' })
+})

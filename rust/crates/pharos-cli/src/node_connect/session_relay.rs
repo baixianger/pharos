@@ -74,6 +74,9 @@ pub(super) fn execute(policy: &CapabilityPolicy, audit: &AuditLog, owner: Option
             if let Some(cursor) = cursor { query.push(("cursor", cursor.clone())); }
             (session_id, "GET", vec!["history-page"], None, query)
         }
+        NodeSessionRequest::Interactions { session_id } => (session_id, "GET", vec!["interactions"], None, Vec::new()),
+        NodeSessionRequest::Config { session_id } => (session_id, "GET", vec!["config"], None, Vec::new()),
+        NodeSessionRequest::SetConfig { session_id, patch } if patch.as_object().is_some_and(|o| o.len() <= 32) && serde_json::to_vec(patch).map_or(false, |v| v.len() <= 64 * 1024) => (session_id, "PATCH", vec!["config"], Some(patch.clone()), Vec::new()),
         NodeSessionRequest::RequestReceipt { session_id, request_id } if valid_id(request_id) => (session_id, "GET", vec!["requests", request_id.as_str()], None, Vec::new()),
         NodeSessionRequest::Interrupt { session_id, request_id, interrupt_operation_id } if valid_id(request_id) && valid_id(interrupt_operation_id) && request_id != interrupt_operation_id => (session_id, "POST", vec!["interrupt-request"], Some(json!({"requestId": request_id, "interruptOperationId": interrupt_operation_id})), Vec::new()),
         NodeSessionRequest::InterruptReceipt { session_id, interrupt_operation_id } if valid_id(interrupt_operation_id) => (session_id, "GET", vec!["interrupt-operations", interrupt_operation_id.as_str()], None, Vec::new()),

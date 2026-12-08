@@ -1373,6 +1373,8 @@ where S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static {
         .route("/api/v1/tenants/{tenant}/nodes/{node_id}/sessions/{session_id}/events", get(node_session_events::events::<S, A>))
         .route("/api/v1/tenants/{tenant}/nodes/{node_id}/sessions/{session_id}/history", get(node_session_relay::history::<S, A>))
         .route("/api/v1/tenants/{tenant}/nodes/{node_id}/sessions/{session_id}/history-page", get(node_session_relay::history_page::<S, A>))
+        .route("/api/v1/tenants/{tenant}/nodes/{node_id}/sessions/{session_id}/interactions", get(node_session_relay::interactions::<S, A>))
+        .route("/api/v1/tenants/{tenant}/nodes/{node_id}/sessions/{session_id}/config", get(node_session_relay::config::<S, A>).patch(node_session_relay::set_config::<S, A>))
         .route("/api/v1/tenants/{tenant}/nodes/{node_id}/sessions/{session_id}/requests/{request_id}", get(node_session_relay::receipt::<S, A>))
         .route("/api/v1/tenants/{tenant}/nodes/{node_id}/sessions/{session_id}/interrupt-request", axum::routing::post(node_session_relay::interrupt::<S, A>))
         .route("/api/v1/tenants/{tenant}/nodes/{node_id}/sessions/{session_id}/interrupt-operations/{operation_id}", get(node_session_relay::interrupt_receipt::<S, A>))

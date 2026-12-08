@@ -107,6 +107,21 @@ pub(super) async fn history_page<S: SessionAuthenticator, A: MembershipAuthority
     let req = NodeSessionRequest::HistoryPage { session_id: session.clone(), cursor: query.cursor, limit };
     execute(s, headers, tenant, node, session, req, None).await
 }
+pub(super) async fn interactions<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static>(State(s): State<Arc<StreamState<S, A>>>, Path((tenant, node, session)): Path<(String,String,String)>, headers: HeaderMap) -> Response {
+    let req = NodeSessionRequest::Interactions { session_id: session.clone() };
+    execute(s, headers, tenant, node, session, req, None).await
+}
+pub(super) async fn config<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static>(State(s): State<Arc<StreamState<S, A>>>, Path((tenant, node, session)): Path<(String,String,String)>, headers: HeaderMap) -> Response {
+    let req = NodeSessionRequest::Config { session_id: session.clone() };
+    execute(s, headers, tenant, node, session, req, None).await
+}
+/// Forward a config patch. The Node still enforces which fields its adapter
+/// actually supports; the Server only bounds the payload.
+pub(super) async fn set_config<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static>(State(s): State<Arc<StreamState<S, A>>>, Path((tenant, node, session)): Path<(String,String,String)>, headers: HeaderMap, Json(patch): Json<Value>) -> Response {
+    if !patch.is_object() || serde_json::to_vec(&patch).map_or(true, |v| v.len() > 64 * 1024) { return error(E::Invalid); }
+    let req = NodeSessionRequest::SetConfig { session_id: session.clone(), patch };
+    execute(s, headers, tenant, node, session, req, None).await
+}
 pub(super) async fn receipt<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static>(State(s): State<Arc<StreamState<S, A>>>, Path((tenant, node, session, request_id)): Path<(String,String,String,String)>, headers: HeaderMap) -> Response {
     if !valid_id(&request_id) { return error(E::Invalid); } let req = NodeSessionRequest::RequestReceipt { session_id: session.clone(), request_id }; execute(s, headers, tenant, node, session, req, None).await
 }
