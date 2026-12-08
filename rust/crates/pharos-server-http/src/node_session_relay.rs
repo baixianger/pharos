@@ -92,6 +92,21 @@ pub(super) async fn send<S: SessionAuthenticator, A: MembershipAuthority + Send 
 pub(super) async fn history<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static>(State(s): State<Arc<StreamState<S, A>>>, Path((tenant, node, session)): Path<(String,String,String)>, headers: HeaderMap) -> Response {
     let req = NodeSessionRequest::History { session_id: session.clone() }; execute(s, headers, tenant, node, session, req, None).await
 }
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct PageQuery { cursor: Option<String>, limit: Option<u32> }
+
+/// Paged history for a remote Session. The full `/history` response is bounded
+/// by the Node stream frame budget, so long transcripts must be walked page by
+/// page; the page shape matches the Node's own `/history-page` answer.
+pub(super) async fn history_page<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static>(State(s): State<Arc<StreamState<S, A>>>, Path((tenant, node, session)): Path<(String,String,String)>, headers: HeaderMap, Query(query): Query<PageQuery>) -> Response {
+    if let Some(cursor) = &query.cursor {
+        if cursor.is_empty() || cursor.len() > 512 || cursor.chars().any(char::is_control) { return error(E::Invalid); }
+    }
+    let limit = query.limit.unwrap_or(50).clamp(1, 200);
+    let req = NodeSessionRequest::HistoryPage { session_id: session.clone(), cursor: query.cursor, limit };
+    execute(s, headers, tenant, node, session, req, None).await
+}
 pub(super) async fn receipt<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static>(State(s): State<Arc<StreamState<S, A>>>, Path((tenant, node, session, request_id)): Path<(String,String,String,String)>, headers: HeaderMap) -> Response {
     if !valid_id(&request_id) { return error(E::Invalid); } let req = NodeSessionRequest::RequestReceipt { session_id: session.clone(), request_id }; execute(s, headers, tenant, node, session, req, None).await
 }

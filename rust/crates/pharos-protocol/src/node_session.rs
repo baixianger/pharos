@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 pub enum NodeSessionRequest {
     Send { session_id: String, request_id: String, text: String },
     History { session_id: String },
+    HistoryPage { session_id: String, cursor: Option<String>, limit: u32 },
     RequestReceipt { session_id: String, request_id: String },
     Interrupt { session_id: String, request_id: String, interrupt_operation_id: String },
     InterruptReceipt { session_id: String, interrupt_operation_id: String },

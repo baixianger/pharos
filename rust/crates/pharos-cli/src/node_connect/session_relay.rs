@@ -10,12 +10,15 @@ fn unsupported_history_error(status: u16, bytes: &[u8]) -> bool {
         .as_deref() == Some("unsupportedOperation")
 }
 
-fn get_history(owner: &OwnerEndpoint, path: &[&str]) -> Result<Value, OwnerFailure> {
+fn get_history(owner: &OwnerEndpoint, path: &[&str], query: &[(&str, String)]) -> Result<Value, OwnerFailure> {
     let raw = private_read(&owner.token_file, true).map_err(|_| OwnerFailure::Unknown)?;
     let token = std::str::from_utf8(&raw).map_err(|_| OwnerFailure::Unknown)?.trim();
     if token.is_empty() || token.contains(['\r', '\n']) { return Err(OwnerFailure::Unknown); }
     let mut url = owner.base.clone();
     url.path_segments_mut().map_err(|_| OwnerFailure::Unknown)?.pop_if_empty().extend(path);
+    if !query.is_empty() {
+        url.query_pairs_mut().extend_pairs(query.iter().map(|(k, v)| (*k, v.as_str())));
+    }
     let response = ureq::AgentBuilder::new().redirects(0).timeout(Duration::from_secs(60)).build()
         .get(url.as_str()).set("Authorization", &format!("Bearer {token}")).call();
     let response = match response {
@@ -63,12 +66,17 @@ pub(super) fn execute(policy: &CapabilityPolicy, audit: &AuditLog, owner: Option
         Ok(request) => request,
         Err(_) => return error_receipt(operation_id, NodeStreamErrorCode::InvalidRequest, "invalid session request"),
     };
-    let (session, method, suffix, body) = match &request {
-        NodeSessionRequest::Send { session_id, request_id, text } if valid_id(request_id) && !text.trim().is_empty() && text.len() <= 256 * 1024 => (session_id, "POST", vec!["messages"], Some(json!({"requestId": request_id, "text": text}))),
-        NodeSessionRequest::History { session_id } => (session_id, "GET", vec!["history"], None),
-        NodeSessionRequest::RequestReceipt { session_id, request_id } if valid_id(request_id) => (session_id, "GET", vec!["requests", request_id.as_str()], None),
-        NodeSessionRequest::Interrupt { session_id, request_id, interrupt_operation_id } if valid_id(request_id) && valid_id(interrupt_operation_id) && request_id != interrupt_operation_id => (session_id, "POST", vec!["interrupt-request"], Some(json!({"requestId": request_id, "interruptOperationId": interrupt_operation_id}))),
-        NodeSessionRequest::InterruptReceipt { session_id, interrupt_operation_id } if valid_id(interrupt_operation_id) => (session_id, "GET", vec!["interrupt-operations", interrupt_operation_id.as_str()], None),
+    let (session, method, suffix, body, query): (&String, &str, Vec<&str>, Option<Value>, Vec<(&str, String)>) = match &request {
+        NodeSessionRequest::Send { session_id, request_id, text } if valid_id(request_id) && !text.trim().is_empty() && text.len() <= 256 * 1024 => (session_id, "POST", vec!["messages"], Some(json!({"requestId": request_id, "text": text})), Vec::new()),
+        NodeSessionRequest::History { session_id } => (session_id, "GET", vec!["history"], None, Vec::new()),
+        NodeSessionRequest::HistoryPage { session_id, cursor, limit } if (1..=200).contains(limit) && cursor.as_deref().is_none_or(|c| !c.is_empty() && c.len() <= 512) => {
+            let mut query = vec![("limit", limit.to_string())];
+            if let Some(cursor) = cursor { query.push(("cursor", cursor.clone())); }
+            (session_id, "GET", vec!["history-page"], None, query)
+        }
+        NodeSessionRequest::RequestReceipt { session_id, request_id } if valid_id(request_id) => (session_id, "GET", vec!["requests", request_id.as_str()], None, Vec::new()),
+        NodeSessionRequest::Interrupt { session_id, request_id, interrupt_operation_id } if valid_id(request_id) && valid_id(interrupt_operation_id) && request_id != interrupt_operation_id => (session_id, "POST", vec!["interrupt-request"], Some(json!({"requestId": request_id, "interruptOperationId": interrupt_operation_id})), Vec::new()),
+        NodeSessionRequest::InterruptReceipt { session_id, interrupt_operation_id } if valid_id(interrupt_operation_id) => (session_id, "GET", vec!["interrupt-operations", interrupt_operation_id.as_str()], None, Vec::new()),
         _ => return error_receipt(operation_id, NodeStreamErrorCode::InvalidRequest, "invalid request identity"),
     };
     if !valid_id(session) { return error_receipt(operation_id, NodeStreamErrorCode::InvalidRequest, "invalid session identity"); }
@@ -79,7 +87,7 @@ pub(super) fn execute(policy: &CapabilityPolicy, audit: &AuditLog, owner: Option
     let Some(owner) = owner else { return error_receipt(operation_id, NodeStreamErrorCode::ExecutionFailed, "node daemon not configured"); };
     let mut path = vec!["api", "v1", "sessions", session.as_str()];
     path.extend(suffix);
-    let result = if method == "POST" { post_owner(owner, &path, body.expect("POST has a body")) } else if matches!(request, NodeSessionRequest::History { .. }) { get_history(owner, &path) } else { call_owner_json(owner, method, &path, body).map_err(|_| OwnerFailure::Unknown) };
+    let result = if method == "POST" { post_owner(owner, &path, body.expect("POST has a body")) } else if matches!(request, NodeSessionRequest::History { .. } | NodeSessionRequest::HistoryPage { .. }) { get_history(owner, &path, &query) } else { call_owner_json(owner, method, &path, body).map_err(|_| OwnerFailure::Unknown) };
     match result {
         Ok(value) if serde_json::to_vec(&value).map_or(false, |v| v.len() <= MAX_FRAME_BYTES - 4096) => ok_receipt(operation_id, value),
         Ok(_) if method == "POST" => error_receipt(operation_id, NodeStreamErrorCode::OutcomeUnknown, "owner response too large; look up the original receipt"),
