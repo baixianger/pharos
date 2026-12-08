@@ -1752,13 +1752,17 @@ async fn get_session_status<
     if !origin_allowed(&headers, &state.origins) {
         return error(E::Forbidden);
     }
+    // Node-mirrored status is scoped by the Node binding, not by the
+    // collaboration directory: a Node-owned session may never appear there, and
+    // checking it here turned every remote status read into 404. The response
+    // still degrades to "unknown" when no mirrored state exists.
     match crate::directory::visible_target(
         state.bridge.clone(),
         state.nodes.clone(),
         &tenant,
         &principal,
         &node_id,
-        Some(&session_id),
+        None,
     )
     .await
     {
