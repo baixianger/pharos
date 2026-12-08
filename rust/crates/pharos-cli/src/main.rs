@@ -21,6 +21,7 @@ mod tui_console;
 mod tui_images;
 mod tui_conversation;
 mod tui_context;
+mod tui_history_prepare;
 mod tui_cloud_auth;
 mod tui_local_node;
 mod tui_local_view;

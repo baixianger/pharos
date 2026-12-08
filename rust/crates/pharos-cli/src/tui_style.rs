@@ -74,6 +74,11 @@ thread_local! {
     static COLORS: Cell<Colors> = Cell::new(Colors::catppuccin(catppuccin::PALETTE.mocha.colors));
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct PaletteSnapshot(Colors);
+pub(crate) fn palette_snapshot() -> PaletteSnapshot { COLORS.with(|colors| PaletteSnapshot(colors.get())) }
+pub(crate) fn apply_palette(snapshot: PaletteSnapshot) { COLORS.set(snapshot.0); }
+
 pub(crate) fn configure(name: Option<&str>) -> Result<(), String> {
     let colors = match name.unwrap_or("mocha") {
         "mocha" | "catppuccin-mocha" => Colors::catppuccin(catppuccin::PALETTE.mocha.colors),
