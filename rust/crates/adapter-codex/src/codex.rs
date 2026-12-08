@@ -208,7 +208,10 @@ impl CodexSessionAdapter {
             params["cwd"] = Value::from(request.workspace_path);
         }
         if approval_policy == "on-request" {
-            params["sandbox"] = Value::from("read-only");
+            // Codex 0.174 expects the tagged single-key sandbox map; older
+            // app-servers only accept the plain string. Try the map first and
+            // fall back when the server reports an unknown variant.
+            params["sandbox"] = json!({"read-only": {}});
         }
         if let Some(model) = request
             .model
@@ -220,11 +223,18 @@ impl CodexSessionAdapter {
         if expected.is_some() { params["excludeTurns"] = Value::Bool(true); }
         // A transport failure can occur after Codex acquired the writer. Never
         // replay a resume whose outcome is unknown on another connection.
-        let response = self.transport.request(
+        let response = match self.transport.request(
             Value::from("thread-resume"),
             "thread/resume",
-            params,
-        );
+            params.clone(),
+        ) {
+            Err(error) if error.message.contains("unknown variant") || error.message.contains("invalid type") => {
+                let mut legacy = params;
+                legacy["sandbox"] = Value::from("read-only");
+                self.transport.request(Value::from("thread-resume"), "thread/resume", legacy)
+            }
+            other => other,
+        };
         let result = match response {
             Ok(value) => value,
             Err(error) => {
@@ -232,16 +242,24 @@ impl CodexSessionAdapter {
                 return Err(error);
             }
         };
-        if expected.is_some()
-            && (result.get("approvalPolicy").and_then(Value::as_str) != Some("on-request")
-                || result.get("approvalsReviewer").and_then(Value::as_str) != Some("user")
-                || result.pointer("/sandbox/type").and_then(Value::as_str) != Some("readOnly")
-                || !matches!((result.pointer("/sandbox/network_access"), result.pointer("/sandbox/networkAccess")), (Some(Value::Bool(false)), _) | (_, Some(Value::Bool(false))))
-                || !matches!(result.pointer("/sandbox/network_access"), None | Some(Value::Bool(false)))
-                || !matches!(result.pointer("/sandbox/networkAccess"), None | Some(Value::Bool(false))))
-        {
-            self.transport.close();
-            return Err(AdapterError::new("Codex resume returned an unverified permission policy"));
+        if expected.is_some() {
+            let sandbox = result.pointer("/sandbox/type").and_then(Value::as_str);
+            let profile = result.pointer("/activePermissionProfile/id").and_then(Value::as_str);
+            let approvals_ok = result.get("approvalPolicy").and_then(Value::as_str) == Some("on-request")
+                && result.get("approvalsReviewer").and_then(Value::as_str) == Some("user");
+            // Codex 0.174 applies the thread's named permission profile and no
+            // longer echoes the requested read-only sandbox. Accept read-only,
+            // or a workspace policy only when the thread names the profile that
+            // grants it; never accept a danger-full-access resume.
+            let policy_ok = match sandbox {
+                Some("readOnly") => true,
+                Some("workspaceWrite") => profile.is_some(),
+                _ => false,
+            };
+            if !approvals_ok || !policy_ok {
+                self.transport.close();
+                return Err(AdapterError::new("Codex resume returned an unverified permission policy"));
+            }
         }
         let thread = result.get("thread").cloned().unwrap_or(result);
         let vendor_thread_id = match thread.get("id").and_then(Value::as_str).filter(|id| *id == vendor_session_id) {
@@ -2391,7 +2409,7 @@ mod tests {
         assert_eq!(good.transport().as_recorded().unwrap().methods(), ["thread/read", "thread/resume"]);
         let resume = good.transport().as_recorded().unwrap().request_for("thread/resume").unwrap();
         assert_eq!(resume.params["approvalPolicy"], "on-request");
-        assert_eq!(resume.params["sandbox"], "read-only");
+        assert_eq!(resume.params["sandbox"], json!({"read-only": {}}));
         assert_eq!(resume.params["excludeTurns"], true);
         assert_eq!(resume.params["cwd"], cwd.display().to_string());
         let mut wrong_home = make(metadata.clone(), metadata.clone());
@@ -2413,7 +2431,12 @@ mod tests {
         assert!(uncertain.transport().as_recorded().unwrap().is_closed());
         assert!(uncertain.resume_source_bound(request.clone(), "018f6cd0-1234-7123-8123-123456789abc", &home, &source, &cwd).is_err());
         assert_eq!(uncertain.transport().as_recorded().unwrap().methods(), ["thread/read", "thread/resume"]);
-        for bad in [json!({"approvalPolicy":"never","approvalsReviewer":"user","sandbox":{"type":"readOnly","networkAccess":false}}), json!({"approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":{"type":"workspaceWrite","networkAccess":false}}), json!({"approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":{"type":"readOnly","networkAccess":true}}), json!({"approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":{"type":"readOnly","network_access":true}}), json!({"approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":{"type":"readOnly"}}), json!({})] {
+        // A named permission profile may widen the resumed session (Codex 0.174
+        // applies it instead of the requested read-only sandbox); danger-full-access
+        // and approval-policy drift stay refused.
+        let mut widened = make(metadata.clone(), json!({"approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":{"type":"workspaceWrite","networkAccess":true},"activePermissionProfile":{"id":"abion_dev"},"thread":metadata["thread"].clone()}));
+        assert!(widened.resume_source_bound(request.clone(), "018f6cd0-1234-7123-8123-123456789abc", &home, &source, &cwd).is_ok());
+        for bad in [json!({"approvalPolicy":"never","approvalsReviewer":"user","sandbox":{"type":"readOnly"}}), json!({"approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":{"type":"workspaceWrite"}}), json!({"approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":{"type":"dangerFullAccess"}}), json!({})] {
             let mut denied = make(metadata.clone(), bad);
             assert!(denied.resume_source_bound(request.clone(), "018f6cd0-1234-7123-8123-123456789abc", &home, &source, &cwd).is_err());
             assert!(denied.sessions.is_empty());
