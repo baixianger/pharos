@@ -320,7 +320,7 @@ impl AdapterSessionService {
         // would adopt and resume someone else's provider process, which then
         // binds the Session and takes over its history. Discovery is read-only;
         // an explicit source-bound send is the only path that may revive one.
-        if bound.is_none() && session_id.starts_with("discovered:") && self.lifecycle.get(session_id)?.is_none() {
+        if bound.is_none() && session_id.starts_with("discovered:") {
             return Err(SessionError::UnsupportedOperation {
                 operation: "send".into(),
                 message: "discovered session is read-only; Pharos does not own it".into(),

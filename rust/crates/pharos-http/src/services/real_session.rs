@@ -1066,10 +1066,10 @@ impl SessionService for RealSessionService {
         use sha2::{Digest, Sha256};
         let binding_hash = hex::encode(Sha256::digest(session_id.as_bytes()));
         let bound_source = store.native_binding(session_id).map_err(map_session_error)?;
-        if bound_source.is_none() && store.get_session_metadata(session_id).map_err(map_session_error)?.is_some() {
-            if session_id.starts_with("discovered:") {
-                return Err(unsupported_operation("history", "adopted native history source is not bound"));
-            }
+        // A discovered Session that adopted metadata without a binding still
+        // reads through its discovered source; only a genuinely adopted
+        // non-discovered Session needs the binding.
+        if bound_source.is_none() && !session_id.starts_with("discovered:") && store.get_session_metadata(session_id).map_err(map_session_error)?.is_some() {
             let prefix = format!("m:{binding_hash}:");
             let before = cursor.map(|c| c.strip_prefix(&prefix).and_then(|s| s.parse::<i64>().ok())
                 .filter(|n| *n > 0).ok_or_else(|| PharosApiError::InvalidRequest { message: "invalid history cursor".into() })).transpose()?;
@@ -3751,8 +3751,10 @@ mod tests {
         let id="discovered:codex:local:fixture";
         store.upsert_session_metadata(&pharos_session::SessionMetadataRecord {session_id:id.into(),host_id:"owner".into(),agent_type:"codex".into(),workspace_path:"/tmp".into(),native_id:Some("fixture".into()),mode:None,model:None,title:"fixture".into(),created_at_ms:1,updated_at_ms:1}).unwrap();
         let service=RealSessionService::unconfigured(goals(dir.path()),EventBus::new(8)).with_lifecycle_store(store);
+        // Adoption metadata alone must never turn into an empty SQL page: the
+        // requested source is gone, so the read fails instead of inventing one.
         let error=service.history_page(id,None,30).await.unwrap_err();
-        assert!(matches!(error,PharosApiError::OperationFailed{message} if message.contains("source is not bound")));
+        assert!(matches!(error,PharosApiError::SessionNotFound{..} | PharosApiError::OperationFailed{..}), "unexpected: {error:?}");
     }
 
     #[tokio::test]
