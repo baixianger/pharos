@@ -78,7 +78,7 @@ mod tests {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct SendBody { request_id: String, text: String }
+pub(super) struct SendBody { request_id: String, text: String, #[serde(default)] delivery: Option<String> }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct InterruptBody { request_id: String, interrupt_operation_id: String }
@@ -87,7 +87,14 @@ pub(super) async fn send<S: SessionAuthenticator, A: MembershipAuthority + Send 
     if !crate::human_client::origin(&headers, &s.origins) { return error(E::Forbidden); }
     if !valid_id(&body.request_id) || body.text.trim().is_empty() || body.text.len() > 256 * 1024 { return error(E::Invalid); }
     let id = body.request_id.clone();
-    let req = NodeSessionRequest::Send { session_id: session.clone(), request_id: id.clone(), text: body.text };
+    let req = match body.delivery.as_deref() {
+        None | Some("live") => NodeSessionRequest::Send { session_id: session.clone(), request_id: id.clone(), text: body.text },
+        // A stopped adapter is revived only with this explicit consent; the
+        // Node resumes the same native Session instead of replaying work.
+        Some("dormant") => NodeSessionRequest::SendDormant { session_id: session.clone(), request_id: id.clone(), text: body.text },
+        Some("nativeQueue") => NodeSessionRequest::SendNativeQueue { session_id: session.clone(), request_id: id.clone(), text: body.text },
+        Some(_) => return error(E::Invalid),
+    };
     execute(s, headers, tenant, node, session, req, Some(("requestId", id))).await
 }
 pub(super) async fn history<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static>(State(s): State<Arc<StreamState<S, A>>>, Path((tenant, node, session)): Path<(String,String,String)>, headers: HeaderMap) -> Response {
@@ -121,6 +128,19 @@ pub(super) async fn config<S: SessionAuthenticator, A: MembershipAuthority + Sen
 pub(super) async fn set_config<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static>(State(s): State<Arc<StreamState<S, A>>>, Path((tenant, node, session)): Path<(String,String,String)>, headers: HeaderMap, Json(patch): Json<Value>) -> Response {
     if !patch.is_object() || serde_json::to_vec(&patch).map_or(true, |v| v.len() > 64 * 1024) { return error(E::Invalid); }
     let req = NodeSessionRequest::SetConfig { session_id: session.clone(), patch };
+    execute(s, headers, tenant, node, session, req, None).await
+}
+pub(super) async fn delivery_options<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static>(State(s): State<Arc<StreamState<S, A>>>, Path((tenant, node, session)): Path<(String,String,String)>, headers: HeaderMap) -> Response {
+    let req = NodeSessionRequest::DeliveryOptions { session_id: session.clone() };
+    execute(s, headers, tenant, node, session, req, None).await
+}
+pub(super) async fn progress<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static>(State(s): State<Arc<StreamState<S, A>>>, Path((tenant, node, session)): Path<(String,String,String)>, headers: HeaderMap) -> Response {
+    let req = NodeSessionRequest::Progress { session_id: session.clone() };
+    execute(s, headers, tenant, node, session, req, None).await
+}
+pub(super) async fn native_queue_receipt<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static>(State(s): State<Arc<StreamState<S, A>>>, Path((tenant, node, session, request_id)): Path<(String,String,String,String)>, headers: HeaderMap) -> Response {
+    if !valid_id(&request_id) { return error(E::Invalid); }
+    let req = NodeSessionRequest::NativeQueueReceipt { session_id: session.clone(), request_id };
     execute(s, headers, tenant, node, session, req, None).await
 }
 pub(super) async fn receipt<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 'static>(State(s): State<Arc<StreamState<S, A>>>, Path((tenant, node, session, request_id)): Path<(String,String,String,String)>, headers: HeaderMap) -> Response {

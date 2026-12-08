@@ -259,15 +259,26 @@ impl RemoteClient {
                 "messages",
             ],
         )?;
+        // A stopped adapter needs a delivery mode: ask the Node which one is
+        // possible so a dormant Session is revived instead of refused.
+        let delivery = self
+            .get(&["nodes", node, "sessions", session, "delivery-options"], &[])
+            .ok()
+            .and_then(|value| value.get("mode").and_then(Value::as_str).map(str::to_owned))
+            .filter(|mode| mode == "dormant" || mode == "nativeQueue");
         let session =
             crate::tenant_commands::read_session(&self.session_file, &self.base, &self.origin)?;
+        let mut body = json!({"text": text, "requestId": request_id});
+        if let Some(delivery) = delivery {
+            body["delivery"] = Value::String(delivery);
+        }
         let response = crate::tenant_commands::request(
             &self.agent,
             "POST",
             url,
             &self.origin,
             Some(&session),
-            Some(json!({"text": text, "requestId": request_id})),
+            Some(body),
             Some(request_id),
         )?;
         let mut bytes = Vec::new();

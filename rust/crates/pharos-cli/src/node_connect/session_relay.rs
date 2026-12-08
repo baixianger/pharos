@@ -74,6 +74,11 @@ pub(super) fn execute(policy: &CapabilityPolicy, audit: &AuditLog, owner: Option
             if let Some(cursor) = cursor { query.push(("cursor", cursor.clone())); }
             (session_id, "GET", vec!["history-page"], None, query)
         }
+        NodeSessionRequest::DeliveryOptions { session_id } => (session_id, "GET", vec!["delivery-options"], None, Vec::new()),
+        NodeSessionRequest::SendDormant { session_id, request_id, text } if valid_id(request_id) && !text.trim().is_empty() && text.len() <= 256 * 1024 => (session_id, "POST", vec!["messages", "live"], Some(json!({"requestId": request_id, "text": text, "resumeSourceBound": true})), Vec::new()),
+        NodeSessionRequest::SendNativeQueue { session_id, request_id, text } if valid_id(request_id) && !text.trim().is_empty() && text.len() <= 256 * 1024 => (session_id, "POST", vec!["queue", "native"], Some(json!({"requestId": request_id, "text": text})), Vec::new()),
+        NodeSessionRequest::NativeQueueReceipt { session_id, request_id } if valid_id(request_id) => (session_id, "GET", vec!["queue", "native", "requests", request_id.as_str()], None, Vec::new()),
+        NodeSessionRequest::Progress { session_id } => (session_id, "GET", vec!["progress"], None, Vec::new()),
         NodeSessionRequest::Interactions { session_id } => (session_id, "GET", vec!["interactions"], None, Vec::new()),
         NodeSessionRequest::Config { session_id } => (session_id, "GET", vec!["config"], None, Vec::new()),
         NodeSessionRequest::SetConfig { session_id, patch } if patch.as_object().is_some_and(|o| o.len() <= 32) && serde_json::to_vec(patch).map_or(false, |v| v.len() <= 64 * 1024) => (session_id, "PATCH", vec!["config"], Some(patch.clone()), Vec::new()),
