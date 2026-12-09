@@ -105,7 +105,7 @@ async fn user<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 's
 fn message(m: pharos_server::collaboration::HostedMessage) -> Result<Value, ()> {
     let timestamp = time::OffsetDateTime::parse(&m.message.timestamp, &time::format_description::well_known::Rfc3339).map_err(|_| ())?;
     let created_at_ms = i64::try_from(timestamp.unix_timestamp_nanos().div_euclid(1_000_000)).map_err(|_| ())?;
-    Ok(json!({"id":m.message.id,"channelId":m.message.conversation.channel_id(),"author":{"kind":match m.author.kind {ChatActorKind::User=>"user",ChatActorKind::Agent=>"agent"},"actorId":m.author.actor_id,"ownerPrincipalId":m.author.owner_principal_id,"sessionRef":m.author.session_ref,"origin":match &m.author.origin {HostedAuthorOrigin::Local=>"local",HostedAuthorOrigin::Guest{..}=>"guest"},"homeTenantId":match &m.author.origin {HostedAuthorOrigin::Local=>None,HostedAuthorOrigin::Guest{home_tenant_id}=>Some(home_tenant_id)}},"body":m.message.text,"replyToMessageId":m.message.reply_to.map(|r|r.message_id),"createdAtMs":created_at_ms}))
+    Ok(json!({"id":m.message.id,"channelId":m.message.conversation.channel_id(),"author":{"kind":match m.author.kind {ChatActorKind::User=>"user",ChatActorKind::Agent=>"agent"},"actorId":m.author.actor_id,"ownerPrincipalId":m.author.owner_principal_id,"sessionRef":m.author.session_ref,"origin":match &m.author.origin {HostedAuthorOrigin::Local=>"local",HostedAuthorOrigin::Guest{..}=>"guest"},"homeTenantId":match &m.author.origin {HostedAuthorOrigin::Local=>None,HostedAuthorOrigin::Guest{home_tenant_id}=>Some(home_tenant_id)}},"body":m.message.text,"replyToMessageId":m.message.reply_to.map(|r|r.message_id),"targetMemberIds":m.message.target_member_ids,"createdAtMs":created_at_ms}))
 }
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -229,15 +229,12 @@ async fn send<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 's
         Ok(v) => v,
         Err(_) => return err(StatusCode::BAD_REQUEST, "invalidRequest"),
     };
-    if !data.target_member_ids.is_empty() {
-        return err(StatusCode::NOT_IMPLEMENTED, "unsupportedOperation");
-    }
     if data.body.trim().is_empty() || data.body.len() > 16384 {
         return err(StatusCode::BAD_REQUEST, "invalidRequest");
     }
     let result = tokio::task::spawn_blocking(move || {
         rt.collaboration()?
-            .reply_channel_message_optional(&actor, &key, &channel, &data.body, data.reply_to_message_id.as_deref())
+            .reply_channel_message_optional_targets(&actor, &key, &channel, &data.body, data.reply_to_message_id.as_deref(), &data.target_member_ids)
     })
     .await;
     match result {

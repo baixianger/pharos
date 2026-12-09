@@ -373,7 +373,10 @@ impl CollaborationStore {
         self.channel_message(actor, channel, &msg.id)
     }
     pub fn reply_channel_message_optional(&self, actor: &ChatActor, key: &str, channel: &str, body: &str, reply: Option<&str>) -> Result<pharos_chat::HostedMessage> {
-        let msg = self.chat.hosted_send_scope_reply(actor, &ConversationRef::channel(channel), body, key, reply).map_err(error)?;
+        self.reply_channel_message_optional_targets(actor, key, channel, body, reply, &[])
+    }
+    pub fn reply_channel_message_optional_targets(&self, actor: &ChatActor, key: &str, channel: &str, body: &str, reply: Option<&str>, targets: &[String]) -> Result<pharos_chat::HostedMessage> {
+        let msg = self.chat.hosted_send_scope_reply_targets(actor, &ConversationRef::channel(channel), body, key, reply, targets).map_err(error)?;
         self.channel_message(actor, channel, &msg.id)
     }
     pub fn post_thread_reply(&self, actor: &ChatActor, key: &str, channel: &str, thread: &str, body: &str, reply: Option<&str>) -> Result<pharos_chat::ChatMessage> {
