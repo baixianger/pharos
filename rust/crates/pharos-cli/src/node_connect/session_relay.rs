@@ -2,7 +2,7 @@
 use super::*;
 use pharos_protocol::node_session::NodeSessionRequest;
 
-enum OwnerFailure { Denied, Unknown, HistoryUnsupported }
+enum OwnerFailure { Denied, Refused(NodeStreamErrorCode), Unknown, HistoryUnsupported }
 
 fn unsupported_history_error(status: u16, bytes: &[u8]) -> bool {
     status == 502 && bytes.len() <= 4096 && serde_json::from_slice::<Value>(bytes).ok()
@@ -49,6 +49,20 @@ fn post_owner(owner: &OwnerEndpoint, path: &[&str], body: Value) -> Result<Value
     let response = match response {
         Ok(response) => response,
         Err(ureq::Error::Status(401 | 403, _)) => return Err(OwnerFailure::Denied),
+        // Any HTTP failure may still carry a pre-dispatch refusal code.
+        Err(ureq::Error::Status(_, response)) => {
+            // A refusal that names a pre-dispatch cause is definite: nothing ran.
+            // Anything else may follow durable admission and stays uncertain.
+            let mut bytes = Vec::new();
+            let _ = response.into_reader().take(4097).read_to_end(&mut bytes);
+            let code = serde_json::from_slice::<Value>(&bytes).ok()
+                .and_then(|value| value.get("error")?.get("code")?.as_str().map(str::to_owned));
+            return Err(match code.as_deref() {
+                Some("unsupportedOperation") => OwnerFailure::Refused(NodeStreamErrorCode::CapabilityDisabled),
+                Some("invalidRequest" | "sessionNotFound" | "notFound") => OwnerFailure::Refused(NodeStreamErrorCode::InvalidRequest),
+                _ => OwnerFailure::Unknown,
+            });
+        }
         Err(_) => return Err(OwnerFailure::Unknown),
     };
     let mut bytes = Vec::new();
@@ -100,6 +114,7 @@ pub(super) fn execute(policy: &CapabilityPolicy, audit: &AuditLog, owner: Option
         Ok(value) if serde_json::to_vec(&value).map_or(false, |v| v.len() <= MAX_FRAME_BYTES - 4096) => ok_receipt(operation_id, value),
         Ok(_) if method == "POST" => error_receipt(operation_id, NodeStreamErrorCode::OutcomeUnknown, "owner response too large; look up the original receipt"),
         Ok(_) => error_receipt(operation_id, NodeStreamErrorCode::ExecutionFailed, "owner response too large"),
+        Err(OwnerFailure::Refused(code)) => error_receipt(operation_id, code, "owner refused the request before execution"),
         Err(OwnerFailure::Denied) => error_receipt(operation_id, NodeStreamErrorCode::OwnerDenied, "owner denied the request before execution"),
         // Keep the existing wire enum: old Servers still decode this receipt.
         // Only a new Server interprets this fixed, non-sensitive history marker.

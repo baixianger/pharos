@@ -99,7 +99,18 @@ start_daemon() {
   done
   echo "Node runtime did not become ready" >&2; return 1
 }
-connect() { XDG_CONFIG_HOME="$config_home" "$binary" node connect --node-dir "$root/runtime" --policy-file "$root/node-policy.json" --owner-base "$endpoint" --owner-token-file "$token" "$@"; }
+connect() {
+  # Serve and connect must read the same policy file: the XDG config one under
+  # the Node home. Migrate a legacy $root/node-policy.json once so an existing
+  # authorization is not lost.
+  local policy="$config_home/pharos/node-policy.json"
+  if [[ ! -f $policy && -f $root/node-policy.json ]]; then
+    private_dir "$config_home/pharos"
+    cp "$root/node-policy.json" "$policy"
+    chmod 600 "$policy"
+  fi
+  XDG_CONFIG_HOME="$config_home" "$binary" node connect --node-dir "$root/runtime" --policy-file "$policy" --owner-base "$endpoint" --owner-token-file "$token" "$@"
+}
 json_value() {
   if [[ $platform == Darwin ]]; then plutil -extract "$1" raw -o - "$2"
   else python3 -c 'import json,sys; v=json.load(open(sys.argv[2]))[sys.argv[1]]; assert type(v) in (str,int); print(v)' "$1" "$2"; fi

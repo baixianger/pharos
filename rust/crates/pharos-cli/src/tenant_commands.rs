@@ -515,6 +515,18 @@ pub(crate) fn request(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn node_policy_path_follows_the_node_home() {
+        let home = std::ffi::OsStr::new("/opt/node-home");
+        assert_eq!(
+            default_node_policy_path_for(Some(home)).unwrap(),
+            std::path::PathBuf::from("/opt/node-home/config/pharos/node-policy.json")
+        );
+        let relative = std::ffi::OsStr::new("node-home");
+        assert!(default_node_policy_path_for(Some(relative)).unwrap().ends_with(".config/pharos/node-policy.json"));
+    }
+
+
     use super::*;
     #[test]
     fn destinations_are_bound_to_exact_safe_origins() {
@@ -1054,6 +1066,40 @@ pub(crate) fn execute_node(mut args: Vec<String>) -> Result<Value, String> {
 }
 
 pub(crate) fn default_node_policy_path() -> Result<std::path::PathBuf, String> {
+    // A Node started by the installed helper keeps its policy beside its XDG
+    // config, not in the user's global config directory. Prefer that path so
+    // `pharos node policy` edits the file the running Node actually reads.
+    let node_home = std::env::var_os("PHAROS_NODE_HOME").filter(|v| !v.is_empty());
+    if node_home.is_some() {
+        return default_node_policy_path_for(node_home.as_deref());
+    }
+    #[cfg(unix)]
+    let home = std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| "HOME is not set".to_string())?;
+    #[cfg(windows)]
+    let home = std::env::var_os("USERPROFILE")
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| "HOME is not set".to_string())?;
+    let home_path = std::path::PathBuf::from(home);
+    if !home_path.is_absolute() {
+        return Err("HOME must be absolute".into());
+    }
+    Ok(home_path.join(".config").join("pharos").join("node-policy.json"))
+}
+
+/// Pure resolver: an explicit Node home wins, otherwise the user config path.
+pub(crate) fn default_node_policy_path_for(node_home: Option<&std::ffi::OsStr>) -> Result<std::path::PathBuf, String> {
+    if let Some(home) = node_home {
+        let home = std::path::PathBuf::from(home);
+        if home.is_absolute() {
+            return Ok(home.join("config").join("pharos").join("node-policy.json"));
+        }
+    }
+    home_config_policy_path()
+}
+
+fn home_config_policy_path() -> Result<std::path::PathBuf, String> {
     #[cfg(unix)]
     let home = std::env::var_os("HOME")
         .filter(|v| !v.is_empty())
