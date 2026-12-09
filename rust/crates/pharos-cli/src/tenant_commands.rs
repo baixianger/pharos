@@ -516,6 +516,23 @@ pub(crate) fn request(
 #[cfg(test)]
 mod tests {
     #[test]
+    fn node_policy_show_exposes_the_effective_file() {
+        let dir = std::env::temp_dir().join(format!("pharos-policy-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("policy.json");
+        let value = execute_node_policy(vec![
+            "show".into(),
+            "--policy-file".into(),
+            file.display().to_string(),
+        ])
+        .unwrap();
+        assert_eq!(value["policyFile"], file.to_string_lossy().as_ref());
+        // The hint only appears when the command cannot prove it targets the
+        // Node's own file, i.e. an explicit --policy-file was not given.
+        assert!(value["hint"].is_null());
+    }
+
+    #[test]
     fn node_policy_path_follows_the_node_home() {
         let home = std::ffi::OsStr::new("/opt/node-home");
         assert_eq!(
@@ -1176,9 +1193,17 @@ fn execute_node_policy(mut args: Vec<String>) -> Result<Value, String> {
         default_node_policy_path()?
     };
     let mut policy = load_or_default_policy(&policy_path)?;
+    // A service-managed Node reads the policy beside its own home. Without that
+    // home this command can silently edit a file the Node never loads, so say so.
+    let node_home = std::env::var_os("PHAROS_NODE_HOME").filter(|v| !v.is_empty());
+    let hint = (node_home.is_none() && opts.get("--policy-file").is_none()).then_some(
+        "PHAROS_NODE_HOME is not set; if the Node runs as a service, pass --policy-file or set that home so this edits the file the Node reads",
+    );
     match sub.as_str() {
         "show" => Ok(json!({
             "policyFile": policy_path,
+            "nodeHome": node_home,
+            "hint": hint,
             "roots": policy.roots(),
             "enabled": policy.enabled_names(),
         })),
