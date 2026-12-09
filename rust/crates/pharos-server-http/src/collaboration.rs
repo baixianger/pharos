@@ -789,7 +789,18 @@ async fn members<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync +
                 _ => continue,
             }
         } else { None };
-        let mut member = json!({"kind":match m.kind{ChatActorKind::User=>"user",ChatActorKind::Agent=>"agent"},"actorId":m.actor_id,"ownerPrincipalId":m.owner_principal_id,"sessionRef":m.session_ref,"role":m.role});
+        // The stable internal key a stored message records. A caller that wants
+        // to address this member (targetMemberIds) needs it; it is derived from
+        // fields this response already exposes plus the membership instance.
+        let member_key = ChatActor {
+            kind: m.kind,
+            actor_id: m.actor_id.clone(),
+            owner_principal_id: m.owner_principal_id.clone(),
+            membership_instance: m.membership_instance.clone(),
+            session_ref: m.session_ref.clone(),
+        }
+        .member_key();
+        let mut member = json!({"kind":match m.kind{ChatActorKind::User=>"user",ChatActorKind::Agent=>"agent"},"actorId":m.actor_id,"memberId":member_key,"ownerPrincipalId":m.owner_principal_id,"sessionRef":m.session_ref,"role":m.role});
         if let Some(name) = display_name.filter(|name| !name.trim().is_empty()) {
             member["displayName"] = json!(name);
         }
