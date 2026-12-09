@@ -584,6 +584,24 @@ mod tests {
         (view, commands, reply_tx, lan_tx)
     }
     #[test]
+    fn remote_delivery_gates_the_composer() {
+        let (mut view, _commands, _reply, _lan) = test_view();
+        view.route = MachineRoute::Server("node".into());
+        view.remote = Some("node".into());
+        view.generation = 7;
+        view.remote_delivery("node", 7, Ok(serde_json::json!({"mode":"readOnly","reason":"notOwned"})));
+        assert!(!view.send_allowed);
+        view.remote_delivery("node", 7, Ok(serde_json::json!({"mode":"nativeQueue","reason":"externalQueue"})));
+        assert!(view.send_allowed);
+        assert_eq!(view.delivery_mode, "nativeQueue");
+        view.remote_delivery("node", 7, Ok(serde_json::json!({"mode":"dormant"})));
+        assert!(view.send_allowed && view.delivery_mode == "dormant");
+        // A stale generation must not change the composer.
+        view.remote_delivery("node", 6, Ok(serde_json::json!({"mode":"readOnly"})));
+        assert!(view.send_allowed);
+    }
+
+    #[test]
     fn progress_updates_map_goal_and_todos() {
         let (mut view, _commands, _reply, _lan) = test_view();
         view.opened_session = Some("s".into());
@@ -1660,6 +1678,7 @@ pub(crate) enum LocalAction {
     Inventory(String, Option<String>, u64),
     History(String, String, Option<String>, u64),
     Progress(String, String, u64),
+    Delivery(String, String, u64),
     Usage(String, bool, u64),
     Create(RemoteCreateAction),
     /// One message for a Server-routed Session; the console relays it.
@@ -2238,6 +2257,19 @@ impl LocalView {
             Err(e) => self.body = format!("Remote inventory unavailable: {}", self.error_info(&e)),
         }
     }
+    pub(crate) fn remote_delivery(&mut self, node: &str, g: u64, result: Result<serde_json::Value, String>) {
+        if self.route != MachineRoute::Server(node.to_owned()) || self.generation != g {
+            return;
+        }
+        let Ok(value) = result else { return };
+        match value.get("mode").and_then(serde_json::Value::as_str) {
+            Some("live") => { self.send_allowed = true; self.delivery_mode = "live".into(); }
+            Some("dormant") => { self.send_allowed = true; self.delivery_mode = "dormant".into(); }
+            Some("nativeQueue") => { self.send_allowed = true; self.delivery_mode = "nativeQueue".into(); }
+            _ => { self.send_allowed = false; self.delivery_mode = "readOnly".into(); }
+        }
+    }
+
     pub(crate) fn remote_progress(&mut self, node: &str, g: u64, result: Result<serde_json::Value, String>) {
         if self.route == MachineRoute::Server(node.to_owned()) && self.generation == g {
             self.apply_progress(result.ok());
@@ -2286,7 +2318,7 @@ impl LocalView {
                             self.history_has_older_pages = self.history_cursor.is_some();
                             self.send_allowed = true;
                             self.delivery_mode = "server".into();
-                            self.action = Some(LocalAction::Progress(node.to_owned(), self.opened_session.clone().unwrap_or_default(), g));
+                            self.action = Some(LocalAction::Delivery(node.to_owned(), self.opened_session.clone().unwrap_or_default(), g));
                             self.body.clear();
                         }
                         Err(_) => self.body = "Invalid Session history".into(),
@@ -3771,7 +3803,7 @@ impl LocalView {
         }
         let options_bar = Rect::new(self.composer_rect.x.saturating_add(1), self.composer_rect.y.saturating_add(1), self.composer_rect.width.saturating_sub(2), self.composer_rect.height.saturating_sub(1).min(1));
         let usage = crate::tui_context::ContextUsage::from_turn_rows(&self.history_turns);
-        let composer_title = if self.pending_send { "Pending · Ctrl-G" } else if self.send_allowed && self.route == MachineRoute::Local && self.delivery_mode == "nativeQueue" { "Native queue · Enter" } else if self.send_allowed { "Message · Enter" } else { "Read only" };
+        let composer_title = if self.pending_send { "Pending · Ctrl-G" } else if self.send_allowed && self.delivery_mode == "nativeQueue" { "External queue · Enter" } else if self.send_allowed { "Message · Enter" } else { "Read only" };
         let visible_height = usize::from(self.composer_rect.height.saturating_sub(3));
         let offset = draft_layout.visible_start(visible_height);
         frame.render_widget(crate::tui_style::input_panel(composer_title), self.composer_rect);

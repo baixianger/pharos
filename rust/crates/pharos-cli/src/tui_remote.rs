@@ -193,6 +193,11 @@ impl RemoteClient {
         let _ = refresh;
         self.get(&["nodes", node, "usage"], &[])
     }
+    pub(crate) fn delivery_options(&self, node: &str, session: &str) -> Result<Value, String> {
+        segment(node)?;
+        segment(session)?;
+        self.get(&["nodes", node, "sessions", session, "delivery-options"], &[])
+    }
     pub(crate) fn progress(&self, node: &str, session: &str) -> Result<Value, String> {
         segment(node)?;
         segment(session)?;

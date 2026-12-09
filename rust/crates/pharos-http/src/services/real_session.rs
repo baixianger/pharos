@@ -1128,6 +1128,24 @@ impl SessionService for RealSessionService {
         if self.live.as_ref().is_some_and(|s|s.owns_live_session(session_id)) {
             return Ok(pharos_api::SessionDeliveryOptions {session_id:session_id.into(),provider,mode:"live".into(),reason:None});
         }
+        // A discovered Session belongs to another process. Pharos never revives
+        // it; the only delivery it can offer is Codex's official external queue,
+        // and that delivery is not guaranteed to be processed.
+        if session_id.starts_with("discovered:") {
+            let codex = provider == "codex";
+            let id = session_id.to_owned();
+            let store_for_queue = store.clone();
+            let queued = codex && tokio::task::spawn_blocking(move || {
+                super::codex_external_queue::binding(&store_for_queue, &id)
+                    .and_then(|binding| super::codex_external_queue::connect(&binding))
+                    .is_ok()
+            }).await.unwrap_or(false);
+            return Ok(if queued {
+                pharos_api::SessionDeliveryOptions {session_id:session_id.into(),provider,mode:"nativeQueue".into(),reason:Some("externalQueue".into())}
+            } else {
+                pharos_api::SessionDeliveryOptions {session_id:session_id.into(),provider,mode:"readOnly".into(),reason:Some("notOwned".into())}
+            });
+        }
         let can_recover = self.live.as_ref().is_some_and(|s| s.supports_source_bound());
         let id=session_id.to_owned();
         let outcome=tokio::task::spawn_blocking(move || {
