@@ -233,19 +233,13 @@ async fn send<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 's
         return err(StatusCode::BAD_REQUEST, "invalidRequest");
     }
     let targets = data.target_member_ids.clone();
-    let result = tokio::task::spawn_blocking(move || -> Result<_, Response> {
-        let collaboration = match rt.collaboration() {
-            Ok(collaboration) => collaboration,
-            Err(_) => return Err(err(StatusCode::SERVICE_UNAVAILABLE, "unavailable")),
-        };
+    let result = tokio::task::spawn_blocking(move || {
+        let collaboration = rt.collaboration()?;
         // Callers address members by actor id; the store records member keys.
-        let keys = match collaboration.resolve_target_member_keys(&actor, &channel, &targets) {
-            Ok(keys) => keys,
-            Err(_) => return Err(err(StatusCode::BAD_REQUEST, "invalidRequest")),
-        };
-        collaboration
-            .reply_channel_message_optional_targets(&actor, &key, &channel, &data.body, data.reply_to_message_id.as_deref(), &keys)
-            .map_err(failure)
+        let keys = collaboration
+            .resolve_target_member_keys(&actor, &channel, &targets)
+            .map_err(|_| Error::InvalidPath)?;
+        collaboration.reply_channel_message_optional_targets(&actor, &key, &channel, &data.body, data.reply_to_message_id.as_deref(), &keys)
     })
     .await;
     match result {
