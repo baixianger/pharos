@@ -911,7 +911,25 @@ impl SqliteChatStore {
         key: &str,
         reply_to: Option<&str>,
     ) -> Result<ChatMessage, ChatError> {
+        self.hosted_send_scope_reply_targets(actor, scope, text, key, reply_to, &[])
+    }
+
+    /// Same admission path as `hosted_send_scope_reply`, plus explicit
+    /// recipients. Targets are stored on the message; delivery to them is a
+    /// separate step.
+    pub fn hosted_send_scope_reply_targets(
+        &self,
+        actor: &crate::ChatActor,
+        scope: &ConversationRef,
+        text: &str,
+        key: &str,
+        reply_to: Option<&str>,
+        targets: &[String],
+    ) -> Result<ChatMessage, ChatError> {
         let channel = scope.channel_id();
+        if targets.len() > 64 || targets.iter().any(|t| t.is_empty() || t.len() > 256 || t.chars().any(|c| c.is_control())) {
+            return Err(ChatError::Store("invalid target member".into()));
+        }
         let sender = SenderIdentity {
             member_id: actor.member_key(),
             nick: String::new(),
@@ -931,7 +949,7 @@ impl SqliteChatStore {
             &sender,
             SendChatMessageRequest {
                 text: text.into(),
-                target_member_ids: vec![],
+                target_member_ids: targets.to_vec(),
                 reply_to_message_id: reply_to.map(str::to_owned),
                 idempotency_key: Some(key.into()),
             },
