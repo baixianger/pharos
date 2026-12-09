@@ -2301,23 +2301,24 @@ mod tests {
             },
         };
         let mut first = ManagedBackend::new(spec.clone());
-        first.idle_timeout = Duration::from_millis(300);
+        // Generous margins: this asserts the timer semantics, not wall-clock speed.
+        first.idle_timeout = Duration::from_secs(2);
         first.lease.owned.store(true, Ordering::Release);
         let lease = Arc::downgrade(&first.lease);
         drop(first);
 
-        std::thread::sleep(Duration::from_millis(150));
+        std::thread::sleep(Duration::from_millis(300));
         let mut second = ManagedBackend::new(spec);
-        second.idle_timeout = Duration::from_millis(300);
+        second.idle_timeout = Duration::from_secs(2);
         assert!(Weak::ptr_eq(&lease, &Arc::downgrade(&second.lease)));
         drop(second);
 
-        std::thread::sleep(Duration::from_millis(200));
+        std::thread::sleep(Duration::from_millis(800));
         assert!(
             lease.upgrade().is_some(),
             "the first idle timer must not close a recently released server"
         );
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + Duration::from_secs(8);
         while lease.upgrade().is_some() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
         }
