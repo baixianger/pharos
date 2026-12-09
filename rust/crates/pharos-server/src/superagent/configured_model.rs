@@ -451,3 +451,34 @@ mod tests {
         assert_eq!(catalog_context_window(&catalog, "missing"), None);
     }
 }
+
+#[cfg(test)]
+mod catalog_tests {
+    use super::tool_definitions;
+
+    #[test]
+    fn tool_catalog_is_unique_complete_and_consistent() {
+        let tools = tool_definitions().unwrap();
+        let names: Vec<&str> = tools.iter().map(|tool| tool.name.as_str()).collect();
+        let mut unique = names.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(unique.len(), names.len(), "duplicate tool name: {names:?}");
+        for tool in &tools {
+            assert!(!tool.description.trim().is_empty(), "{} has no description", tool.name);
+            let schema = tool.parameters.as_object().unwrap_or_else(|| panic!("{} has no schema object", tool.name));
+            assert!(schema.contains_key("properties"), "{} schema lacks properties", tool.name);
+            if let Some(required) = schema.get("required").and_then(|value| value.as_array()) {
+                let properties = schema["properties"].as_object().unwrap();
+                for field in required {
+                    let field = field.as_str().unwrap();
+                    assert!(properties.contains_key(field), "{} requires undeclared field {field}", tool.name);
+                }
+            }
+        }
+        // The mutation tools the dispatcher parses must stay declared here.
+        for expected in ["reply_channel_message", "create_thread", "create_task", "publish_message"] {
+            assert!(names.contains(&expected), "catalog lost {expected}");
+        }
+    }
+}
