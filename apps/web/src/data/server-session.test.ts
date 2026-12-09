@@ -129,3 +129,14 @@ it('forwards progress reads to the remote session', async () => {
   await expect(client.invoke('progress', ['session'])).resolves.toMatchObject({ todos: [{ text: 'read history', status: 'inProgress' }] })
   expect(fetcher.mock.calls.some(([url]) => String(url).endsWith('/progress'))).toBe(true)
 })
+
+it('refuses to send into a read-only Session', async () => {
+  const fetcher = vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input)
+    if (url.endsWith('/delivery-options')) return Response.json({ sessionId: 'session', provider: 'claude', mode: 'readOnly', reason: 'notOwned' })
+    return Response.json({})
+  })
+  const client = createServerSession(scope, selection, fetcher)
+  await expect(client.invoke('sendMessage', ['session', 'hello', { requestId: 'readonly-1' }])).rejects.toThrow('read-only')
+  expect(fetcher.mock.calls.some(([url]) => String(url).endsWith('/messages'))).toBe(false)
+})
