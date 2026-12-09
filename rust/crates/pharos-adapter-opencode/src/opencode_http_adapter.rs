@@ -183,6 +183,7 @@ impl OpenCodeHttpAdapter {
             ],
             working_dir: data_dir.to_owned(),
             isolated_home: None,
+            env_from_file: Vec::new(),
             env_aliases: if v1 {
                 vec![("OPENCODE_API_KEY".into(), "OPENCODE_GO_API_KEY".into())]
             } else {
@@ -1214,6 +1215,7 @@ mod tests {
                 working_dir: root.clone(),
                 isolated_home: None,
                 env_aliases: vec![],
+                env_from_file: Vec::new(),
                 protocol: HealthProtocol::JsonBasic {
                     path: "/api/info".into(),
                     password_env: "OPENCODE_PASSWORD".into(),
@@ -1291,6 +1293,7 @@ mod tests {
                 working_dir: root.clone(),
                 isolated_home: None,
                 env_aliases: vec![],
+                env_from_file: Vec::new(),
                 protocol: HealthProtocol::JsonBasic {
                     path: if v1 { "/global/health" } else { "/api/info" }.into(),
                     password_env: if v1 {

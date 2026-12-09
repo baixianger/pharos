@@ -1,7 +1,7 @@
 //! DSH provider configuration for the shared direct-child HTTP supervisor.
 //!
 //! This path never opens the user's DSH home, launch token or control socket.
-use crate::host::{DEFAULT_MODEL_PATCH, DshHostConfig};
+use crate::host::{DEFAULT_MODEL_PATCH, DshHostConfig, dirs_dsh_user_home};
 use pharos_agent_session::AdapterError;
 use pharos_agent_session::http_host::{AcquireError, HttpServerBackend, HttpServerManager};
 use pharos_agent_session::http_worker::{
@@ -69,6 +69,14 @@ impl ManagedDshHost {
             working_dir: config.workspace,
             isolated_home: Some(config.dsh_home),
             env_aliases: vec![("OPENCODE_API_KEY".into(), "OPENCODE_GO_API_KEY".into())],
+            // The managed Host never inherits the user's environment, and the
+            // provider key usually lives in ~/.dsh/.credentials.yaml rather
+            // than in an env var. Read it at spawn time; the ledger sees only
+            // this path.
+            env_from_file: vec![(
+                dirs_dsh_user_home().map(|home| home.join(".credentials.yaml")).unwrap_or_default(),
+                "OPENCODE_GO_API_KEY".into(),
+            )],
             protocol: HealthProtocol::LaunchTokenRpc {
                 startup_marker: "dsh web: http://127.0.0.1:".into(),
                 method: "session/list".into(),

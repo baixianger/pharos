@@ -38,6 +38,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         working_dir: root.clone(),
         isolated_home: None,
         env_aliases: Vec::new(),
+        env_from_file: Vec::new(),
         protocol: HealthProtocol::JsonBasic {
             path: "/api/info".into(),
             password_env: "OPENCODE_PASSWORD".into(),

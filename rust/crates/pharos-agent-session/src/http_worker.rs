@@ -153,6 +153,21 @@ pub enum HealthProtocol {
     },
 }
 
+/// Read `name: value` from a credentials file without logging the value.
+pub(crate) fn read_env_line(path: &std::path::Path, name: &str) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix(name).and_then(|r| r.strip_prefix(':')) {
+            let value = rest.trim().trim_matches(|c| c == '"' || c == '\'');
+            if !value.is_empty() {
+                return Some(value.to_owned());
+            }
+        }
+    }
+    None
+}
+
 /// No credential values may be placed in this file or in process arguments.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -167,6 +182,11 @@ pub struct WorkerSpec {
     /// Copy environment variables by name only; values never enter the ledger.
     #[serde(default)]
     pub env_aliases: Vec<(String, String)>,
+    /// Read a single `name: value` line from a file at spawn time. Only the
+    /// path enters the ledger, never the value. Used for isolated provider
+    /// homes that keep their key in a credentials file.
+    #[serde(default)]
+    pub env_from_file: Vec<(PathBuf, String)>,
     pub protocol: HealthProtocol,
 }
 
@@ -1124,6 +1144,13 @@ fn launch(spec: &WorkerSpec, slot: &SharedGroup) -> io::Result<RunningServer> {
             command.env(destination, value);
         }
     }
+    for (path, name) in &spec.env_from_file {
+        if std::env::var_os(name).is_none()
+            && let Some(value) = read_env_line(path, name)
+        {
+            command.env(name, value);
+        }
+    }
     if let HealthProtocol::JsonBasic { password_env, .. } = &spec.protocol {
         // Avoid inherited v1/v2 password precedence silently overriding ours.
         command
@@ -1333,6 +1360,16 @@ fn run_worker_loop(
 
 #[cfg(all(test, unix))]
 mod tests {
+    #[test]
+    fn env_from_file_reads_one_named_line_without_logging() {
+        let dir = std::env::temp_dir().join(format!("pharos-cred-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("creds.yaml");
+        std::fs::write(&path, "version: 1\n  OPENCODE_GO_API_KEY: secret-value\nother: x\n").unwrap();
+        assert_eq!(super::read_env_line(&path, "OPENCODE_GO_API_KEY").as_deref(), Some("secret-value"));
+        assert!(super::read_env_line(&path, "MISSING").is_none());
+    }
+
     use super::*;
 
     struct TestGroup(CheckedOwnedGroup);
@@ -1588,6 +1625,7 @@ mod tests {
             working_dir: root.clone(),
             isolated_home: None,
             env_aliases: vec![],
+            env_from_file: Vec::new(),
             protocol: HealthProtocol::JsonBasic {
                 path: "/health".into(),
                 password_env: "TEST_PASSWORD".into(),
@@ -2228,6 +2266,7 @@ mod tests {
             working_dir: root,
             isolated_home: None,
             env_aliases: Vec::new(),
+            env_from_file: Vec::new(),
             protocol: HealthProtocol::JsonBasic {
                 path: "/api/info".into(),
                 password_env: "OPENCODE_PASSWORD".into(),

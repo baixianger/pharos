@@ -123,7 +123,7 @@ pub fn prepare_isolated_home(isolated_home: &Path) -> Result<Option<String>, Ada
     Ok(None)
 }
 
-fn dirs_dsh_user_home() -> Result<PathBuf, AdapterError> {
+pub(crate) fn dirs_dsh_user_home() -> Result<PathBuf, AdapterError> {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .ok_or_else(|| AdapterError::new("HOME unset"))?;
