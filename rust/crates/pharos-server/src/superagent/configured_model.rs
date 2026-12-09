@@ -244,6 +244,12 @@ pub fn tool_definitions() -> Result<Vec<rig_core::completion::ToolDefinition>, S
             vec!["title"],
         ),
         (
+            "list_threads",
+            "List the open Threads of the current authorized channel (newest first) so a new Thread is only created when the topic is genuinely new.",
+            serde_json::json!({}),
+            vec![],
+        ),
+        (
             "read_thread",
             "Read an authorized thread",
             serde_json::json!({"threadId":{"type":"string"}}),
