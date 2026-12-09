@@ -232,9 +232,14 @@ async fn send<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 's
     if data.body.trim().is_empty() || data.body.len() > 16384 {
         return err(StatusCode::BAD_REQUEST, "invalidRequest");
     }
+    let targets = data.target_member_ids.clone();
     let result = tokio::task::spawn_blocking(move || {
-        rt.collaboration()?
-            .reply_channel_message_optional_targets(&actor, &key, &channel, &data.body, data.reply_to_message_id.as_deref(), &data.target_member_ids)
+        let collaboration = rt.collaboration()?;
+        // Callers address members by actor id; the store records member keys.
+        let keys = collaboration
+            .resolve_target_member_keys(&actor, &channel, &targets)
+            .map_err(|_| err(StatusCode::BAD_REQUEST, "invalidRequest"))?;
+        collaboration.reply_channel_message_optional_targets(&actor, &key, &channel, &data.body, data.reply_to_message_id.as_deref(), &keys)
     })
     .await;
     match result {

@@ -372,6 +372,33 @@ impl CollaborationStore {
             .map_err(error)?;
         self.channel_message(actor, channel, &msg.id)
     }
+    /// Map caller-facing actor ids to the internal member keys a stored message
+    /// records. An unknown id is a request error, not a missing resource.
+    pub fn resolve_target_member_keys(&self, actor: &ChatActor, channel: &str, targets: &[String]) -> Result<Vec<String>> {
+        if targets.is_empty() {
+            return Ok(Vec::new());
+        }
+        let members = self.members(actor, channel)?;
+        let mut keys = Vec::with_capacity(targets.len());
+        for target in targets {
+            let member = members
+                .iter()
+                .find(|member| member.actor_id == *target)
+                .ok_or_else(|| error(pharos_chat::ChatError::Store("unknown target member".into())))?;
+            keys.push(
+                ChatActor {
+                    kind: member.kind,
+                    actor_id: member.actor_id.clone(),
+                    owner_principal_id: member.owner_principal_id.clone(),
+                    membership_instance: member.membership_instance.clone(),
+                    session_ref: member.session_ref.clone(),
+                }
+                .member_key(),
+            );
+        }
+        Ok(keys)
+    }
+
     pub fn reply_channel_message_optional(&self, actor: &ChatActor, key: &str, channel: &str, body: &str, reply: Option<&str>) -> Result<pharos_chat::HostedMessage> {
         self.reply_channel_message_optional_targets(actor, key, channel, body, reply, &[])
     }
