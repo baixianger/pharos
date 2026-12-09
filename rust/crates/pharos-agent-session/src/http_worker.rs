@@ -155,6 +155,20 @@ pub enum HealthProtocol {
 
 /// Read `name: value` from a credentials file without logging the value.
 pub(crate) fn read_env_line(path: &std::path::Path, name: &str) -> Option<String> {
+    // The file carries a credential: refuse anything a third party could have
+    // planted or read — relative paths, symlinks, group/world permissions,
+    // foreign owners and oversized content.
+    if !path.is_absolute() || name.is_empty() {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let link = std::fs::symlink_metadata(path).ok()?;
+        if !link.file_type().is_file() || link.mode() & 0o077 != 0 || link.uid() != unsafe { libc::geteuid() } || link.len() > 8192 {
+            return None;
+        }
+    }
     let text = std::fs::read_to_string(path).ok()?;
     for line in text.lines() {
         let trimmed = line.trim();
@@ -1366,8 +1380,21 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("creds.yaml");
         std::fs::write(&path, "version: 1\n  OPENCODE_GO_API_KEY: secret-value\nother: x\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
         assert_eq!(super::read_env_line(&path, "OPENCODE_GO_API_KEY").as_deref(), Some("secret-value"));
         assert!(super::read_env_line(&path, "MISSING").is_none());
+        // A relative path or an exposed file must not be read.
+        assert!(super::read_env_line(std::path::Path::new("creds.yaml"), "OPENCODE_GO_API_KEY").is_none());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+            assert!(super::read_env_line(&path, "OPENCODE_GO_API_KEY").is_none());
+        }
     }
 
     use super::*;
