@@ -6,8 +6,9 @@ summary: 2026-12-09 收尾：缺口盘点与 P0/P1 修复已完成并发版验�
 
 ## 当前位置
 
-- `main` = `2e83274a`；客户端 **2.0.25**（公证 Accepted、tap `0cb5528`）在 mini 与 Pro 上都已安装，节点在线。
+- `main` = `b4dfd805`；客户端 **2.0.27**（公证 Accepted、tap `65610d3`）在 mini 与 Pro 上都已安装，节点在线。
 - Server 镜像 **`f0857bc3`**（digest `403782ae…`）已部署，`/ready` 200。
+- 最后复验（2.0.27）：两节点 online；discovered Claude 发送仍返回 **403**（明确拒绝）。
 - 盘点全文：`internal/audits/2026-12-09_gap-audit.md`；设计：`internal/design/2026-12-09_targeted-delivery.md`、`2026-12-09_sa-memory-plan.md`、`2026-12-09_migration-runbook.md`。
 
 ## 今天完成并验证的
