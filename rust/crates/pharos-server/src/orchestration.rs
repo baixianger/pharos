@@ -1125,15 +1125,26 @@ impl<A: crate::agents::Authority> ChannelBusiness for SharedChannelBusiness<'_, 
     fn list_channel_members(&mut self, b: &Binding) -> std::result::Result<Value, ()> {
         let actor = self.actor(b, "channel.read")?;
         let rows = self.store.members(&actor, &b.channel).map_err(|_| ())?;
-        let members: Vec<_> = rows
-            .into_iter()
-            .map(|m| json!({
+        let mut members = Vec::new();
+        for m in rows {
+            // An agent row is only a live address when the registry still knows
+            // that agent for this owner and membership instance; the raw store
+            // also carries members left behind by earlier runs.
+            if m.kind == pharos_chat::ChatActorKind::Agent {
+                match self.registry.candidate_by_id(&m.actor_id) {
+                    Ok(agent)
+                        if agent.owner == m.owner_principal_id
+                            && agent.membership == m.membership_instance => {}
+                    _ => continue,
+                }
+            }
+            members.push(json!({
                 "actorId": m.actor_id,
                 "kind": match m.kind { pharos_chat::ChatActorKind::User => "human", pharos_chat::ChatActorKind::Agent => "agent" },
                 "role": m.role,
                 "sessionRef": m.session_ref,
-            }))
-            .collect();
+            }));
+        }
         Ok(json!({"channelId": b.channel, "members": members}))
     }
     fn list_threads(&mut self, b: &Binding) -> std::result::Result<Value, ()> {
