@@ -2,7 +2,7 @@
 use super::*;
 use pharos_protocol::node_session::NodeSessionRequest;
 
-enum OwnerFailure { Denied, Refused(NodeStreamErrorCode), Unknown, HistoryUnsupported }
+pub(super) enum OwnerFailure { Denied, Refused(NodeStreamErrorCode), Unknown, HistoryUnsupported }
 
 fn unsupported_history_error(status: u16, bytes: &[u8]) -> bool {
     status == 502 && bytes.len() <= 4096 && serde_json::from_slice::<Value>(bytes).ok()
@@ -38,7 +38,7 @@ fn get_history(owner: &OwnerEndpoint, path: &[&str], query: &[(&str, String)]) -
 
 // Only authentication/authorization denials are known to precede the owner
 // handler. Other HTTP failures may follow durable admission and are uncertain.
-fn post_owner(owner: &OwnerEndpoint, path: &[&str], body: Value) -> Result<Value, OwnerFailure> {
+pub(super) fn post_owner(owner: &OwnerEndpoint, path: &[&str], body: Value) -> Result<Value, OwnerFailure> {
     let raw = private_read(&owner.token_file, true).map_err(|_| OwnerFailure::Denied)?;
     let token = std::str::from_utf8(&raw).map_err(|_| OwnerFailure::Denied)?.trim();
     if token.is_empty() || token.contains(['\r', '\n']) { return Err(OwnerFailure::Denied); }

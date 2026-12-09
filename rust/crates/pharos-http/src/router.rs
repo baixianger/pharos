@@ -527,7 +527,20 @@ async fn create_session(
             return Err(ApiError::host_not_found(host_id));
         }
     }
-    let session = state.sessions.create_session(body).await?;
+    let session = match state.sessions.create_session(body).await {
+        Ok(session) => session,
+        // An unconfigured provider is a request error, not an uncertain
+        // outcome: nothing was created and the caller can choose another one.
+        Err(error) if matches!(&error, PharosApiError::OperationFailed { message } if message.contains("is not configured")) => {
+            return Err(ApiError::Web {
+                status: axum::http::StatusCode::BAD_REQUEST,
+                code: "unsupportedOperation",
+                message: "The requested provider is not configured on this Node.".into(),
+                field: Some("provider".into()),
+            });
+        }
+        Err(error) => return Err(error.into()),
+    };
     Ok(Json(serde_json::to_value(session).expect("serialize")))
 }
 

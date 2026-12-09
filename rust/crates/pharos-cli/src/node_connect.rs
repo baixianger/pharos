@@ -1631,8 +1631,14 @@ fn handle_session_create(
     request.workspace_path = canonical.to_string_lossy().into_owned();
     request.host_id = Some("local".into());
     let forward = serde_json::to_value(request).expect("session request serializes");
-    match call_owner_json(owner, "POST", &["api", "v1", "sessions"], Some(forward)) {
+    match session_relay::post_owner(owner, &["api", "v1", "sessions"], forward) {
         Ok(val) => ok_receipt(operation_id, val),
+        // A named pre-dispatch refusal proves nothing was created.
+        Err(session_relay::OwnerFailure::Refused(_)) => error_receipt(
+            operation_id,
+            NodeStreamErrorCode::InvalidRequest,
+            "the requested provider is not configured on this Node",
+        ),
         // The owner may have created the session before a response was lost.
         Err(_) => error_receipt(operation_id, NodeStreamErrorCode::OutcomeUnknown, "session creation outcome unknown"),
     }
