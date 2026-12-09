@@ -105,12 +105,20 @@ fn run_owned_child() -> ! {
     let mut args = std::env::args_os().skip(2);
     let Some(gate) = args.next() else { std::process::exit(1) };
     let Some(program) = args.next() else { std::process::exit(1) };
-    if pharos_platform::owned_process::wait_for_gate(&gate).is_err() {
+    if let Err(error) = pharos_platform::owned_process::wait_for_gate(&gate) {
+        let stage = if error.kind() == std::io::ErrorKind::TimedOut { "gate_timeout" } else { "gate" };
+        eprintln!("owned-child stage={stage} os_error={}", error.raw_os_error().unwrap_or(0));
         std::process::exit(1);
     }
     let status = Command::new(program).args(args)
         .stdin(Stdio::inherit()).stdout(Stdio::inherit()).stderr(Stdio::inherit()).status();
-    std::process::exit(status.ok().and_then(|s| s.code()).unwrap_or(1));
+    match status {
+        Ok(status) => std::process::exit(status.code().unwrap_or(1)),
+        Err(error) => {
+            eprintln!("owned-child stage=spawn os_error={}", error.raw_os_error().unwrap_or(0));
+            std::process::exit(1);
+        }
+    }
 }
 
 #[cfg(feature = "daemon")]
