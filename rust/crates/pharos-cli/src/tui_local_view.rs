@@ -624,6 +624,22 @@ mod tests {
     }
 
     #[test]
+    fn todo_block_reports_hidden_items() {
+        let (mut view, _commands, _reply, _lan) = test_view();
+        view.machine = false;
+        view.send_allowed = true;
+        view.opened_session = Some("s".into());
+        let todos: Vec<_> = (0..5).map(|i| serde_json::json!({"text": format!("step {i}"), "status": "pending"})).collect();
+        view.apply_progress(Some(serde_json::json!({"todos": todos})));
+        let mut visual = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        visual.draw(|f| view.draw(f, f.area())).unwrap();
+        let cells = visual.backend().buffer();
+        let rows: Vec<String> = (0..24).map(|y| (0..80).map(|x| cells[(x,y)].symbol()).collect()).collect();
+        let last = rows.iter().find(|row| row.contains("step 2")).expect("third todo renders");
+        assert!(last.contains("+2"), "hidden count missing from: {last}");
+    }
+
+    #[test]
     fn todo_block_renders_above_the_composer() {
         let (mut view, _commands, _reply, _lan) = test_view();
         view.machine = false;
@@ -3788,16 +3804,22 @@ impl LocalView {
         let history_parts = crate::tui_layout::conversation(panes[1], todos_height, composer_height);
         self.composer_rect = history_parts[2];
         if todos_height > 0 {
-            let rows: Vec<ratatui::text::Line<'_>> = self.progress_todos.iter().take(usize::from(todos_height)).map(|(text, status)| {
+            let shown = usize::from(todos_height);
+            let hidden = self.progress_todos.len().saturating_sub(shown);
+            let rows: Vec<ratatui::text::Line<'_>> = self.progress_todos.iter().take(shown).enumerate().map(|(index, (text, status))| {
                 let (mark, style) = match status.as_str() {
                     "completed" => ("✓", crate::tui_style::muted()),
                     "inProgress" | "in_progress" => ("▸", crate::tui_style::accent()),
                     _ => ("·", crate::tui_style::muted()),
                 };
-                ratatui::text::Line::from(vec![
+                let mut spans = vec![
                     ratatui::text::Span::styled(format!("{mark} "), style),
                     ratatui::text::Span::raw(truncate_line(text, usize::from(history_parts[1].width.saturating_sub(4)))),
-                ])
+                ];
+                if index + 1 == shown && hidden > 0 {
+                    spans.push(ratatui::text::Span::styled(format!(" +{hidden}"), crate::tui_style::muted()));
+                }
+                ratatui::text::Line::from(spans)
             }).collect();
             frame.render_widget(Paragraph::new(rows), Rect::new(history_parts[1].x + 1, history_parts[1].y, history_parts[1].width.saturating_sub(2), todos_height));
         }
