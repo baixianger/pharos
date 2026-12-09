@@ -86,7 +86,9 @@ User global `~/.claude/settings.json` on the Pro currently has **no hooks** (onl
 - `claude purge` deletes a project's local transcripts/tasks/file-history and its `~/.claude.json` entry — **Verified (CLI help)**; do not run as part of research
 - Hooks and the status line also receive `transcript_path` — **Verified (vendor docs)**
 
-**Live process index (undocumented).** `~/.claude/sessions/<pid>.json` holds `sessionId`, `cwd`, `status` (observed: `idle`), `kind` (`interactive`), `entrypoint` (`claude-desktop` or similar), `hostSessionId`, and a `messagingSocketPath`. Companion `.key` files exist — **do not read or use them**. This is a useful **observation** surface, not a supported control API. `integrations/claude-channel/README.md` forbids writing Claude's private inbox-socket protocol. — **Verified (on-disk structure)** / **Unsupported as a delivery path**
+**Live process index (undocumented).** `~/.claude/sessions/<pid>.json` holds `sessionId`, `cwd`, `status` (observed: `idle`), `kind` (`interactive`), `entrypoint` (`claude-desktop` or similar), `hostSessionId`, and a `messagingSocketPath`. Companion `.key` files exist — **do not read or use them**. The index is written by the **Desktop** app (every entry observed on Pro was `entrypoint: claude-desktop`); a TUI session does not appear there, so this file is an observation aid, **not** the source of truth for whether a session can receive messages. — **Verified (on-disk structure, 2026-12-09)**
+
+**Cross-session messaging is documented and TUI sessions bind a socket too.** Claude Code ≥ 2.1.224 (macOS/Linux/WSL 2; ≥ 2.1.234 native Windows) binds a per-session inbox socket for every session with messaging enabled: interactive sessions and long-running `claude -p` workers do, bare mode does not. The official handles are `/status` → `Peer address` (`uds:<path>`, on Pro observed `uds:/tmp/cc-socks/66797.sock` on 2.1.339) and the `CLAUDE_CODE_MESSAGING_SOCKET` environment variable. The socket is user-scoped; native Windows requires an auth line with `CLAUDE_CODE_MESSAGING_TOKEN`. Delivery runs through the receiving session's `crossSessionInbound` (`accept` / `hold` / `refuse`); a poster that is not the session's own child — such as an external Node — is treated as a peer message, so a bypass-mode receiver holds it for approval. Messages are plain text (no approvals, commands never execute), about 1M characters max, with burst and loop throttles. — **Verified (vendor docs, fetched 2026-12-09) / Verified (probe: TUI 2.1.339 `/status` showed a `uds:` peer address)**
 
 **Resume caveats.**
 
@@ -254,7 +256,7 @@ This is the ADR-0015 “Send to an Agent” path: Node pushes into the session i
 | Agent SDK streaming input (`query()` with streaming mode) | Official “send messages to a running agent” — **Verified (docs)**; it wraps the same CLI |
 | MCP Channel (`integrations/claude-channel`) | Supported research-preview channel; requires `claude --dangerously-load-development-channels` — **Verified (Pharos README)**; treat as optional, not Step-1 |
 | tmux paste | Works as a last-resort tty hack; not structured, races with the TUI — **Inferred**; do not make this the primary path |
-| `/tmp/cc-socks/<pid>.sock` (seen in session metadata) | **Unsupported / do-not-use** (private inbox socket; integration README forbids it) |
+| `/tmp/cc-socks-<uid>/<pid>.sock` inbox socket | Documented cross-session messaging (≥ 2.1.224); interactive and `-p` sessions bind one, bare mode does not. Usable for delivery subject to `crossSessionInbound`; an external poster is not an own-child, so a bypass-mode receiver holds it. — **Verified (docs + probe 2026-12-09)** |
 | Remote Control | Official cross-device attach to a local session — **Verified (docs exist)**; not a Node API |
 
 ### Replies OUT

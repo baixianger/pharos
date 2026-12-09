@@ -65,7 +65,7 @@ Pharos 的三家 adapter 已存在，与“它们的外部历史已接入新 TUI
 | **Codex 已由另一个客户端持有** | 原生 queue 已接入本分支，但必须连正确的现存共享 app-server、home 与 loaded thread，并确认该版本支持；不可用保持 readOnly。Pharos 自己持有的运行时仍走原连接正常提交。读历史不需要 queue 或 resume。不能把所有发送一律改名为 queue。 |
 | **Codex 两个项目对底层锁的注释相反** | T3 的 adapter 处理 `already has an active writer`；Orca adoption 注释称 concurrent writers 可能分叉，并另做 host 检查。这是特定版本/路径的设计假设，不能凭注释裁定当前 Codex 有没有锁。Pharos 必须保留自己的单写入者边界，并单独验证当前版本。 |
 | **Queue 返回成功或网络断开** | Codex 0.174 的实验性 `thread/queue/add` 回执只证明入队。官方源码每次 enqueue 都生成新的 submission ID，**相同 `clientUserMessageId` 仍可能重复入队**，它是关联键，不是幂等保证；queue list 中消失也不能单独当消费回执。未知结果不自动再次提交。2.0.9 已包含该原生队列投递路径，实际消费仍未验收。 |
-| **Claude 的本地键与原生会话 ID 不同** | Pharos 的 `claude-…` 进程键不能直接当 vendor UUID 使用。保留 native ID、CWD 与原始来源；现有 `--resume` 路径不是已经连接外部活跃客户端的证明。不要使用未支持的私有 inbox/socket 进行投递。 |
+| **Claude 的本地键与原生会话 ID 不同** | Pharos 的 `claude-…` 进程键不能直接当 vendor UUID 使用。保留 native ID、CWD 与原始来源；现有 `--resume` 路径不是已经连接外部活跃客户端的证明。inbox socket 已由 Claude Code ≥ 2.1.224 文档化（interactive 与 -p 会话都会绑定，bare 模式不绑），投递受接收方 `crossSessionInbound` 约束，外部投递方不算 own-child 可能被 hold；详见 [clarification](../../research/vendor-integration/claude-code.md)。 |
 | **DSH 同一机器上有多个 Host/home** | Session ID 必须绑定其 Host、home 和身份。Pharos managed Host 与用户桌面共享 Host 分开；不能把读到的 ID 随意投给另一个 Host。现有 `session_history` 最多连续取 50 页，每页 100 条；有底层分页不代表首次加载已经按 TUI 需求增量化，也不保证完整。 |
 | **DSH 恢复与取消** | 当前 resume 会尝试 unarchive，因而不是纯读。取消 API 以 session 为目标，不具备已验证的 expected-turn 原子栅栏；ack 不是目标回合终态。不要为统一界面伪造精确取消能力。 |
 | **AGY App / CLI / IDE 来源混杂** | 分别保留来源与原生身份；不能因显示名称相同就互换。ACP load/resume 可能启动进程、重放历史或影响执行；不用于静默补历史。向已有运行中会话 prompt 还可能改变本轮方向，需要按实际协议行为呈现。 |
