@@ -244,6 +244,12 @@ pub fn tool_definitions() -> Result<Vec<rig_core::completion::ToolDefinition>, S
             vec!["title"],
         ),
         (
+            "list_channel_members",
+            "List the current authorized channel's members (humans and agents) with their role and session reference, so a message can name the right recipient.",
+            serde_json::json!({}),
+            vec![],
+        ),
+        (
             "list_threads",
             "List the open Threads of the current authorized channel (newest first) so a new Thread is only created when the topic is genuinely new.",
             serde_json::json!({}),

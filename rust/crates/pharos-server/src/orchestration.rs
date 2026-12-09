@@ -146,6 +146,10 @@ pub trait ChannelBusiness {
     fn list_threads(&mut self, _binding: &Binding) -> std::result::Result<Value, ()> {
         Err(())
     }
+    /// List the bound Channel's members (human and agent) for addressing.
+    fn list_channel_members(&mut self, _binding: &Binding) -> std::result::Result<Value, ()> {
+        Err(())
+    }
     fn create_task(
         &mut self,
         binding: &Binding,
@@ -364,13 +368,13 @@ impl<B: ChannelBusiness> BusinessPort for AuthorizedPort<'_, B> {
             };
             let thread = parsed.get("threadId").and_then(Value::as_str);
             let channel_scoped = matches!(call.name.as_str(),
-                "create_thread" | "read_channel_message" | "list_channel_messages" | "reply_channel_message" | "list_execution_targets" | "list_threads");
+                "create_thread" | "read_channel_message" | "list_channel_messages" | "reply_channel_message" | "list_execution_targets" | "list_threads" | "list_channel_members");
             if !channel_scoped
                 && !thread.is_some_and(|id| self.business.authorize_direct_thread(b, owner, id))
             {
                 return tool_rejection("authorization rejected");
             }
-            let read = matches!(call.name.as_str(), "read_thread" | "read_channel_message" | "list_channel_messages" | "list_execution_targets" | "list_threads");
+            let read = matches!(call.name.as_str(), "read_thread" | "read_channel_message" | "list_channel_messages" | "list_execution_targets" | "list_threads" | "list_channel_members");
             let consented = self.direct_consent.is_some_and(|c| {
                 c.channel_id == b.channel
                     && c.actions.contains(&call.name)
@@ -405,6 +409,7 @@ impl<B: ChannelBusiness> BusinessPort for AuthorizedPort<'_, B> {
             "list_channel_messages" => args(&[]).map(|_| self.business.list_channel_messages(b)),
             "list_execution_targets" => args(&[]).map(|_| self.business.list_execution_targets(b)),
             "list_threads" => args(&[]).map(|_| self.business.list_threads(b)),
+            "list_channel_members" => args(&[]).map(|_| self.business.list_channel_members(b)),
             "create_task" => {
                 let Some((thread, objective)) = args(&["threadId", "objective"])
                     .and_then(|v| arg(v, "threadId", 256).zip(message_body(&v["objective"], 16384))) else {
@@ -463,7 +468,7 @@ impl<B: ChannelBusiness> BusinessPort for AuthorizedPort<'_, B> {
                 ToolOutcome::Complete(json!({"ok":true,"result":result}).to_string())
             }
             // A failing side effect can be indeterminate; never replay it automatically.
-            Some(Err(())) if call.name != "read_thread" && call.name != "read_channel_message" && call.name != "list_channel_messages" && call.name != "list_execution_targets" && call.name != "list_threads" => {
+            Some(Err(())) if call.name != "read_thread" && call.name != "read_channel_message" && call.name != "list_channel_messages" && call.name != "list_execution_targets" && call.name != "list_threads" && call.name != "list_channel_members" => {
                 ToolOutcome::Unknown
             }
             Some(Err(())) => tool_rejection("read failed"),
@@ -1116,6 +1121,20 @@ impl<A: crate::agents::Authority> ChannelBusiness for SharedChannelBusiness<'_, 
             .channel_message(&actor, &b.channel, id)
             .map_err(|_| ())?;
         Ok(channel_message_context(message))
+    }
+    fn list_channel_members(&mut self, b: &Binding) -> std::result::Result<Value, ()> {
+        let actor = self.actor(b, "channel.read")?;
+        let rows = self.store.members(&actor, &b.channel).map_err(|_| ())?;
+        let members: Vec<_> = rows
+            .into_iter()
+            .map(|m| json!({
+                "actorId": m.actor_id,
+                "kind": match m.kind { pharos_chat::ChatActorKind::User => "human", pharos_chat::ChatActorKind::Agent => "agent" },
+                "role": m.role,
+                "sessionRef": m.session_ref,
+            }))
+            .collect();
+        Ok(json!({"channelId": b.channel, "members": members}))
     }
     fn list_threads(&mut self, b: &Binding) -> std::result::Result<Value, ()> {
         let actor = self.actor(b, "channel.read")?;
