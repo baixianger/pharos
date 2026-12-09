@@ -238,7 +238,10 @@ async fn send<S: SessionAuthenticator, A: MembershipAuthority + Send + Sync + 's
         // Callers address members by actor id; the store records member keys.
         let keys = collaboration
             .resolve_target_member_keys(&actor, &channel, &targets)
-            .map_err(|_| Error::InvalidPath)?;
+            .map_err(|error| match error {
+                pharos_server::collaboration::TargetResolveError::Members => Error::Conflict,
+                pharos_server::collaboration::TargetResolveError::Unknown => Error::InvalidPath,
+            })?;
         collaboration.reply_channel_message_optional_targets(&actor, &key, &channel, &data.body, data.reply_to_message_id.as_deref(), &keys)
     })
     .await;

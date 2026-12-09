@@ -60,6 +60,9 @@ impl TenantRuntime {
         })
     }
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TargetResolveError { Members, Unknown }
+
 impl CollaborationStore {
     pub fn subscribe_commands(&self, node: &str, grant: &str, wake: Arc<dyn Fn() + Send + Sync>) -> CommandSubscription {
         let watch = Arc::new(CommandWatch { database: self.database.clone(), node: node.into(), grant: grant.into(), wake });
@@ -374,17 +377,17 @@ impl CollaborationStore {
     }
     /// Map caller-facing actor ids to the internal member keys a stored message
     /// records. An unknown id is a request error, not a missing resource.
-    pub fn resolve_target_member_keys(&self, actor: &ChatActor, channel: &str, targets: &[String]) -> std::result::Result<Vec<String>, ()> {
+    pub fn resolve_target_member_keys(&self, actor: &ChatActor, channel: &str, targets: &[String]) -> std::result::Result<Vec<String>, TargetResolveError> {
         if targets.is_empty() {
             return Ok(Vec::new());
         }
-        let members = self.members(actor, channel).map_err(|_| ())?;
+        let members = self.members(actor, channel).map_err(|_| TargetResolveError::Members)?;
         let mut keys = Vec::with_capacity(targets.len());
         for target in targets {
             let member = members
                 .iter()
                 .find(|member| member.actor_id == *target)
-                .ok_or(())?;
+                .ok_or(TargetResolveError::Unknown)?;
             keys.push(
                 ChatActor {
                     kind: member.kind,
