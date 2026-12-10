@@ -39,9 +39,15 @@ summary: PG Host 的切换就绪清单（2026-12-10）：身份/租户/频道/�
 - 所有客户端重新登录（session/deviceCode 不迁移）；
 - tenant id 会变化，客户端从 `/api/v1/tenants` 重新获取。
 
-## 两条路线
+## 路线（owner 已选：完全等价切换）
 
-1. **完全等价切换**：先补齐上表全部项，再按 [切换 Runbook](pg-switch-runbook.md) 执行；周期以周计。
-2. **降级切换**：只带已验证的能力过去，SA 历史/webhook/连接器/模型密钥明确冻结为只读或下线；可在一两个维护窗口内完成，但会失去现有 SA 会话与集成能力。
+2026-12-10 owner 选择**路线 1：先补齐全部能力，再切换**。按依赖顺序执行：
 
-选择哪条路线是 owner 的决定；在决定之前，继续补齐单点存储是安全的中间态。
+1. **superagent v3→v4**：把已起草的 `memory` / `run_plan` 与 SA 偏好（`user_setting`）一起做成 v4 schema；在真实 PG 18.7 上测量并生成 v4 catalog；实现离线迁移函数（租约/锁/回滚），演练后再用于测试库。这是 SA 运行面与记忆/计划的前置。
+2. **Super Agent 运行面**：`serve-pg` 加载 model profiles；`pharos_agents` 的 SA 身份 provisioning（订阅签发所需）；挂载 `pg_superagent_owner` 与 coordinator human 路由；把 direct/note/settings 的读写补齐到 v4。
+3. **worker/Node 投递**：PG worker（V4）挂载、Node 流与任务执行闭环、grant/attempt/review 的迁移与恢复。
+4. **webhooks / connections / model keys**：各自 schema + 加密（沿用 host secret 派生）+ 投递/刷新/用量。
+5. **会话绑定/恢复**：让目录里的会话真正参与投递与恢复。
+6. **切换**：新空库重跑迁移 → agents 重登记 → 停旧 writers → 切流量 → 保留 SQLite 回滚。
+
+每一步都以测试服真实 PG 与实际请求验证后才算完成。
