@@ -6,7 +6,7 @@ summary: 2026-12-10 收尾：PG Host 已挂 Super Agent 订阅、设置、直接
 
 ## 位置
 
-- `origin/main` 含本轮提交；测试服 `pharos-server-pg-host-1` 镜像 `sha256:31789bad0f50…`（`04cd5bfb`），命令第五个参数为 `/run/pharos/worker.json`，只监听 `127.0.0.1:18792`，`/ready` 200。`worker.json` 已绑定 agent `75a56833…`、`agentSecret` 为文件 `/run/sa/agent-token`；但 worker 循环尚未启动，active 订阅仍是旧 agent `a4ac49c9…` 的 `sa-direct`。
+- `origin/main` 含本轮提交；测试服 `pharos-server-pg-host-1` 镜像 `sha256:a0a925c05b12…`（`c9ce42e7`），命令第五个参数为 `/run/pharos/worker.json`，只监听 `127.0.0.1:18792`，`/ready` 200。worker 绑定 agent `75a56833…`、token 文件 `/run/sa/agent-token`；active 订阅是 `sa-worker`，旧订阅已撤销。
 - `pharos-pg`（postgres:18.7）与产品 SQLite stack 未动，产品仍由 SQLite 服务。
 - 工作分支 `fix/tui-review-execution-20261207`，其 HEAD 与 `origin/main` 同源；提交后用 `git push origin HEAD:main` 触发 Server Image 构建。
 - 备份 `/srv/pharos/pg/backups/sa-v3-20261210.dump`；清单 `docs/deployment/pg-switch-readiness.md`；runbook `docs/deployment/pg-switch-runbook.md`；PG 运维 `docs/deployment/pg-test-server.md`。
@@ -23,12 +23,13 @@ summary: 2026-12-10 收尾：PG Host 已挂 Super Agent 订阅、设置、直接
 7. coordinator human：`pharos_human` 组件改为按源码哈希门禁，`init-pg` / `init-pg-component human` 可创建；测试服初始化成功（manifest 1、5 表、重复初始化被拒），`superagent-human-requests` 列表 200 空、无 cookie/agent bearer 401。view/decide 仍要真实 coordinator 请求（依赖 worker）。证据 `pg-coordinator-human-init.txt`、`pg-coordinator-human-vps.json`。
 8. Super Agent 清单：`GET /superagents`、`GET .../channels/{c}/superagent` 返回 active 订阅的 channel/agent；availability 与 schedulerHealth 诚实为 `unknown`。实测 200 / `{"superagent":null}` / 401。证据 `pg-superagent-list-vps.json`。
 9. worker 前置：`provision-sa-agent --token-file` 把一次性 token 写成 0600 私有文件；测试服 `/srv/pharos/pg/sa/agent-token` 的 SHA-256 与 `pharos_agents.credentials.digest` 一致（agent `75a56833…`），worker 配置已指向它。证据 `pg-superagent-token-delivery.txt`。
+10. worker 循环：每个 binding 一个循环，先解析 agent token 与模型密钥；缺失时只记录状态、不取 run。上线后日志显示 `model credential unavailable`，run `f40a00c3…` 在多个轮询周期后仍是 `ready`/`steps=0`/`active_run=none`。订阅已切到 `sa-worker`（agent `75a56833…`），旧订阅撤销。证据 `pg-worker-loop-failclosed.txt`。
 
 ## 下一步（按序）
 
 1. **SA 运行面（剩余）**：note/memory 工具（`memory` 表已有授权，但入口是模型工具，会牵动 `CHANNEL_TOOL_POLICY_VERSION` 与两条路径的测试）；PG worker 循环（`worker::pg_run_ready_once` 尚未在 `pg_host` 启动，direct run 会停在 `ready`/`accepted`）。另需决定 `dispatch_task`：PG `source_consent` CHECK 不含它，Web 客户端会发，当前返回 400——前端收窄还是走 v5 迁移。设计与表映射见 `internal/design/2026-12-10_pg-sa-surface.md`。
 2. ~~解 `pg_coordinator_human`~~：已完成（2026-12-10）。`pharos_human` 组件已测量并初始化，列表读取实测 200；view/decide 要等 worker 产生真实的 coordinator 请求后再验证。
-3. **worker/Node 投递**：先在 `pg_host` 启动 `worker::pg_run_ready_once` 循环（用文件 token 打开 `PgSuperAgentService`），再为 agent `75a56833…` 签发新订阅并撤销 `sa-direct`，验证 run 从 `ready` 被消费。模型凭据是硬前提：产品 worker 用 `tenantKey`（`mk_…`），PG profile 路径明确拒绝；需要 host 级 env/file 密钥或先做 PG model keys（见第 4 项）。
+3. **worker/Node 投递**：循环与订阅切换已完成（fail-closed 已验证）；下一步是让 run 真正被消费。模型凭据是硬前提：产品 worker 用 `tenantKey`（`mk_…`），PG profile 路径明确拒绝；需要 host 级 env/file 密钥或先做 PG model keys（见第 4 项）。拿到凭据后：注入 env/file → 重启 → 发一条 direct → 观察 run `ready→running→completed` 与 assistant 消息落库。
 4. **webhooks / connections / model keys**：schema + 加密（host secret 派生）+ 投递/刷新/用量。
 5. **会话绑定/恢复**。
 6. **切换**：按 runbook 新空库重跑迁移 → agents 重登记 → 停旧 writers → 切流量 → 保留 SQLite 回滚。

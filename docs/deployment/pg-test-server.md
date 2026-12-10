@@ -131,6 +131,13 @@ sudo docker compose --env-file /dev/null \
 - 实测（2026-12-10，测试服）：登录 200；PUT 204；重复 PUT 409 `conflict`；未知 profile 403；缺 Origin 403；带 `Bearer pha1_` 401；DELETE 204，重复 DELETE 204（幂等）。DB 行 `state=revoked`，`maxSteps=3`、`maxTools=1`、`budgetMs=60000`、`configRevision=1`。证据 `internal/evidence/2026-12-10_pg-provision/pg-superagent-owner-vps.json`、`pg-superagent-subscription-db.txt`。
 - 边界：只签发/撤销订阅。SA 的 run/inbox/direct/note/settings 表面与 PG worker 循环仍未挂载。
 
+## PG worker 循环（M3 第九步）
+
+- `serve-pg` 为每个 worker binding 启动一个循环：先解析 `agentSecret` 与 `modelSecret`，两者都可用才打开 `PgSuperAgentService` 并调用 `pg_run_ready_once`；任一缺失只记录一次状态、不取 run，避免把频道锁在 `active_run`。任务进入 Host 生命周期，随 `worker_cancelled` 退出并被 drain。
+- 测试服 worker 绑定 agent `75a56833…`（token 文件 `/run/sa/agent-token`），订阅切到 `sa-worker`；`sa-direct` / `sa-owner-http` 已撤销。
+- 实测（2026-12-10）：上线后日志 `pg worker loop started…` 与 `pg worker: model credential unavailable…`；轮询多个周期后 run `f40a00c3…` 仍是 `ready`、`steps=0`、`active_run=none`、`model_turns=0`。证据 `internal/evidence/2026-12-10_pg-provision/pg-worker-loop-failclosed.txt`。
+- 边界：模型凭据就绪前不会消费任何 run；产品 worker 的 `tenantKey`（`mk_…`）仍被 PG profile 路径拒绝，需要 host 级 env/file 密钥或 PG model keys。
+
 ## Super Agent token 私有交付（worker 前置）
 
 - `provision-sa-agent … --token-file PATH` 在事务提交后把一次性 token 写进**新建的**私有文件：绝对路径、`create_new`、`O_NOFOLLOW`、0600、属主为进程 euid；配置读取或 provisioning 失败会删除空文件。输出只含 `agent`、token 前缀/长度和文件路径。
