@@ -9,7 +9,7 @@ use std::{
 
 fn usage() -> ! {
     eprintln!(
-        "usage: pharos-server-host serve|serve-local DATA_ROOT WEB_ROOT SECRET_FILE LOOPBACK_ADDR [WORKER_CONFIG_FILE]\n       pharos-server-host bootstrap|bootstrap-local NEW_ROOT SECRET_FILE PASSWORD_FILE EMAIL NAME ORG_NAME ORG_SLUG\n       pharos-server-host migrate-pg-identity-v2 PRIVATE_CONFIG_FILE --old-writers-stopped\n       pharos-server-host migrate-pg-business-v9 DATA_ROOT PRIVATE_CONFIG_FILE --old-writers-stopped\n       pharos-server-host init-pg PRIVATE_CONFIG_FILE\n       pharos-server-host init-pg-component PRIVATE_CONFIG_FILE business|agents|superagent|generic-human|generic-agent\n       pharos-server-host bootstrap-pg|bootstrap-pg-local SECRET_FILE PASSWORD_FILE EMAIL NAME ORG_NAME ORG_SLUG PRIVATE_PG_CONFIG_FILE\n       pharos-server-host serve-pg|serve-pg-local SECRET_FILE LOOPBACK_ADDR PRIVATE_PG_CONFIG_FILE\n       pharos-server-host restore-local-invitation-backup identity-v2|invitations-v1 BACKUP NEW_OUTPUT\n       pharos-server-host migrate-node-store DATA_ROOT NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host migrate-projects|migrate-collaboration-v3|migrate-collaboration-v4|migrate-collaboration-v5 DATA_ROOT TENANT_ID NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host migrate-coordinator DATA_ROOT TENANT_ID NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host migrate-feedback DATA_ROOT TENANT_ID NEW_BACKUP_FILE PRIVATE_CLASSIFICATIONS_JSON --old-binaries-stopped\n       pharos-server-host migrate-feedback-v2 DATA_ROOT TENANT_ID NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host migrate-native-human-v2 DATA_ROOT TENANT_ID NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host init-invitations DATA_ROOT\n       pharos-server-host init-collaboration|init-agent-registry|init-feedback DATA_ROOT TENANT_ID\n       pharos-server-host init-native-human|init-coordinator|init-directory|init-product-feedback DATA_ROOT TENANT_ID --old-binaries-stopped"
+        "usage: pharos-server-host serve|serve-local DATA_ROOT WEB_ROOT SECRET_FILE LOOPBACK_ADDR [WORKER_CONFIG_FILE]\n       pharos-server-host bootstrap|bootstrap-local NEW_ROOT SECRET_FILE PASSWORD_FILE EMAIL NAME ORG_NAME ORG_SLUG\n       pharos-server-host migrate-pg-identity-v2 PRIVATE_CONFIG_FILE --old-writers-stopped\n       pharos-server-host migrate-pg-business-v9 DATA_ROOT PRIVATE_CONFIG_FILE --old-writers-stopped\n       pharos-server-host init-pg PRIVATE_CONFIG_FILE\n       pharos-server-host init-pg-component PRIVATE_CONFIG_FILE business|agents|superagent|generic-human|generic-agent\n       pharos-server-host migrate-sqlite-identity PRIVATE_CONFIG_FILE SQLITE_IDENTITY --old-writers-stopped\n       pharos-server-host bootstrap-pg|bootstrap-pg-local SECRET_FILE PASSWORD_FILE EMAIL NAME ORG_NAME ORG_SLUG PRIVATE_PG_CONFIG_FILE\n       pharos-server-host serve-pg|serve-pg-local SECRET_FILE LOOPBACK_ADDR PRIVATE_PG_CONFIG_FILE\n       pharos-server-host restore-local-invitation-backup identity-v2|invitations-v1 BACKUP NEW_OUTPUT\n       pharos-server-host migrate-node-store DATA_ROOT NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host migrate-projects|migrate-collaboration-v3|migrate-collaboration-v4|migrate-collaboration-v5 DATA_ROOT TENANT_ID NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host migrate-coordinator DATA_ROOT TENANT_ID NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host migrate-feedback DATA_ROOT TENANT_ID NEW_BACKUP_FILE PRIVATE_CLASSIFICATIONS_JSON --old-binaries-stopped\n       pharos-server-host migrate-feedback-v2 DATA_ROOT TENANT_ID NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host migrate-native-human-v2 DATA_ROOT TENANT_ID NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host init-invitations DATA_ROOT\n       pharos-server-host init-collaboration|init-agent-registry|init-feedback DATA_ROOT TENANT_ID\n       pharos-server-host init-native-human|init-coordinator|init-directory|init-product-feedback DATA_ROOT TENANT_ID --old-binaries-stopped"
     );
     std::process::exit(2)
 }
@@ -202,6 +202,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 _ => usage(),
             }
             println!("PostgreSQL component {component} initialized");
+        }
+        Some("migrate-sqlite-identity") => {
+            // Copies framework rows into an empty checked PostgreSQL identity store.
+            // Sessions and pending device codes are not copied; the source is read only.
+            let config = PathBuf::from(argument(&mut args));
+            let source = PathBuf::from(argument(&mut args));
+            if argument(&mut args) != "--old-writers-stopped" || args.next().is_some() { usage(); }
+            let private = read_private(&config, 2)?;
+            let config: serde_json::Value = serde_json::from_str(&private).map_err(|_| "invalid private configuration")?;
+            let app = config.get("app_url").and_then(|v| v.as_str()).ok_or("invalid private configuration")?;
+            let identity = pharos_server::identity::PgIdentityStore::open(app).await
+                .map_err(|_| "PostgreSQL identity unavailable; run init-pg first")?;
+            let report = pharos_server::identity::migrate_sqlite_identity(&identity, &source).await
+                .map_err(|e| { if std::env::var_os("PHAROS_MIGRATE_TRACE").is_some() { eprintln!("migrate error: {e:?}"); } "identity migration rejected; target must be empty and source v2" })?;
+            println!("{}", serde_json::json!({
+                "users":report.users,"accounts":report.accounts,
+                "organizations":report.organizations,"members":report.members,
+                "teams":report.teams,"teamMembers":report.team_members
+            }));
         }
         Some("migrate-pg-identity-v2") => {
             let config = PathBuf::from(argument(&mut args));

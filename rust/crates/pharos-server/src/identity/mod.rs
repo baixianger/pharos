@@ -5,6 +5,8 @@
 
 mod checked_identity;
 mod invitation_ledger;
+mod sqlite_to_pg;
+pub use sqlite_to_pg::{IdentityMigrationReport, migrate_sqlite_identity};
 pub mod local_atomic;
 pub mod invitations;
 pub use invitation_ledger::InvitationLedger;
