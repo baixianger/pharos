@@ -173,6 +173,10 @@ pub async fn pg_agent_revoke(
     registry.revoke(&actor, agent).await.map_err(pg_agent_error)
 }
 
+/// Offline migration provisioning of an already reserved tenant; no session is minted.
+pub async fn provision_tenant_offline(checked:&crate::identity::PgIdentityStore,org:&str,tenant:&crate::TenantId)->Result<(),BusinessError>{
+    tenant_provision::provision_offline(checked,org,tenant).await.map_err(|e|match e {store::Error::Invalid=>BusinessError::Invalid,store::Error::Denied=>BusinessError::Denied,store::Error::Conflict=>BusinessError::Conflict,store::Error::UnknownCommit=>BusinessError::UnknownCommit,store::Error::MissingCapability=>BusinessError::MissingCapability,store::Error::Unavailable=>BusinessError::Unavailable})
+}
 /// Tenants the principal currently holds with a ready business lifecycle row.
 /// Reservation alone is not readiness; the Host must not treat it as such.
 pub async fn ready_tenants(checked:&crate::identity::PgIdentityStore,principal:&str)->Result<Vec<(String,String)>,BusinessError>{

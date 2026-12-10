@@ -130,3 +130,92 @@ pub(super) async fn ready_tenants(
         })
         .collect()
 }
+
+/// Offline operator provisioning for a migration: the control mapping must
+/// already exist and an owner/admin membership must be present. No session is
+/// minted; callers must have stopped every writer.
+pub(super) async fn provision_offline(
+    identity: &PgIdentityStore,
+    org: &str,
+    tenant: &TenantId,
+) -> Result<()> {
+    let expected = crate::control::initializer::checked_identity(identity)
+        .await
+        .map_err(|_| Error::Unavailable)?;
+    let db = identity.database();
+    super::catalog::validate(&db, &expected.1, &expected.2).await?;
+    let tx = tokio::time::timeout(Duration::from_secs(10), db.begin())
+        .await
+        .map_err(|_| Error::Unavailable)?
+        .map_err(|_| Error::Unavailable)?;
+    let outcome = tokio::time::timeout(Duration::from_secs(30), async {
+        tx.execute_unprepared("SET LOCAL idle_in_transaction_session_timeout = '15s'")
+            .await
+            .map_err(|_| Error::Unavailable)?;
+        let mapped = tx
+            .query_one_raw(stmt(
+                "SELECT organization_id FROM pharos_control.tenant_mappings WHERE tenant_id=$1",
+                vec![tenant.as_str().into()],
+            ))
+            .await
+            .map_err(|_| Error::Unavailable)?;
+        let org_now: String = mapped
+            .ok_or(Error::Denied)?
+            .try_get("", "organization_id")
+            .map_err(|_| Error::Unavailable)?;
+        if org_now != org {
+            return Err(Error::Conflict);
+        }
+        let owners = tx
+            .query_one_raw(stmt(
+                "SELECT 1 AS ok FROM pharos_identity.member WHERE \"organizationId\"=$1 AND role IN ('owner','admin') LIMIT 1",
+                vec![org.into()],
+            ))
+            .await
+            .map_err(|_| Error::Unavailable)?;
+        if owners.is_none() {
+            return Err(Error::Denied);
+        }
+        tx.execute_raw(stmt(
+            "INSERT INTO pharos_business.tenant_lifecycle(tenant_id,organization_id,identity_nonce,state) VALUES($1,$2,$3,'ready') ON CONFLICT DO NOTHING",
+            vec![tenant.as_str().into(), org.into(), expected.3.clone().into()],
+        ))
+        .await
+        .map_err(|_| Error::Unavailable)?;
+        let row = tx
+            .query_one_raw(stmt(
+                "SELECT organization_id,identity_nonce,state FROM pharos_business.tenant_lifecycle WHERE tenant_id=$1 FOR UPDATE",
+                vec![tenant.as_str().into()],
+            ))
+            .await
+            .map_err(|_| Error::Unavailable)?
+            .ok_or(Error::Unavailable)?;
+        let actual_org: String = row.try_get("", "organization_id").map_err(|_| Error::Unavailable)?;
+        let nonce: String = row.try_get("", "identity_nonce").map_err(|_| Error::Unavailable)?;
+        let state: String = row.try_get("", "state").map_err(|_| Error::Unavailable)?;
+        if (actual_org.as_str(), nonce.as_str()) != (org, expected.3.as_str()) || state != "ready" {
+            return Err(Error::Conflict);
+        }
+        Ok(())
+    })
+    .await
+    .unwrap_or(Err(Error::Unavailable));
+    match outcome {
+        Ok(()) => {
+            tokio::time::timeout(Duration::from_secs(15), tx.commit())
+                .await
+                .map_err(|_| Error::UnknownCommit)?
+                .map_err(|_| Error::UnknownCommit)?;
+            Ok(())
+        }
+        Err(e) => {
+            if !matches!(
+                tokio::time::timeout(Duration::from_secs(5), tx.rollback()).await,
+                Ok(Ok(()))
+            ) {
+                return Err(Error::Unavailable);
+            }
+            Err(e)
+        }
+    }
+}

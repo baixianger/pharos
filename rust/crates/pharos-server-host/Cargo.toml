@@ -11,6 +11,7 @@ local-invitation-test = ["pharos-server/local-invitation-test"]
 worker = ["pharos-server/superagent", "pharos-server-http/superagent-surface", "dep:rig-core", "dep:rig-reqwest", "dep:reqwest"]
 
 [dependencies]
+rusqlite.workspace = true
 async-trait.workspace = true
 zeroize = "=1.9.1"
 libc = "0.2"
@@ -43,5 +44,4 @@ hex = "0.4"
 reqwest.workspace = true
 tower = { workspace = true, features = ["util"] }
 tempfile = "3"
-rusqlite.workspace = true
 hmac = "0.12"
