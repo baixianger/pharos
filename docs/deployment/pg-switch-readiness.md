@@ -43,7 +43,7 @@ summary: PG Host 的切换就绪清单（2026-12-10）：身份/租户/频道/�
 
 2026-12-10 owner 选择**路线 1：先补齐全部能力，再切换**。按依赖顺序执行：
 
-1. **superagent v3→v4（门禁已打开，2026-12-10）**：v4 DDL（`memory` / `run_plan` / `user_setting`）在真实 PG 18.7 上测量通过——19 表、154 列、90 约束、28 索引，`safe=true`。关键是 catalog 里的两个固定计数（触发器 84、NOT NULL 约束 140）与列级 UPDATE 白名单必须随 v4 一起更新。`init-pg` 已在全新库上验证：manifest 4、19 表、三张新表均存在。**下一步**：v3→v4 离线迁移函数（租约/锁/回滚）与副本库演练。2026-12-10 已写出一版并在一台手工构造的 v3 库上试跑，但它返回拒绝且**没有任何分阶段诊断输出**（连入口处的 trace 都没有），说明失败发生在我假设的步骤之前；代码已回退，避免把未验证的迁移工具留在树里。下一轮先单独验证 `control_connect`/事务开启/锁查询这条前置链，再写迁移主体。
+1. **superagent v3→v4（门禁已打开，2026-12-10）**：v4 DDL（`memory` / `run_plan` / `user_setting`）在真实 PG 18.7 上测量通过——19 表、154 列、90 约束、28 索引，`safe=true`。关键是 catalog 里的两个固定计数（触发器 84、NOT NULL 约束 140）与列级 UPDATE 白名单必须随 v4 一起更新。`init-pg` 已在全新库上验证：manifest 4、19 表、三张新表均存在。**下一步**：v3→v4 离线迁移函数（租约/锁/回滚）与副本库演练。2026-12-10 已写出一版并在一台手工构造的 v3 库上试跑，但它返回拒绝且**没有任何分阶段诊断输出**（连入口处的 trace 都没有），说明失败发生在我假设的步骤之前；代码已回退，避免把未验证的迁移工具留在树里。2026-12-10 追加：用一个临时探针命令验证了前置链——`PgIdentityStore::open`、`checked_identity`、`control_connect`、`begin` 与 advisory lock 全部成功。因此失败发生在迁移事务**体内**（最可能是 `LOCK TABLE … NOWAIT` 或身份绑定查询），而不是连接层。探针已移除，不留在产品里。
 2. **Super Agent 运行面**：`serve-pg` 加载 model profiles；`pharos_agents` 的 SA 身份 provisioning（订阅签发所需）；挂载 `pg_superagent_owner` 与 coordinator human 路由；把 direct/note/settings 的读写补齐到 v4。
 3. **worker/Node 投递**：PG worker（V4）挂载、Node 流与任务执行闭环、grant/attempt/review 的迁移与恢复。
 4. **webhooks / connections / model keys**：各自 schema + 加密（沿用 host secret 派生）+ 投递/刷新/用量。
