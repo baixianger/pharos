@@ -9,7 +9,7 @@ use std::{
 
 fn usage() -> ! {
     eprintln!(
-        "usage: pharos-server-host serve|serve-local DATA_ROOT WEB_ROOT SECRET_FILE LOOPBACK_ADDR [WORKER_CONFIG_FILE]\n       pharos-server-host bootstrap|bootstrap-local NEW_ROOT SECRET_FILE PASSWORD_FILE EMAIL NAME ORG_NAME ORG_SLUG\n       pharos-server-host migrate-pg-identity-v2 PRIVATE_CONFIG_FILE --old-writers-stopped\n       pharos-server-host migrate-pg-business-v9 DATA_ROOT PRIVATE_CONFIG_FILE --old-writers-stopped\n       pharos-server-host restore-local-invitation-backup identity-v2|invitations-v1 BACKUP NEW_OUTPUT\n       pharos-server-host migrate-node-store DATA_ROOT NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host migrate-projects|migrate-collaboration-v3|migrate-collaboration-v4|migrate-collaboration-v5 DATA_ROOT TENANT_ID NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host migrate-coordinator DATA_ROOT TENANT_ID NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host migrate-feedback DATA_ROOT TENANT_ID NEW_BACKUP_FILE PRIVATE_CLASSIFICATIONS_JSON --old-binaries-stopped\n       pharos-server-host migrate-feedback-v2 DATA_ROOT TENANT_ID NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host migrate-native-human-v2 DATA_ROOT TENANT_ID NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host init-invitations DATA_ROOT\n       pharos-server-host init-collaboration|init-agent-registry|init-feedback DATA_ROOT TENANT_ID\n       pharos-server-host init-native-human|init-coordinator|init-directory|init-product-feedback DATA_ROOT TENANT_ID --old-binaries-stopped"
+        "usage: pharos-server-host serve|serve-local DATA_ROOT WEB_ROOT SECRET_FILE LOOPBACK_ADDR [WORKER_CONFIG_FILE]\n       pharos-server-host bootstrap|bootstrap-local NEW_ROOT SECRET_FILE PASSWORD_FILE EMAIL NAME ORG_NAME ORG_SLUG\n       pharos-server-host migrate-pg-identity-v2 PRIVATE_CONFIG_FILE --old-writers-stopped\n       pharos-server-host migrate-pg-business-v9 DATA_ROOT PRIVATE_CONFIG_FILE --old-writers-stopped\n       pharos-server-host init-pg PRIVATE_CONFIG_FILE\n       pharos-server-host restore-local-invitation-backup identity-v2|invitations-v1 BACKUP NEW_OUTPUT\n       pharos-server-host migrate-node-store DATA_ROOT NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host migrate-projects|migrate-collaboration-v3|migrate-collaboration-v4|migrate-collaboration-v5 DATA_ROOT TENANT_ID NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host migrate-coordinator DATA_ROOT TENANT_ID NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host migrate-feedback DATA_ROOT TENANT_ID NEW_BACKUP_FILE PRIVATE_CLASSIFICATIONS_JSON --old-binaries-stopped\n       pharos-server-host migrate-feedback-v2 DATA_ROOT TENANT_ID NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host migrate-native-human-v2 DATA_ROOT TENANT_ID NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host init-invitations DATA_ROOT\n       pharos-server-host init-collaboration|init-agent-registry|init-feedback DATA_ROOT TENANT_ID\n       pharos-server-host init-native-human|init-coordinator|init-directory|init-product-feedback DATA_ROOT TENANT_ID --old-binaries-stopped"
     );
     std::process::exit(2)
 }
@@ -143,6 +143,34 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Err(pharos_server::business::BusinessError::UnknownCommit)=>return Err("Migration outcome unknown; inspect database catalog and version before retry".into()),
                 Err(_)=>return Err("Business migration not confirmed; inspect database catalog and version before retry".into()),
             }
+        }
+        Some("init-pg") => {
+            // Fresh-schema setup only. Every component's measured source gate and
+            // exact catalog check still applies; an existing namespace is never adopted.
+            let config = PathBuf::from(argument(&mut args));
+            if args.next().is_some() { usage(); }
+            let private = read_private(&config, 2)?;
+            let config: serde_json::Value = serde_json::from_str(&private).map_err(|_| "invalid private configuration")?;
+            let app = config.get("app_url").and_then(|v| v.as_str()).ok_or("invalid private configuration")?;
+            let migration = config.get("migration_url").and_then(|v| v.as_str()).ok_or("invalid private configuration")?;
+            let identity = pharos_server::identity::PgIdentityStore::initialize(migration, app).await
+                .map_err(|_| "identity initialization rejected; inspect the target before retrying")?;
+            pharos_server::control::PgControlStore::initialize(migration, &identity).await
+                .map_err(|_| "control initialization rejected; identity exists, inspect before retrying")?;
+            for component in [
+                pharos_server::business::MeasuredComponent::Business,
+                pharos_server::business::MeasuredComponent::Agents,
+                pharos_server::business::MeasuredComponent::SuperAgent,
+            ] {
+                pharos_server::business::initialize_measured_component(&identity, migration, component).await
+                    .map_err(|_| "component initialization rejected; inspect the target before retrying")?;
+            }
+            // Reopen as the application role: proves ACLs and catalog binding, not
+            // just the migration-role transaction that created them.
+            let checked = pharos_server::identity::PgIdentityStore::open(app).await.map_err(|_| "identity reopen rejected")?;
+            pharos_server::control::PgControlStore::open(&checked).await.map_err(|_| "control reopen rejected")?;
+            pharos_server::business::BusinessLedger::open_postgres(&checked).await.map_err(|_| "business reopen rejected")?;
+            println!("PostgreSQL identity, control, business, agents and Super Agent stores initialized and reopened");
         }
         Some("migrate-pg-identity-v2") => {
             let config = PathBuf::from(argument(&mut args));
