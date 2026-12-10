@@ -83,3 +83,18 @@ sudo docker stop pharos-pg && sudo docker rm pharos-pg
 ## 边界
 
 这不是 PG Host。Host 仍拒绝 PostgreSQL 后端（`HostBackend::require_ready` 返回 `MissingCapability`），业务路由仍由 SQLite 的 `TenantAccess` 与 chat store 装配。缺口与里程碑见 `internal/design/2026-12-10_pg-host-lane.md`。
+
+## PG Host 的频道表面（M2）
+
+`serve-pg` 现在挂载：
+
+- `GET/POST /api/v1/tenants/{t}/channels`（列表/创建，写需 Origin + Idempotency-Key）
+- `GET/POST /api/v1/tenants/{t}/channels/{c}/threads`（列表/创建）
+- `GET/POST /api/v1/tenants/{t}/threads/{th}/messages`（Thread 消息）
+- `GET/POST /api/v1/tenants/{t}/channels/{c}/messages`（频道主消息，读/发）
+- `GET /api/v1/tenants/{t}/channels/{c}/members`（活动成员，带 `memberId` 与 `displayName`）
+- `GET/POST /api/v1/tenants/{t}/channels/{c}/tasks` 与 `/tasks/{th}`（任务）
+
+写请求要求单个精确 Origin 与 `Idempotency-Key`；读请求目前只要求会话 cookie，没有 Origin 前置。
+
+实测（2026-12-10，测试服）：建频道 200、列频道 200、成员 200（含 `memberId`/`displayName`）、频道发消息 200、读回 200、建 Thread 200、Thread 消息 200；错误 Origin 403、缺 `Idempotency-Key` 400。重启 `pg-host` 后同一频道与消息仍可读回。证据 `internal/evidence/2026-12-10_pg-provision/pg-channels-vps.json`、`pg-channels-vps-after-restart.json`。

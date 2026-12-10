@@ -1,5 +1,5 @@
 ---
-summary: 2026-12-10：测试服 PostgreSQL 18.7 与五套 store 已就绪，并行 PG Host（M1）已上线并在测试服实测登录与 tenant 列表；产品仍走 SQLite，下一步 M2 频道表面。
+summary: 2026-12-10：并行 PG Host 的 M1（身份/租户）与 M2（频道/线程/消息/成员）已在测试服实测通过；产品仍走 SQLite，下一步 M3 agent 与会话。
 ---
 
 # Handoff — 2026-12-10
@@ -13,16 +13,16 @@ summary: 2026-12-10：测试服 PostgreSQL 18.7 与五套 store 已就绪，并�
 
 ## 本轮完成并验证
 
-1. `pharos-server-host init-pg`：identity v2 / control / business v9 / agents v2 / superagent v3 一次性初始化，app 角色重开验证；本机与测试服各跑通。
-2. `bootstrap-pg`：框架 sign-up → 组织 → 会话绑定的 tenant provision → 注销 → 回读 ready tenant；测试服实测返回 ready。
-3. `serve-pg` + PG tenant bridge：登录、`/api/v1/me`、`/api/v1/tenants` 均按 PG 工作；无 cookie 401。证据 `internal/evidence/2026-12-10_pg-provision/`。
-4. 测试服 PG 实例只回环、独立 compose、scram、secrets 0400；产品 stack 完全未动。
+1. `init-pg`：五套 store 一次性初始化并重开验证；本机与测试服各跑通。
+2. `bootstrap-pg`：sign-up → 组织 → 会话绑定 provision → 注销 → 回读 ready tenant；测试服 ready。
+3. M1：`serve-pg` 挂 PG tenant bridge，登录、`/api/v1/me`、`/api/v1/tenants` 按 PG 工作。
+4. M2：频道创建/列表、频道消息收发、Thread 创建/消息、成员列表（memberId + displayName）在测试服实测通过；错误 Origin 403、缺幂等键 400；重启后读回一致。
+5. 测试服 PG 实例只回环、独立 compose；产品 stack 与 SQLite 数据未动。证据 `internal/evidence/2026-12-10_pg-provision/`。
 
 ## 下一步（PG 车道）
 
-- **M2**：PG 频道表面（channels/threads/messages/members，人类）。`pg_channel_stream` 的读/发已有，缺挂载、建频道与成员列表。
-- 在公开入口前补 Host/Origin 前置中间件（产品 Server 有，PG Host 目前没有）。
-- **M3**：agent/会话、Super Agent、worker/Node 投递的 PG 路径（Node 本地仍 SQLite）。
+- **M3**：agent 与会话（PG agent registry、会话绑定/恢复）、Super Agent 订阅、worker/Node 投递的 PG 路径。Node 本地仍 SQLite。
+- 在公开入口前补 Host/Origin 前置（读请求目前只校验会话）。
 - **M4**：SQLite → PG 数据迁移与切换，保留 SQLite 回滚镜像。
 
 ## 主线其余步骤（不变）
@@ -34,6 +34,7 @@ summary: 2026-12-10：测试服 PostgreSQL 18.7 与五套 store 已就绪，并�
 - PostgreSQL 必须精确 **18.7**（`server_version_num=180007`）；16.x 直接 `UnsupportedSchema`。
 - 本机构建 host：`LIBRARY_PATH=/opt/homebrew/opt/icu4c/lib`；运行再加 `DYLD_LIBRARY_PATH`。
 - `serve-pg` 的 https origin 会下发 `__Secure-` cookie；用纯 HTTP 客户端验证时要手动带上该 cookie。
+- `pharos-server-http` 里任何用到 `pharos-server` 的模块都必须加 `#[cfg(feature = "server-identity")]`，否则 CLI 构建失败（本轮踩过）。
 - Cargo.lock 记录成员依赖，新增 crate 依赖必须同时提交 lock，否则 CI 的 `--locked` 构建失败。
 - 工作区两份 v10/v4 DDL 仍未完成（哈希门禁与实测 catalog），不能用于 provision。
 - macOS CI 的 `pairing_live` 失败是已知 mDNS 环境坑，不是代码回归。
