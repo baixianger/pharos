@@ -98,6 +98,12 @@ sudo docker compose --env-file /dev/null \
 - **不保留原 tenant id**：PG 侧会分配新的 `tenant-…`；后续业务数据迁移按新 id 重写。客户端从 `/api/v1/tenants` 重新获取即可。
 - 实测（2026-12-10，本机 PG18.7）：迁移账号登录 200，`/api/v1/tenants` 返回 `tenant-79ee0435…`。证据 `internal/evidence/2026-12-10_pg-provision/pg-tenant-migration-verify.json`。
 
+## 业务数据迁移（M4 第三步）
+
+- `migrate-sqlite-collaboration PRIVATE_CONFIG SQLITE_ROOT --old-writers-stopped`：把一个租户的 SQLite collaboration 复制进**空**的 ready PG 租户——channels、channel memberships（经 `hosted_actors`/`hosted_roles` 解析出 principal/membership/role）、threads、messages（作者身份、回复链、按频道递增的 commit_cursor）。源库只读打开，先重验 identity/catalog；目标已有频道即拒绝。
+- 不迁移 outbox / receipts / hosted_tasks / grants：任务与投递属于 M3 剩余项，先保持数据一致再补。
+- 本机演练（2026-12-10，PG18.7）：先在合成 SQLite Host 建 1 频道 + 1 线程 + 3 条消息，迁移后计数 1/1/1/3；PG Host 读回频道、线程、频道消息与线程消息全部 200，作者 id 正确。证据 `internal/evidence/2026-12-10_pg-provision/pg-collab-migration-verify.json`。
+
 ## 从开发机连接
 
 ```sh
