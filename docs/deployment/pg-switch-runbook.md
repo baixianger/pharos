@@ -14,7 +14,7 @@ summary: PG 切换的步骤与回滚已备好；但 PG Host 目前只覆盖身�
 
 | 缺口 | 影响 |
 | --- | --- |
-| Web UI 依赖但 PG 未挂载的路由：projects、directory、sessions、settings、webhooks、connections、model keys | 切过去后这些页与能力直接 404/不可用。2026-12-10 试挂 projects/directory 返回 503（其 store 未证明），已回退不挂 |
+| Web UI 依赖但 PG 未挂载的路由：projects、directory、sessions、settings、webhooks、connections、model keys | 切过去后这些页与能力直接 404/不可用。2026-12-10 试挂 projects/directory 返回 503；定位到根因：`directory_pg.rs` / `projects_pg.rs` 引用 `pharos_directory` 与 `pharos_projects` schema，但**仓库里没有这两个 schema 的定义或 initializer**，这两条 PG 路径是未实现的候选代码。已回退不挂 |
 | Super Agent 运行面（订阅之外的 run/inbox/direct/note） | SA 历史 1342 条消息、83 次 run 无 PG store |
 | worker/Node 投递 | 节点执行链未在 PG 上打通 |
 | agent 重登记 + 频道重挂 | token 是哈希不可迁移；需按新身份重新登记 |
