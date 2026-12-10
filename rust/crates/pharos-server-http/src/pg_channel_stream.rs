@@ -9,6 +9,7 @@ fn response(status:StatusCode,value:Value)->Response {(status,[(header::CACHE_CO
 fn error(status:StatusCode,code:&str)->Response {response(status,json!({"error":{"code":code}}))}
 fn failure(e:BusinessError)->Response {match e {BusinessError::Invalid=>error(StatusCode::BAD_REQUEST,"invalidRequest"),BusinessError::Denied=>error(StatusCode::FORBIDDEN,"forbidden"),BusinessError::NotFound=>error(StatusCode::NOT_FOUND,"notFound"),BusinessError::Conflict=>error(StatusCode::CONFLICT,"conflict"),_=>error(StatusCode::SERVICE_UNAVAILABLE,"unavailable")}}
 fn valid_key(s:&str)->bool {!s.is_empty()&&s!="."&&s!=".."&&s.len()<=128&&s.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_'|b'.'|b'~'))}
+fn agent_token(h:&HeaderMap)->Option<&str>{let mut v=h.get_all(header::AUTHORIZATION).iter();match (v.next(),v.next()){(Some(x),None)=>x.to_str().ok().and_then(|s|s.strip_prefix("Bearer ")).filter(|t|t.starts_with("pha1_")),_=>None}}
 fn key(h:&HeaderMap)->Option<&str>{let mut v=h.get_all("idempotency-key").iter();match (v.next(),v.next()){(Some(x),None)=>x.to_str().ok().filter(|s|valid_key(s)),_=>None}}
 fn origin(h:&HeaderMap,allowed:&HashSet<String>)->bool {
     crate::human_client::origin(h, allowed)
@@ -36,12 +37,18 @@ async fn list(State(s):State<Arc<App>>,Path((tenant,ch)):Path<(String,String)>,h
 }
 async fn send(State(s):State<Arc<App>>,Path((tenant,ch)):Path<(String,String)>,h:HeaderMap,body:Body)->Response{
     if !origin(&h,&s.origins){return error(StatusCode::FORBIDDEN,"forbidden")}
-    let scope=match scope(&s,&h,&tenant).await{Ok(x)=>x,Err(e)=>return e};let Some(k)=key(&h).map(str::to_owned) else{return error(StatusCode::BAD_REQUEST,"invalidRequest")};
+    let Some(k)=key(&h).map(str::to_owned) else{return error(StatusCode::BAD_REQUEST,"invalidRequest")};
     if h.get(header::CONTENT_TYPE).and_then(|v|v.to_str().ok()).and_then(|v|v.split(';').next()).map(str::trim)!=Some("application/json"){return error(StatusCode::BAD_REQUEST,"invalidRequest")}
     let bytes=match to_bytes(body,17000).await{Ok(x)=>x,Err(_)=>return error(StatusCode::BAD_REQUEST,"invalidRequest")};
     let data:pharos_api::channel_stream::SendChannelMessage=match serde_json::from_slice(&bytes){Ok(x)=>x,Err(_)=>return error(StatusCode::BAD_REQUEST,"invalidRequest")};
     if !data.target_member_ids.is_empty(){return error(StatusCode::NOT_IMPLEMENTED,"unsupportedOperation")}
     if data.body.trim().is_empty()||data.body.len()>16384{return error(StatusCode::BAD_REQUEST,"invalidRequest")}
+    // A pha1_ bearer is an Agent credential, never a human session.
+    if let Some(token)=agent_token(&h) {
+        let id=match TenantId::parse(&tenant){Ok(id)=>id,Err(_)=>return error(StatusCode::FORBIDDEN,"forbidden")};
+        return match pharos_server::business::pg_agent_channel_send(&s.authority.checked_store(),&id,token,&ch,data.body.trim(),&k).await {Ok(x)=>response(StatusCode::OK,message(x,None)),Err(e)=>failure(e)};
+    }
+    let scope=match scope(&s,&h,&tenant).await{Ok(x)=>x,Err(e)=>return e};
     match scope.pg_channel_reply(&ch,&data.body,&k,data.reply_to_message_id.as_deref()).await{Ok(x)=>{let names=scope.message_author_names(&[x.id.clone()]).await.unwrap_or_default();let name=names.get(&x.id);response(StatusCode::OK,message(x,name))},Err(e)=>failure(e)}
 }
 async fn request(State(s):State<Arc<App>>,Path((tenant,ch,k)):Path<(String,String,String)>,h:HeaderMap)->Response{

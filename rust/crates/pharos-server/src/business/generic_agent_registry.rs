@@ -10,6 +10,14 @@ use crate::tenant_access::MembershipAuthority;
 #[derive(Clone)]
 pub(in crate::business) struct GenericAgentProof { binding:Arc<()>,tenant:String,agent:String,owner:String,member:String,session:Option<String>,digest:Vec<u8>,capability:String }
 pub(in crate::business) struct GenericAgentRegistry { tenant:CheckedTenant,binding:Arc<()> }
+impl GenericAgentProof {
+ pub(in crate::business) fn owner(&self)->&str { &self.owner }
+ pub(in crate::business) fn membership(&self)->&str { &self.member }
+ pub(in crate::business) fn agent(&self)->&str { &self.agent }
+ pub(in crate::business) fn session(&self)->Option<&str> { self.session.as_deref() }
+ pub(in crate::business) fn digest(&self)->&[u8] { &self.digest }
+ pub(in crate::business) fn capability(&self)->&str { &self.capability }
+}
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub struct GenericAgentView { pub id:String,pub name:String,pub owner_principal:String,pub provider:Option<String>,pub session_ref:Option<String>,pub expires_at:i64,pub revoked:bool,pub capabilities:Vec<String> }
 fn agent_task_scope(agent:&str)->String {format!("generic-agent:{}:{}",agent.len(),agent)}
@@ -94,6 +102,36 @@ impl GenericAgentRegistry {
    let pid:i32=row.try_get("","pid").map_err(|_|Error::Unavailable)?;
    entered.send(pid).map_err(|_|Error::Unavailable)?;
    tokio::time::timeout(std::time::Duration::from_secs(5),release).await.map_err(|_|Error::Unavailable)?.map_err(|_|Error::Unavailable)?;
+   Ok(())
+  })
+ }
+ /// Verifies an agent credential, its channel.post capability and its active
+ /// channel membership inside one transaction, then posts as that agent.
+ pub(in crate::business) async fn channel_send(&self,proof:&GenericAgentProof,ch:&str,body:&str,key:&str)->Result<super::channel_stream_domain::ChannelMessage> {
+  if proof.capability()!="channel.post" {return Err(Error::Denied)}
+  let actor=super::channel_stream_domain::AgentActor{agent:proof.agent().to_owned(),owner:proof.owner().to_owned(),membership:proof.membership().to_owned(),session_ref:proof.session().map(str::to_owned)};
+  self.tenant.channel_send_agent_checked(&actor,proof.digest(),ch,body,key).await
+ }
+ /// Owner-session enrollment of one registered agent into a channel.
+ pub(in crate::business) async fn put_channel_membership(&self,actor:&Actor,ch:&str,agent:&str,key:&str)->Result<()> {
+  with_tx!(&self.tenant,tx,{
+   self.tenant.authorize(tx,actor).await?;
+   let owned=tx.query_one_raw(stmt("SELECT 1 FROM pharos_agent_registry.agents WHERE tenant_id=$1 AND agent_id=$2 AND owner_principal=$3 AND owner_membership=$4 AND NOT revoked AND expires_at>clock_timestamp() FOR SHARE",vec![self.tenant.tenant.clone().into(),agent.into(),actor.principal.clone().into(),actor.membership.clone().into()])).await.map_err(|_|Error::Unavailable)?;
+   if owned.is_none(){return Err(Error::Denied)}
+   let channel=tx.query_one_raw(stmt("SELECT 1 FROM pharos_business.channel_members WHERE tenant_id=$1 AND channel_id=$2 AND principal_id=$3 AND membership_id=$4 AND active AND role IN ('owner','reviewer') FOR SHARE",vec![self.tenant.tenant.clone().into(),ch.into(),actor.principal.clone().into(),actor.membership.clone().into()])).await.map_err(|_|Error::Unavailable)?;
+   if channel.is_none(){return Err(Error::Denied)}
+   tx.execute_raw(stmt("INSERT INTO pharos_agent_registry.channel_memberships(tenant_id,channel_id,agent_id,role) VALUES($1,$2,$3,'member') ON CONFLICT(tenant_id,channel_id,agent_id) DO UPDATE SET active=true",vec![self.tenant.tenant.clone().into(),ch.into(),agent.into()])).await.map_err(|_|Error::Unavailable)?;
+   let _=key;
+   Ok(())
+  })
+ }
+ /// Owner-session removal; it only reduces authority.
+ pub(in crate::business) async fn remove_channel_membership(&self,actor:&Actor,ch:&str,agent:&str)->Result<()> {
+  with_tx!(&self.tenant,tx,{
+   self.tenant.authorize(tx,actor).await?;
+   let channel=tx.query_one_raw(stmt("SELECT 1 FROM pharos_business.channel_members WHERE tenant_id=$1 AND channel_id=$2 AND principal_id=$3 AND membership_id=$4 AND active AND role IN ('owner','reviewer') FOR SHARE",vec![self.tenant.tenant.clone().into(),ch.into(),actor.principal.clone().into(),actor.membership.clone().into()])).await.map_err(|_|Error::Unavailable)?;
+   if channel.is_none(){return Err(Error::Denied)}
+   tx.execute_raw(stmt("UPDATE pharos_agent_registry.channel_memberships SET active=false WHERE tenant_id=$1 AND channel_id=$2 AND agent_id=$3",vec![self.tenant.tenant.clone().into(),ch.into(),agent.into()])).await.map_err(|_|Error::Unavailable)?;
    Ok(())
   })
  }

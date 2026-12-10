@@ -3,6 +3,8 @@
 use super::*;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::business) struct AgentActor {pub agent:String,pub owner:String,pub membership:String,pub session_ref:Option<String>}
+#[derive(Clone,Debug)]
 pub(in crate::business) struct ChannelMessage {
     pub id: String, pub channel: String, pub body: String,
     pub kind: String, pub actor: String, pub owner: String,
@@ -55,6 +57,27 @@ impl CheckedTenant {
             let row=tx.query_one_raw(stmt("SELECT message_id,channel_id,body,author_kind,author_actor_id,author_principal,author_session_ref,reply_id,floor(extract(epoch FROM created_at)*1000)::bigint AS created_at_ms FROM pharos_business.messages WHERE tenant_id=$1 AND channel_id=$2 AND message_id=$3 AND thread_id IS NULL",vec![self.tenant.clone().into(),ch.into(),id.into()])).await.map_err(|_|Error::Unavailable)?.ok_or(Error::Unavailable)?;decode(&row)
         })
     }
+    /// Agent posting: the credential, capability and channel membership are all
+    /// rechecked inside this transaction; author fields come from the proof only.
+    pub(in crate::business) async fn channel_send_agent_checked(&self,ag:&AgentActor,digest:&[u8],ch:&str,body:&str,key:&str)->Result<ChannelMessage>{
+        if !valid(ch)||!valid(key)||body.trim().is_empty()||body.len()>16384||digest.len()!=32{return Err(Error::Invalid)}
+        let body=body.trim();
+        with_tx!(self,tx,{
+            let ready=tx.query_one_raw(stmt("SELECT 1 FROM pharos_business.tenant_lifecycle WHERE tenant_id=$1 AND state='ready'",vec![self.tenant.clone().into()])).await.map_err(|_|Error::Unavailable)?;
+            if ready.is_none(){return Err(Error::Denied)}
+            let allowed=tx.query_one_raw(stmt("SELECT 1 FROM pharos_agent_registry.agents a JOIN pharos_agent_registry.capabilities c ON c.tenant_id=a.tenant_id AND c.agent_id=a.agent_id AND c.capability='channel.post' JOIN pharos_agent_registry.channel_memberships m ON m.tenant_id=a.tenant_id AND m.agent_id=a.agent_id AND m.channel_id=$3 JOIN pharos_business.channels ch ON ch.tenant_id=a.tenant_id AND ch.channel_id=$3 AND NOT ch.deleted WHERE a.tenant_id=$1 AND a.agent_id=$2 AND a.token_digest=$4 AND NOT a.revoked AND a.expires_at>clock_timestamp() AND a.owner_principal=$5 AND a.owner_membership=$6 AND m.active FOR SHARE OF a,m",vec![self.tenant.clone().into(),ag.agent.clone().into(),ch.into(),digest.to_vec().into(),ag.owner.clone().into(),ag.membership.clone().into()])).await.map_err(|_|Error::Unavailable)?;
+            if allowed.is_none(){return Err(Error::Denied)}
+            let scope=format!("agent:{}:{}:{ch}",ag.agent.len(),ag.agent);let fp=fingerprint(&["send","",body]);
+            let receipt=Actor{principal:ag.owner.clone(),membership:ag.membership.clone()};
+            let id=if let Some(id)=self.replay(tx,&receipt,"send",&scope,key,&fp).await? {id} else {
+                let cursor=self.reserve_event(tx,ch).await?;let id=uuid::Uuid::new_v4().to_string();
+                tx.execute_raw(stmt("INSERT INTO pharos_business.messages(tenant_id,channel_id,message_id,thread_id,body,author_principal,author_membership,author_kind,author_actor_id,author_session_ref,commit_cursor,reply_id) VALUES($1,$2,$3,NULL,$4,$5,$6,'agent',$7,$8,$9,NULL)",vec![self.tenant.clone().into(),ch.into(),id.clone().into(),body.into(),ag.owner.clone().into(),ag.membership.clone().into(),ag.agent.clone().into(),ag.session_ref.clone().into(),cursor.into()])).await.map_err(|_|Error::Unavailable)?;
+                self.record(tx,&receipt,"send",&scope,key,&fp,&id).await?;self.event_at(tx,&receipt,ch,cursor,"channel_message_posted",&id).await?;id
+            };
+            let row=tx.query_one_raw(stmt("SELECT message_id,channel_id,body,author_kind,author_actor_id,author_principal,author_session_ref,reply_id,floor(extract(epoch FROM created_at)*1000)::bigint AS created_at_ms FROM pharos_business.messages WHERE tenant_id=$1 AND channel_id=$2 AND message_id=$3 AND thread_id IS NULL",vec![self.tenant.clone().into(),ch.into(),id.into()])).await.map_err(|_|Error::Unavailable)?.ok_or(Error::Unavailable)?;decode(&row)
+        })
+    }
+
     /// Recover only the current principal/member's receipt in this exact channel.
     pub(in crate::business) async fn channel_request_checked(&self,a:&Actor,ch:&str,key:&str)->Result<Option<ChannelMessage>> {
         if !valid(ch)||!valid(key){return Err(Error::Invalid)}

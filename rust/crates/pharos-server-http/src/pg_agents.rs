@@ -10,7 +10,8 @@ use axum::{
 use pharos_server::{
     TenantId,
     business::{
-        BusinessError, PgAgentView, pg_agent_list, pg_agent_register, pg_agent_revoke,
+        BusinessError, PgAgentView, pg_agent_channel_membership, pg_agent_list,
+        pg_agent_register, pg_agent_revoke,
     },
     identity::{PgAuthenticatedSession, PgIdentityStore, PgSessionAuthority},
 };
@@ -111,6 +112,10 @@ pub async fn postgres_agents_router(
         .route(
             "/api/v1/tenants/{tenant}/agents/{id}/revoke",
             post(revoke),
+        )
+        .route(
+            "/api/v1/tenants/{tenant}/channels/{channel}/agents/{agent}",
+            axum::routing::put(add_to_channel).delete(remove_from_channel),
         )
         .with_state(Arc::new(App { authority, origins })))
 }
@@ -223,6 +228,59 @@ async fn revoke(
         Err(BusinessError::Denied | BusinessError::NotFound) => {
             error(StatusCode::NOT_FOUND, "notFound")
         }
+        Err(e) => failure(e),
+    }
+}
+
+/// Owner-session enrollment of one registered agent; role is fixed to member.
+async fn add_to_channel(
+    State(s): State<Arc<App>>,
+    Path((tenant, channel, agent)): Path<(String, String, String)>,
+    h: HeaderMap,
+    body: Body,
+) -> Response {
+    if !origin(&h, &s.origins) {
+        return error(StatusCode::FORBIDDEN, "forbidden");
+    }
+    let raw = match to_bytes(body, 4096).await {
+        Ok(v) => v,
+        Err(_) => return error(StatusCode::BAD_REQUEST, "invalidRequest"),
+    };
+    let v: Value = match serde_json::from_slice(&raw) {
+        Ok(v) => v,
+        Err(_) => return error(StatusCode::BAD_REQUEST, "invalidRequest"),
+    };
+    match v.get("role").and_then(Value::as_str) {
+        Some("member") => {}
+        _ => return error(StatusCode::BAD_REQUEST, "invalidRequest"),
+    }
+    let (id, proof) = match proof(&s, &h, &tenant).await {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    match pg_agent_channel_membership(&s.authority.checked_store(), &id, &proof, &channel, &agent, true)
+        .await
+    {
+        Ok(()) => response(StatusCode::OK, json!({"active":true})),
+        Err(e) => failure(e),
+    }
+}
+async fn remove_from_channel(
+    State(s): State<Arc<App>>,
+    Path((tenant, channel, agent)): Path<(String, String, String)>,
+    h: HeaderMap,
+) -> Response {
+    if !origin(&h, &s.origins) {
+        return error(StatusCode::FORBIDDEN, "forbidden");
+    }
+    let (id, proof) = match proof(&s, &h, &tenant).await {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    match pg_agent_channel_membership(&s.authority.checked_store(), &id, &proof, &channel, &agent, false)
+        .await
+    {
+        Ok(()) => response(StatusCode::OK, json!({"active":false})),
         Err(e) => failure(e),
     }
 }

@@ -423,7 +423,20 @@ mod local_effect_tests {
 
 }
 
-/// PG Channel-main DTO. Guest origin is intentionally unavailable in this slice.
+/// Agent posting over the generic agent registry: token, capability, current
+/// channel membership and the business write all resolve inside the transaction.
+pub async fn pg_agent_channel_send(checked:&crate::identity::PgIdentityStore,tenant:&TenantId,token:&str,ch:&str,body:&str,key:&str)->Result<BusinessChannelMessage,BusinessError>{
+    let (registry,proof)=super::store::generic_agent_registry::GenericAgentRegistry::open_agent(checked,tenant,token,"channel.post").await.map_err(|e|match e {super::store::Error::Invalid=>BusinessError::Invalid,super::store::Error::Denied=>BusinessError::Denied,super::store::Error::Conflict=>BusinessError::Conflict,super::store::Error::MissingCapability=>BusinessError::MissingCapability,_=>BusinessError::Unavailable})?;
+    Ok(pg_channel_message(registry.channel_send(&proof,ch,body,key).await.map_err(|e|match e {super::store::Error::Invalid=>BusinessError::Invalid,super::store::Error::Denied=>BusinessError::Denied,super::store::Error::Conflict=>BusinessError::Conflict,super::store::Error::MissingCapability=>BusinessError::MissingCapability,_=>BusinessError::Unavailable})?))
+}
+/// Owner-session channel enrollment for one registered agent.
+pub async fn pg_agent_channel_membership(checked:&crate::identity::PgIdentityStore,tenant:&TenantId,proof:&crate::identity::PgAuthenticatedSession,ch:&str,agent:&str,add:bool)->Result<(),BusinessError>{
+    let (registry,actor)=super::store::generic_agent_registry::GenericAgentRegistry::open_user(checked,tenant,proof).await.map_err(|e|match e {super::store::Error::Invalid=>BusinessError::Invalid,super::store::Error::Denied=>BusinessError::Denied,super::store::Error::Conflict=>BusinessError::Conflict,super::store::Error::MissingCapability=>BusinessError::MissingCapability,_=>BusinessError::Unavailable})?;
+    let key=format!("agent-channel:{}:{}",ch.len(),ch);
+    let out=if add {registry.put_channel_membership(&actor,ch,agent,&key).await}else{registry.remove_channel_membership(&actor,ch,agent).await};
+    out.map_err(|e|match e {super::store::Error::Invalid=>BusinessError::Invalid,super::store::Error::Denied=>BusinessError::Denied,super::store::Error::Conflict=>BusinessError::Conflict,super::store::Error::MissingCapability=>BusinessError::MissingCapability,_=>BusinessError::Unavailable})
+}
+/// Channel-main DTO. Guest origin is intentionally unavailable in this slice.
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub struct BusinessMember {pub principal_id:String,pub membership_id:String,pub role:String,pub display_name:Option<String>}
 #[derive(Clone,Debug,PartialEq,Eq)]
