@@ -30,7 +30,7 @@ summary: PG Host 的切换就绪清单（2026-12-10）：身份/租户/频道/�
 | Worker token 认证、过期 run 清理、按 requestKey 恢复 | `pg-worker-auth-expiry.txt`、`pg-superagent-recovery-vps.json` |
 | 真实模型回合：direct run 完成并返回 assistant 文本 | `pg-worker-live.json`、`pg-worker-live-plain.txt` |
 | 租户 model keys（加密存储/列表/撤销/用量/提供商） | `pg-model-keys-vps.json`、`pg-model-keys-delete.json` |
-| Worker 按租户 key 解密并完成真实回合 | `pg-worker-tenant-key.txt` |
+| Worker 按租户 key 解密并完成真实回合；turns 用量写回 | `pg-worker-tenant-key.txt`、`pg-model-usage.txt` |
 | SPA 与 API 404 分离；`/ready` 覆盖七个 store | 端点盘点 `pg-host-endpoint-sweep.json` |
 | 离线迁移：身份 → 租户 → 频道/成员/线程/消息/任务 | 测试服真实数据演练 `pg-switch-rehearsal-20261210.json`（4 频道/20 线程/30 消息/15 任务逐项一致） |
 

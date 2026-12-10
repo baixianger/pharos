@@ -151,7 +151,7 @@ sudo docker compose --env-file /dev/null \
 - PG profile 现在接受 `modelSecret.kind=tenantKey`：worker 每个 tick 从 `pharos_model_keys` 解密该租户的 key，把明文只交给本次回合的 `ConfiguredModel`，不进入配置文件或日志。
 - profile digest 的 `credentialRef` 记 `{kind:tenantKey,keyId}`：同一 keyId 轮换值不需要重签订阅；换到新 keyId 才需要改 worker 配置并重签。
 - 实测（2026-12-10，测试服）：用 host 级 key 文件创建租户 key `mk_1cd3f302…`（ciphertext 67 字节、active），worker 启动后 `idle`（说明解密成功），订阅重签到 `sa-worker` v4，direct run `e07d32aa…` completed。证据 `pg-worker-tenant-key.txt`。
-- 边界：worker 还没有把 turns/tokens 写进 `pharos_model_keys.usage`；用量统计仍是 0。
+- 用量：worker 每完成一个模型回合就给当前租户当月 `turns` +1（runs/tokens 在 provider 未上报前保持 0）；实测 `turns` 0 → 1。证据 `pg-model-usage.txt`。
 
 ## PG worker 循环（M3 第九步）
 
