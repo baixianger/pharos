@@ -68,7 +68,11 @@ pub async fn router(
     secret: String,
     config: &crate::HostConfig,
     app_url: String,
+    web_root: std::path::PathBuf,
 ) -> Result<Router, Box<dyn std::error::Error + Send + Sync>> {
+    if !web_root.is_absolute() || !web_root.is_dir() || !web_root.join("index.html").is_file() {
+        return Err("absolute existing Web directory with index.html required".into());
+    }
     let identity = PgIdentityStore::open(&app_url)
         .await
         .map_err(|_| "PostgreSQL identity unavailable")?;
@@ -162,8 +166,27 @@ pub async fn router(
         .merge(stream)
         .merge(members)
         .merge(human_requests)
-        .merge(agents);
+        .merge(agents)
+        .route("/api", axum::routing::any(pg_host_api_not_found))
+        .route("/api/{*path}", axum::routing::any(pg_host_api_not_found))
+        .fallback_service(
+            tower_http::services::ServeDir::new(&web_root)
+                .fallback(tower_http::services::ServeFile::new(web_root.join("index.html"))),
+        );
     #[cfg(feature = "worker")]
     let app = app.merge(coordinator_human);
     Ok(app)
+}
+
+/// API paths that no mounted PG route served stay API 404s, never the SPA.
+pub async fn pg_host_api_not_found() -> (
+    StatusCode,
+    [(axum::http::HeaderName, &'static str); 1],
+    axum::Json<serde_json::Value>,
+) {
+    (
+        StatusCode::NOT_FOUND,
+        [(header::CACHE_CONTROL, "no-store")],
+        axum::Json(serde_json::json!({"error":{"code":"notFound"}})),
+    )
 }

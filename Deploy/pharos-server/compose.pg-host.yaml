@@ -13,10 +13,12 @@ services:
       PHAROS_PUBLIC_ORIGIN: ${PHAROS_PG_ORIGIN:?Set PHAROS_PG_ORIGIN to the exact HTTPS origin}
     command:
       - serve-pg
+      - /opt/pharos/web
       - /run/pharos/host-secret
       - 127.0.0.1:18792
       - /run/pharos/host.json
     volumes:
+      - /opt/pharos/web:/opt/pharos/web:ro
       - /srv/pharos/pg/config/host-secret:/run/pharos/host-secret:ro
       - /srv/pharos/pg/config/host.json:/run/pharos/host.json:ro
     tmpfs:
