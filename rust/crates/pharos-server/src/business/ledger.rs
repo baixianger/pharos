@@ -438,7 +438,7 @@ pub async fn pg_agent_channel_membership(checked:&crate::identity::PgIdentitySto
 }
 /// Channel-main DTO. Guest origin is intentionally unavailable in this slice.
 #[derive(Clone,Debug,PartialEq,Eq)]
-pub struct BusinessMember {pub principal_id:String,pub membership_id:String,pub role:String,pub display_name:Option<String>}
+pub struct BusinessMember {pub principal_id:String,pub membership_id:String,pub role:String,pub display_name:Option<String>,pub kind:String,pub actor_id:String}
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub struct BusinessChannelMessage {pub id:String,pub channel_id:String,pub author:BusinessAuthor,pub body:String,pub reply_to_message_id:Option<String>,pub created_at_ms:i64}
 fn pg_channel_message(x:super::store::channel_stream_domain::ChannelMessage)->BusinessChannelMessage {
@@ -449,7 +449,7 @@ impl BusinessScope {
     /// Active channel members with a still-current membership instance.
     pub async fn pg_channel_members(&self,ch:&str)->Result<Vec<BusinessMember>,BusinessError>{
         match &self.inner {
-            Scoped::Postgres{business,..}=>business.list_channel_members(ch).await.map(|rows|rows.into_iter().map(|m|BusinessMember{principal_id:m.principal_id,membership_id:m.membership_id,role:m.role,display_name:m.display_name}).collect()).map_err(BusinessError::from),
+            Scoped::Postgres{business,..}=>business.list_channel_members(ch).await.map(|rows|rows.into_iter().map(|m|BusinessMember{principal_id:m.principal_id,membership_id:m.membership_id,role:m.role,display_name:m.display_name,kind:m.kind,actor_id:m.actor_id}).collect()).map_err(BusinessError::from),
             _=>Err(BusinessError::Unavailable),
         }
     }

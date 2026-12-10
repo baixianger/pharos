@@ -82,17 +82,18 @@ async fn list(
             let members: Vec<Value> = rows
                 .into_iter()
                 .map(|m| {
+                    let agent = m.kind == "agent";
                     let key = ChatActor {
-                        kind: ChatActorKind::User,
-                        actor_id: m.principal_id.clone(),
+                        kind: if agent { ChatActorKind::Agent } else { ChatActorKind::User },
+                        actor_id: m.actor_id.clone(),
                         owner_principal_id: m.principal_id.clone(),
                         membership_instance: m.membership_id,
                         session_ref: None,
                     }
                     .member_key();
                     let mut v = json!({
-                        "kind":"user",
-                        "actorId":m.principal_id,
+                        "kind":if agent {"agent"} else {"user"},
+                        "actorId":m.actor_id,
                         "memberId":key,
                         "ownerPrincipalId":m.principal_id,
                         "sessionRef":Value::Null,

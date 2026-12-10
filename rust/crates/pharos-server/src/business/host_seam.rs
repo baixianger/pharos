@@ -117,7 +117,7 @@ impl HumanBusiness {
     }
     /// Active channel members whose membership instance is still current.
     pub async fn list_channel_members(&self,channel:&str)->Result<Vec<HumanChannelMember>,HumanBusinessError> {
-        Ok(self.tenant.list_channel_members(&self.actor,channel).await?.into_iter().map(|(principal_id,membership_id,role,display_name)|HumanChannelMember{principal_id,membership_id,role,display_name}).collect())
+        Ok(self.tenant.list_channel_members(&self.actor,channel).await?.into_iter().map(|(principal_id,membership_id,role,display_name,kind,actor_id)|HumanChannelMember{principal_id,membership_id,role,display_name,kind,actor_id}).collect())
     }
     pub async fn list_threads(&self,channel:&str)->Result<Vec<HumanThread>,HumanBusinessError> {
         Ok(self.tenant.list_threads(&self.actor,channel).await?.into_iter().map(|(id,channel_id,title,root_message_id)|HumanThread{id,channel_id,title,root_message_id}).collect())
@@ -212,6 +212,8 @@ pub struct HumanChannelMember {
     pub membership_id: String,
     pub role: String,
     pub display_name: Option<String>,
+    pub kind: String,
+    pub actor_id: String,
 }
 /// Exact fields in the existing create-thread response.
 #[derive(Clone, Debug, PartialEq, Eq)]

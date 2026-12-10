@@ -354,14 +354,16 @@ impl CheckedTenant {
         })
     }
     /// Active members whose membership row is still current for this tenant.
-    pub(super) async fn list_channel_members(&self,a:&Actor,ch:&str)->Result<Vec<(String,String,String,Option<String>)>> {
+    /// Active human members plus active enrolled agents; a stale membership
+    /// instance is never projected for either.
+    pub(super) async fn list_channel_members(&self,a:&Actor,ch:&str)->Result<Vec<(String,String,String,Option<String>,String,String)>> {
         if !valid(ch){return Err(Error::Invalid)}
         with_tx!(self,tx,{
             self.authorize(tx,a).await?;
             self.channel(tx,a,ch).await?;
-            let rows=tx.query_all_raw(stmt("SELECT m.principal_id,m.membership_id,m.role,u.name FROM pharos_business.channel_members m JOIN pharos_identity.member i ON i.id=m.membership_id AND i.\"userId\"=m.principal_id AND i.\"organizationId\"=$3 JOIN pharos_identity.\"user\" u ON u.id=m.principal_id WHERE m.tenant_id=$1 AND m.channel_id=$2 AND m.active ORDER BY m.role COLLATE \"C\", m.principal_id COLLATE \"C\"",vec![self.tenant.clone().into(),ch.into(),self.org.clone().into()])).await.map_err(|_|Error::Unavailable)?;
+            let rows=tx.query_all_raw(stmt("SELECT 'user'::text AS kind,m.principal_id,m.membership_id,m.role,u.name,m.principal_id AS actor_id FROM pharos_business.channel_members m JOIN pharos_identity.member i ON i.id=m.membership_id AND i.\"userId\"=m.principal_id AND i.\"organizationId\"=$3 JOIN pharos_identity.\"user\" u ON u.id=m.principal_id WHERE m.tenant_id=$1 AND m.channel_id=$2 AND m.active UNION ALL SELECT 'agent'::text,a.owner_principal,a.owner_membership,cm.role,a.name,a.agent_id AS actor_id FROM pharos_agent_registry.agents a JOIN pharos_agent_registry.channel_memberships cm ON cm.tenant_id=a.tenant_id AND cm.agent_id=a.agent_id WHERE a.tenant_id=$1 AND cm.channel_id=$2 AND cm.active AND NOT a.revoked AND a.expires_at>clock_timestamp() ORDER BY 5, 2",vec![self.tenant.clone().into(),ch.into(),self.org.clone().into()])).await.map_err(|_|Error::Unavailable)?;
             let mut out=Vec::with_capacity(rows.len());
-            for r in rows {out.push((r.try_get("","principal_id").map_err(|_|Error::Unavailable)?,r.try_get("","membership_id").map_err(|_|Error::Unavailable)?,r.try_get("","role").map_err(|_|Error::Unavailable)?,r.try_get("","name").ok()));}
+            for r in rows {out.push((r.try_get("","principal_id").map_err(|_|Error::Unavailable)?,r.try_get("","membership_id").map_err(|_|Error::Unavailable)?,r.try_get("","role").map_err(|_|Error::Unavailable)?,r.try_get("","name").ok(),r.try_get("","kind").map_err(|_|Error::Unavailable)?,r.try_get("","actor_id").map_err(|_|Error::Unavailable)?));}
             Ok(out)
         })
     }
