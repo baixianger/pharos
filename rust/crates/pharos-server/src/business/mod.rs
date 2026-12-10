@@ -67,6 +67,12 @@ mod tenant_provision;
 
 pub(crate) mod generic_human_catalog;
 pub mod collaboration_migration;
+mod superagent_migration;
+pub use superagent_migration::migrate_v3_to_v4 as migrate_superagent_v3_offline_raw;
+/// Public wrapper so the raw store error type stays private.
+pub async fn migrate_superagent_v3_offline(checked:&crate::identity::PgIdentityStore,migration_url:&str)->Result<(),BusinessError>{
+    migrate_superagent_v3_offline_raw(checked,migration_url).await.map_err(|e|match e {store::Error::Invalid=>BusinessError::Invalid,store::Error::Denied=>BusinessError::Denied,store::Error::Conflict=>BusinessError::Conflict,store::Error::UnknownCommit=>BusinessError::UnknownCommit,store::Error::MissingCapability=>BusinessError::MissingCapability,store::Error::Unavailable=>BusinessError::Unavailable})
+}
 pub use collaboration_migration::CollaborationMigrationReport;
 /// Public wrapper so the raw store error type stays private.
 pub async fn migrate_collaboration_into_tenant(checked:&crate::identity::PgIdentityStore,tenant:&crate::TenantId,sqlite_root:&std::path::Path)->Result<CollaborationMigrationReport,BusinessError>{
@@ -281,3 +287,9 @@ mod receipt_owner_fullchain;
 pub(crate) mod generic_agent_catalog;
 
 pub mod files_memory;
+
+/// Quote a validated application role identifier for grant text.
+pub(crate) fn quoted_role(role:&str)->Result<String,store::Error>{
+    if role.is_empty()||role.len()>63||!role.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_'){return Err(store::Error::Invalid)}
+    Ok(format!("\"{role}\""))
+}
