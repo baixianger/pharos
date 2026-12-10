@@ -543,7 +543,7 @@ fn agent_component_measured()->bool { crate::business::measured_pg::agent() }
 
 fn superagent_component_measured()->bool { crate::business::measured_pg::superagent() }
 
-fn human_component_measured()->bool { false }
+fn human_component_measured()->bool { crate::business::measured_pg::human() }
 
 fn node_v2_component_measured()->bool { crate::business::measured_pg::node() }
 

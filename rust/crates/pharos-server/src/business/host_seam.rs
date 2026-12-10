@@ -296,9 +296,12 @@ impl HumanBusiness {
     }
 }
 
-// Human's independent production release fence remains closed pending exact PG18 measurement.
+// The `pharos_human` sources are measured; each operation still validates the
+// live catalog and manifest on the checked pool before trusting a row.
 #[cfg(feature="superagent")]
-fn coordinator_human_catalog_measured()->Result<(),HumanBusinessError>{Err(HumanBusinessError::MissingCapability)}
+fn coordinator_human_catalog_measured()->Result<(),HumanBusinessError>{
+    if super::measured_pg::human(){Ok(())}else{Err(HumanBusinessError::MissingCapability)}
+}
 #[cfg(feature="superagent")]
 impl HumanBusiness {
     async fn coordinator_human_binding(&self)->Result<(String,String,String,String),HumanBusinessError>{

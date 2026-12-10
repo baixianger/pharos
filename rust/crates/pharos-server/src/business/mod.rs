@@ -130,7 +130,7 @@ pub(crate) mod measured_pg;
 /// Explicit per-component offline initialization on the checked identity pool.
 /// Never accepts DDL or an arbitrary component name.
 #[derive(Clone, Copy)]
-pub enum MeasuredComponent { Business, Agents, SuperAgent }
+pub enum MeasuredComponent { Business, Agents, SuperAgent, Human }
 /// Offline provisioning of a Super Agent identity: one credential and one
 /// channel binding in pharos_agents, owned by the tenant's owner member.
 /// The returned token is shown once and never stored in clear text.
@@ -278,7 +278,7 @@ pub async fn ready_tenants(checked:&crate::identity::PgIdentityStore,principal:&
 }
 pub async fn initialize_measured_component(checked:&crate::identity::PgIdentityStore,migration_url:&str,component:MeasuredComponent)->Result<(),crate::control::ControlError>{
     use crate::control::initializer::{initialize,ComponentKind,MigrationCredential};
-    let kind=match component {MeasuredComponent::Business=>ComponentKind::Business,MeasuredComponent::Agents=>ComponentKind::Agents,MeasuredComponent::SuperAgent=>ComponentKind::SuperAgent};
+    let kind=match component {MeasuredComponent::Business=>ComponentKind::Business,MeasuredComponent::Agents=>ComponentKind::Agents,MeasuredComponent::SuperAgent=>ComponentKind::SuperAgent,MeasuredComponent::Human=>ComponentKind::Human};
     initialize(kind,checked,MigrationCredential(migration_url)).await
 }
 /// Fixed diagnostic classes: no backend error, SQL, URL, or credential is exposed.
