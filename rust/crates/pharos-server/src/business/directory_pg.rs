@@ -20,7 +20,7 @@ fn freshness(last:Option<i64>,now:i64)->&'static str {match last {None=>"unknown
 // been measured independently; replacing it requires a reviewed source change.
 
 async fn directory_catalog_measured_gate(identity:&PgIdentityStore)->Result<()> {
- if !super::directory_catalog::PHYSICAL_EXPECTATION_REVIEWED{return Err(Error::MissingCapability)}
+ if !crate::business::measured_pg::directory(){return Err(Error::MissingCapability)}
  let id=crate::control::initializer::checked_identity(identity).await.map_err(|_|Error::Unavailable)?;
  super::directory_catalog::validate(&identity.database(),&id.0,&id.3,&id.1,&id.2).await
 }
