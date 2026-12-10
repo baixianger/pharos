@@ -22,7 +22,7 @@ superagent：v4 schema（memory/run_plan/user_setting）catalog 已测量（19 �
 
 ## 本轮新增
 
-- `provision-sa-agent PRIVATE_CONFIG TENANT CHANNEL MODEL`：在 `pharos_agents` 建一条凭证（32 字节 token 哈希、一次性 `pha1_`）与一条 active binding（owner 成员、revision 1）。本机 PG18.7 实测行正确；**尚未部署到测试服**（下轮随镜像发布）。
+- `provision-sa-agent PRIVATE_CONFIG TENANT CHANNEL MODEL`：在 `pharos_agents` 建一条凭证（32 字节 token 哈希、一次性 `pha1_`）与一条 active binding（owner 成员、revision 1）。**已部署并在测试服执行**（镜像 `76d3a45b…`）：agent `3e19342f…`、owner `o1FVbQuS…`、频道 `e5a1d384…`、`test-model`、revision 1、active。
 
 ## 下一步（按序）
 
