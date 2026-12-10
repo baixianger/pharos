@@ -258,7 +258,13 @@ impl CheckedTenant {
                 let body:String=row.try_get("","body").map_err(|_|Error::Unavailable)?;
                 let assistant:Option<String>=row.try_get("","assistant").map_err(|_|Error::Unavailable)?;
                 messages.push(super::DirectChatMessage{id:format!("{run}:user"),run_id:run.clone(),role:"user".into(),body});
-                if let Some(body)=assistant { messages.push(super::DirectChatMessage{id:format!("{run}:assistant"),run_id:run,role:"assistant".into(),body}); }
+                if let Some(raw)=assistant {
+                    // model_turns stores the rig envelope; the owner reads the
+                    // explicit answer text only, never reasoning or metadata.
+                    if let Ok(body)=crate::superagent::rig_adapter::visible_text(&raw) {
+                        messages.push(super::DirectChatMessage{id:format!("{run}:assistant"),run_id:run,role:"assistant".into(),body});
+                    }
+                }
             }
             Ok(super::DirectChatPage{messages,cursor:if full{boundary}else{None}})
         })
