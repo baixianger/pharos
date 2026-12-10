@@ -71,6 +71,14 @@ sudo docker compose --env-file /dev/null \
 - PG Host 挂载 `POST/GET /api/v1/tenants/{t}/channels/{c}/threads/{th}/human-requests` 与 `/channels/{c}/human-requests[/{id}/decisions]`。
 - 实测（2026-12-10，测试服）：创建 200、列表 200、决策 200（revision 1，answer.optionId）。证据 `internal/evidence/2026-12-10_pg-provision/pg-human-vps.json`。
 
+## Agent 注册（M3 第二步）
+
+- `pharos_agent_registry` 的物理 catalog 也已在真实 PG18.7 上测量并与仓库参考逐项相等，门禁改为源码哈希。
+- `init-pg` 一并创建；已有库用 `init-pg-component PRIVATE_CONFIG generic-agent` 补建。
+- PG Host 挂载：`GET/POST /api/v1/tenants/{t}/agents`、`POST /api/v1/tenants/{t}/agents/{id}/revoke`（写请求需 Origin；创建返回一次性 `pha1_` token，之后不再返回）。
+- 实测（2026-12-10，测试服）：创建 201（token 前缀 `pha1_`）、列表 200、撤销 200，列表回读 `revoked:true`；错误 Origin 403。证据 `internal/evidence/2026-12-10_pg-provision/pg-agents-vps.json`。
+- 边界：agent 现在能**被登记和撤销**，但还不能以 agent 身份发消息——PG 业务层仍只接受人类 actor，`channel_members` 也按 identity membership 约束。
+
 ## 从开发机连接
 
 ```sh
