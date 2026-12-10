@@ -30,7 +30,7 @@ summary: 2026-12-10：M1–M3 前三步已在测试服实测通过；M4 已在�
 
 - **M4 切前清单**：agents 重登记 + 频道重挂；grants/attempts/reviews/outbox/receipt 重建；SA/webhook/连接器/模型密钥四项取舍；然后停旧 writers → 切流量 → 保留 SQLite 回滚。
 - **切换硬缺口（未完成）**：PG Host 目前只挂载身份/租户/频道/线程/消息/成员/任务/人机请求/agent 注册，Web UI 依赖的 projects、directory、sessions、settings、webhooks、connections、model keys 与 Super Agent 运行面都还没有 PG 路由；在补齐或明确降级前不做真实切换。完整步骤与回滚见 [PG 切换 Runbook](deployment/pg-switch-runbook.md)。
-- `serve-pg` 现在也服务 SPA（参数为 `WEB_ROOT SECRET LOOPBACK_ADDR PRIVATE_PG_CONFIG`）；`/api` 未命中仍是 JSON 404，不会落回 SPA。
+- `serve-pg` 现在也服务 SPA（参数为 `WEB_ROOT SECRET LOOPBACK_ADDR PRIVATE_PG_CONFIG`；Web 目录在镜像内 `/opt/pharos/web`）；`/api` 未命中仍是 JSON 404。测试服已按新签名部署，`/` 与 `/ready` 均 200。
 - `init-pg` 现在也建 `pharos_nodes` 与 `pharos_projects`（`init-pg-component nodes|projects` 可补建）。directory 仍无 schema/initializer。
 - 部署新镜像前，若要用 projects 页面，先对目标库执行 `init-pg-component <config> projects`；否则该页 503（host 本身能启动）。
 - 测试服演练：需要一个新的空 PG 库（现有 `pharos` 库已有合成 owner），并停掉旧 writers 再迁。

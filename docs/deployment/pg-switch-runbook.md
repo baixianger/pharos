@@ -38,7 +38,7 @@ sudo docker run --rm --network host -v /srv/pharos/data/data:/src:ro -v /srv/pha
 ```
 
 5. **核对**：`channels / threads / messages / tasks` 与 SQLite 底数一致（2026-12-10 演练为 4 / 20 / 30 / 15）。
-6. **切流量**：把产品 compose 的 server 命令换成 `serve-pg /opt/pharos/web /run/pharos/secret 127.0.0.1:18791 /run/pharos/pg.json`（origin 仍 `https://pharos.constpi.com`），Caddy 不动。
+6. **切流量**：把产品 compose 的 server 命令换成 `serve-pg /opt/pharos/web /run/pharos/secret 127.0.0.1:18791 /run/pharos/pg.json`（Web 目录在镜像内，origin 仍 `https://pharos.constpi.com`），Caddy 不动。
 7. **验收**：`/ready` 200；真实账号登录（**需 owner 本人**，代理没有密码）；打开频道/消息/任务；确认 `author_kind=agent` 的历史消息仍在。
 8. **回滚**：恢复 SQLite 镜像与命令，数据目录未动即可原样回退；PG 数据保留供下次演练。
 
