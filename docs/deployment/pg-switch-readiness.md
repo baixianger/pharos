@@ -43,7 +43,7 @@ summary: PG Host 的切换就绪清单（2026-12-10）：身份/租户/频道/�
 
 2026-12-10 owner 选择**路线 1：先补齐全部能力，再切换**。按依赖顺序执行：
 
-1. **superagent v3→v4（进行中，2026-12-10）**：v4 DDL（`memory` / `run_plan` / `user_setting`）已在真实 PG 18.7 上建出并测量：19 张表、154 列、90 约束、28 索引；但 SAFETY（最小 ACL 形状）为 false——新表的授权要按列收窄后才能作为门禁。测量产物在 `internal/evidence/2026-12-10_pg-provision/superagent-actual-v4.json`；schema 改动尚未提交，避免与仍按 v3 校验的 initializer 冲突。下一步（已试两轮）：授权形状已按 v3 的规则对齐（表级 SELECT/INSERT、新表列级 UPDATE），并扩展了 CATALOG 与 SAFETY 两处列白名单；实测各显式 ACL 子条件均为 0（无表级 UPDATE/DELETE、无越权列授权、无多余角色/过程/触发器），但 `safe` 仍为 false——失败点在 CATALOG 里那个复合 safety CTE 的剩余子查询（嫌疑是索引/opclass 或 schema 条款）。需逐项拆该 CTE 后再改，代码保持可编译。
+1. **superagent v3→v4（门禁已打开，2026-12-10）**：v4 DDL（`memory` / `run_plan` / `user_setting`）在真实 PG 18.7 上测量通过——19 表、154 列、90 约束、28 索引，`safe=true`。关键是 catalog 里的两个固定计数（触发器 84、NOT NULL 约束 140）与列级 UPDATE 白名单必须随 v4 一起更新。`init-pg` 已在全新库上验证：manifest 4、19 表、三张新表均存在。**仍未做**：v3→v4 离线迁移函数（租约/锁/回滚）与在副本库演练。
 2. **Super Agent 运行面**：`serve-pg` 加载 model profiles；`pharos_agents` 的 SA 身份 provisioning（订阅签发所需）；挂载 `pg_superagent_owner` 与 coordinator human 路由；把 direct/note/settings 的读写补齐到 v4。
 3. **worker/Node 投递**：PG worker（V4）挂载、Node 流与任务执行闭环、grant/attempt/review 的迁移与恢复。
 4. **webhooks / connections / model keys**：各自 schema + 加密（沿用 host secret 派生）+ 投递/刷新/用量。
