@@ -11,6 +11,7 @@ pub struct CollaborationMigrationReport {
     pub members: u64,
     pub threads: u64,
     pub messages: u64,
+    pub tasks: u64,
 }
 
 /// Copy one tenant's SQLite collaboration store into an empty PostgreSQL tenant.
@@ -103,8 +104,9 @@ async fn copy_all(
     let members = copy_members(tx, tenant, src).await.map_err(|e| { if std::env::var_os("PHAROS_MIGRATE_TRACE").is_some() { eprintln!("members failed: {e:?}"); } e })?;
     let threads = copy_threads(tx, tenant, src).await.map_err(|e| { if std::env::var_os("PHAROS_MIGRATE_TRACE").is_some() { eprintln!("threads failed: {e:?}"); } e })?;
     let messages = copy_messages(tx, tenant, src).await.map_err(|e| { if std::env::var_os("PHAROS_MIGRATE_TRACE").is_some() { eprintln!("messages failed: {e:?}"); } e })?;
-    if std::env::var_os("PHAROS_MIGRATE_TRACE").is_some() { eprintln!("copied channels={channels} members={members} threads={threads} messages={messages}"); }
-    Ok(CollaborationMigrationReport { channels, members, threads, messages })
+    let tasks = copy_tasks(tx, tenant, src).await.map_err(|e| { if std::env::var_os("PHAROS_MIGRATE_TRACE").is_some() { eprintln!("tasks failed: {e:?}"); } e })?;
+    if std::env::var_os("PHAROS_MIGRATE_TRACE").is_some() { eprintln!("copied channels={channels} members={members} threads={threads} messages={messages} tasks={tasks}"); }
+    Ok(CollaborationMigrationReport { channels, members, threads, messages, tasks })
 }
 
 async fn copy_channels(tx: &better_auth::seaorm::sea_orm::DatabaseTransaction, tenant: &TenantId, src: &Connection) -> Result<u64> {
@@ -231,6 +233,45 @@ async fn copy_messages(tx: &better_auth::seaorm::sea_orm::DatabaseTransaction, t
             (ts.ok_or(Error::Invalid)? as i64).into(),
             cursor.into(),
         ])).await.map_err(|e| { if std::env::var_os("PHAROS_MIGRATE_TRACE").is_some() { eprintln!("message insert failed: {e:?}"); } Error::Unavailable })?;
+        count += 1;
+    }
+    Ok(count)
+}
+
+async fn copy_tasks(tx: &better_auth::seaorm::sea_orm::DatabaseTransaction, tenant: &TenantId, src: &Connection) -> Result<u64> {
+    let mut s = src.prepare("SELECT thread_id,channel_id,objective,state,revision,result,review_policy FROM hosted_tasks ORDER BY channel_id,thread_id").map_err(|_| Error::Unavailable)?;
+    let rows: Vec<_> = s
+        .query_map([], |r| Ok((text(r, 0)?, text(r, 1)?, text(r, 2)?, text(r, 3)?, r.get::<_, i64>(4)?, text(r, 5)?, text(r, 6)?)))
+        .map_err(|_| Error::Unavailable)?
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(|_| Error::Unavailable)?;
+    let allowed = ["ready","queued","running","awaiting_review","completed","failed","cancel_requested","cancelled","uncertain"];
+    let mut count = 0u64;
+    let mut last_channel: Option<String> = None;
+    let mut cursor = 0i64;
+    for (thread, channel, objective, state, revision, result, policy) in rows {
+        let channel = channel.ok_or(Error::Invalid)?;
+        if last_channel.as_deref() != Some(channel.as_str()) {
+            last_channel = Some(channel.clone());
+            cursor = 0;
+        }
+        cursor += 1;
+        let state = state.ok_or(Error::Invalid)?;
+        if !allowed.contains(&state.as_str()) { return Err(Error::Invalid); }
+        let policy = match policy.as_deref() { Some("required") => "required", Some("none") => "none", _ => return Err(Error::Invalid) };
+        let sql = "INSERT INTO pharos_business.tasks(tenant_id,channel_id,thread_id,objective,state,revision,result,review_policy,created_cursor) \
+                   VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)";
+        tx.execute_raw(Statement::from_sql_and_values(DbBackend::Postgres, sql, vec![
+            tenant.as_str().into(),
+            channel.into(),
+            thread.ok_or(Error::Invalid)?.into(),
+            objective.ok_or(Error::Invalid)?.into(),
+            state.into(),
+            revision.into(),
+            result.map(Into::into).unwrap_or_else(|| better_auth::seaorm::sea_orm::Value::String(None)),
+            policy.into(),
+            cursor.into(),
+        ])).await.map_err(|e| { if std::env::var_os("PHAROS_MIGRATE_TRACE").is_some() { eprintln!("task insert failed: {e:?}"); } Error::Unavailable })?;
         count += 1;
     }
     Ok(count)

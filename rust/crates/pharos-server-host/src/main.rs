@@ -276,7 +276,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .map_err(|_| "collaboration migration rejected; target tenant must be empty")?;
             println!("{}", serde_json::json!({
                 "tenant":mapping.tenant_id.as_str(),"channels":report.channels,
-                "members":report.members,"threads":report.threads,"messages":report.messages
+                "members":report.members,"threads":report.threads,"messages":report.messages,"tasks":report.tasks
             }));
         }
         Some("migrate-pg-identity-v2") => {
