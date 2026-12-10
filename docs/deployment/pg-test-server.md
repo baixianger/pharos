@@ -64,6 +64,13 @@ sudo docker compose --env-file /dev/null \
 - 实测（2026-12-10）：`/health`、`/ready` 均 200；用 owner 密码登录 200（`__Secure-better-auth.session_token`）；`/api/v1/me` 返回 PG 身份；`/api/v1/tenants` 返回 `tenant-e8a10f8e…`；无 cookie 401。证据 `internal/evidence/2026-12-10_pg-provision/pg-host-verify-vps.json`、`pg-host-vps-container.txt`。
 - 回滚：`sudo docker compose ... stop pg-host` 后 `rm -f`；PG 数据与产品 stack 不受影响。
 
+## 人机请求（M3 第一步）
+
+- `pharos_human_thread`（generic human）此前被 `cfg!(test)` 关闭。已在真实 PostgreSQL 18.7 上测量其物理 catalog，结果与仓库内的 `generic_human_catalog_v1.json` **逐字节语义相等**，门禁改为按源码哈希校验。
+- `init-pg` 现在一并创建该 schema；已有库用 `pharos-server-host init-pg-component PRIVATE_CONFIG generic-human` 补建（仍拒绝已存在的 namespace）。
+- PG Host 挂载 `POST/GET /api/v1/tenants/{t}/channels/{c}/threads/{th}/human-requests` 与 `/channels/{c}/human-requests[/{id}/decisions]`。
+- 实测（2026-12-10，测试服）：创建 200、列表 200、决策 200（revision 1，answer.optionId）。证据 `internal/evidence/2026-12-10_pg-provision/pg-human-vps.json`。
+
 ## 从开发机连接
 
 ```sh

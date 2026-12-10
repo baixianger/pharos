@@ -1,5 +1,5 @@
 ---
-summary: 2026-12-10：并行 PG Host 的 M1（身份/租户）与 M2（频道/线程/消息/成员）已在测试服实测通过；产品仍走 SQLite，下一步 M3 agent 与会话。
+summary: 2026-12-10：PG Host 的 M1（身份/租户）、M2（频道/线程/消息/成员）、M3 第一步（人机请求）均已在测试服实测通过；产品仍走 SQLite，下一步 agent 与会话。
 ---
 
 # Handoff — 2026-12-10
@@ -17,11 +17,14 @@ summary: 2026-12-10：并行 PG Host 的 M1（身份/租户）与 M2（频道/�
 2. `bootstrap-pg`：sign-up → 组织 → 会话绑定 provision → 注销 → 回读 ready tenant；测试服 ready。
 3. M1：`serve-pg` 挂 PG tenant bridge，登录、`/api/v1/me`、`/api/v1/tenants` 按 PG 工作。
 4. M2：频道创建/列表、频道消息收发、Thread 创建/消息、成员列表（memberId + displayName）在测试服实测通过；错误 Origin 403、缺幂等键 400；重启后读回一致。
+5. M3 第一步：在真实 PG18.7 上测量 generic human catalog 并与仓库参考比对相等，门禁改为源码哈希；测试服人机请求创建/列表/决策全部 200。
 5. 测试服 PG 实例只回环、独立 compose；产品 stack 与 SQLite 数据未动。证据 `internal/evidence/2026-12-10_pg-provision/`。
 
 ## 下一步（PG 车道）
 
-- **M3**：agent 与会话（PG agent registry、会话绑定/恢复）、Super Agent 订阅、worker/Node 投递的 PG 路径。Node 本地仍 SQLite。
+- **M3 续**：agent 与会话（PG agent registry、会话绑定/恢复）、Super Agent 订阅、worker/Node 投递的 PG 路径。Node 本地仍 SQLite。
+- 需要新 schema/授权模型：agent 目前只能出现在消息作者字段，不能作为 `channel_members`（该表按 identity membership 约束）；做人机同频道前要先定这一点。
+- `pg_superagent_owner` 需要 Host 的 model profile 注册表，而 `serve-pg` 还没加载 worker 配置。
 - 在公开入口前补 Host/Origin 前置（读请求目前只校验会话）。
 - **M4**：SQLite → PG 数据迁移与切换，保留 SQLite 回滚镜像。
 
