@@ -41,7 +41,8 @@ summary: 2026-12-10 收尾：PG Host 的 Super Agent 表面（direct/run/inbox/s
 25. 会话恢复原语：`GET /nodes/me/sessions` 用节点 token 返回自己发布过的 session（含 projectRef/频道），无 token 401；心跳后 presence 变 `recent`。证据 `pg-node-session-recovery.txt`。
 26. 回归冒烟与剩余拆解：SA run completed、turns 1→2、节点 session 3 条；host 回归 79 通过、2 个失败仅因 `PHAROS_SYNTHETIC_NODE_BINARY` 未设置。剩余四块的依赖与切片写在 `internal/design/2026-12-10_pg-remaining.md`。
 27. Node 命令流第 1 片：`/nodes/me/stream` WebSocket 已挂载，Bearer+tenant+Origin 校验，Hello(v2) → Welcome(30s heartbeat)，坏 token 握手 401，服务端记录 connected/disconnected。证据 `pg-node-stream-slice1.txt`。
-28. 在线 hub：认证连接注册到进程内 hub，owner `GET /nodes/online` 返回在线 node id；连接前/后/断开三态实测正确。下一片是 dispatch/receipt/grant。证据 `pg-node-stream-online.txt`。
+28. 在线 hub：认证连接注册到进程内 hub，owner `GET /nodes/online` 返回在线 node id；连接前/后/断开三态实测正确。证据 `pg-node-stream-online.txt`。
+29. 服务器→节点帧投递：hub 保留每连接 sender；owner ping 端点在线返回 `{"sent":1}`、节点收到 `{"type":"ping"}`，断开后 `{"sent":0}`。下一片是把 `node_effect_intent` 的 queued 任务转成 Dispatch 并处理 receipt。证据 `pg-node-stream-ping.txt`。
 
 ## 下一步（按序）
 
