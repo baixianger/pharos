@@ -131,6 +131,14 @@ sudo docker compose --env-file /dev/null \
 - 实测（2026-12-10，测试服）：登录 200；PUT 204；重复 PUT 409 `conflict`；未知 profile 403；缺 Origin 403；带 `Bearer pha1_` 401；DELETE 204，重复 DELETE 204（幂等）。DB 行 `state=revoked`，`maxSteps=3`、`maxTools=1`、`budgetMs=60000`、`configRevision=1`。证据 `internal/evidence/2026-12-10_pg-provision/pg-superagent-owner-vps.json`、`pg-superagent-subscription-db.txt`。
 - 边界：只签发/撤销订阅。SA 的 run/inbox/direct/note/settings 表面与 PG worker 循环仍未挂载。
 
+## 租户 model keys（M3 第十步）
+
+- 新组件 `pharos_model_keys`：`manifest`、`keys`、`usage`、`plans` 四张表；`init-pg` 与 `init-pg-component … model-keys` 可创建，`/ready` 也检查它的 manifest。
+- 路由：`GET/POST /api/v1/tenants/{t}/model-keys`、`DELETE …/model-keys/{id}`、`GET …/model-usage`、`GET /api/v1/model-providers`；写请求要单 Origin，创建/列表/撤销要求 owner/admin。
+- 密钥用 AES-256-GCM 加密，AAD 带后端域标签（PG 与 SQLite 的密文不可互换）；撤销时把 ciphertext 覆盖为空，不留隐藏密文；每租户最多 10 个 active key。
+- 实测（2026-12-10，测试服）：创建 201、列表 200、usage 200（free/2026-12）、providers 200、缺 Origin 403、非法 provider 400、agent bearer 401；DB 里 nonce 12 字节、ciphertext 38 字节且不等于明文；撤销 204 后 ciphertext 长度 0、revoked=true。证据 `pg-model-keys-vps.json`、`pg-model-keys-delete.json`。
+- 边界：worker 目前仍用 host 级文件密钥 `/run/sa/opencode-key`，还没有按租户 key 取密钥；tenant-key 的 worker 路径是后续步骤。
+
 ## PG worker 循环（M3 第九步）
 
 - `serve-pg` 为每个 worker binding 启动一个循环：先解析 `agentSecret` 与 `modelSecret`，两者都可用才打开 `PgSuperAgentService` 并调用 `pg_run_ready_once`；任一缺失只记录一次状态、不取 run，避免把频道锁在 `active_run`。任务进入 Host 生命周期，随 `worker_cancelled` 退出并被 drain。
@@ -138,7 +146,8 @@ sudo docker compose --env-file /dev/null \
 - 实测（2026-12-10）：上线后日志 `pg worker loop started…`；下一轮 `pg worker: authenticated…`（token 文件有效）；随后 `model credential unavailable`。轮询多个周期后 run `f40a00c3…` 从 `ready` 被过期清理为 `expired`（`steps=0`、`active_run=none`、`model_turns=0`）。证据 `pg-worker-loop-failclosed.txt`、`pg-worker-auth-expiry.txt`。
 - 过期清理：循环在每次 tick 用 agent proof 调 `expire_ready`，清掉超过 deadline 的 `ready` run；没有模型密钥时它仍会工作，避免陈旧 run 永久可认领。
 - 恢复：`GET /api/v1/tenants/{t}/channels/{c}/superagent/requests/{requestKey}` 从 `source_intent` 找回第一次提交的 run。实测：发送 202 → request/run 均 `accepted`；70 秒后 run 与 request 均 `failed`；未知 key 404；agent bearer 401。证据 `pg-superagent-recovery-vps.json`。
-- 注意：没有模型凭据时，direct send 的 run 会在 `budgetMs`（测试绑定 60 秒）后被过期清理，UI 显示 failed；这是当前 fail-closed 的预期表现。
+- 注意：没有模型凭据时，direct send 的 run 会在 `budgetMs`（测试绑定 60 秒）后被过期清理，UI 显示 failed；这是当前 fail-closed 的预期表现。拿到 key 之后不再走这条路径。
+- 真实模型回合（2026-12-10）：host 级 opencode-go key 以 0400 文件 `/srv/pharos/pg/sa/opencode-key` 挂载，`worker.json` 的 model 为 `glm-5.3-flash`、modelSecret 为该文件；重新签发 `sa-worker` v2（profile id 不变、digest 更新）。发送 direct 后 run `accepted → running → completed`（约 9 秒），`steps=1`、`model_turns=1`，assistant 文本落库并经 `/messages` 返回（只返回可见答案，不含 rig envelope）。证据 `pg-worker-live.json`、`pg-worker-live-logs.txt`、`pg-worker-live-plain.txt`。
 - 边界：模型凭据就绪前不会消费任何 run；产品 worker 的 `tenantKey`（`mk_…`）仍被 PG profile 路径拒绝，需要 host 级 env/file 密钥或 PG model keys。
 
 ## Super Agent token 私有交付（worker 前置）
