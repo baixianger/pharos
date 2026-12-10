@@ -169,8 +169,9 @@ sudo docker compose --env-file /dev/null \
 - `pharos_human`（coordinator-origin 人机请求的 store）此前被 `human_component_measured() == false` 永久关闭；现在改为按源码哈希校验（`human_schema.sql` / `human_catalog.rs` / `human_catalog_v1.json`，并同步 `control/initializer.rs` 的 `initializer()` 哈希）。
 - `init-pg` 现在一并创建它；已有库用 `init-pg-component PRIVATE_CONFIG human` 补建（仍拒绝已存在的 namespace）。
 - 实测（2026-12-10，测试服真实 PG18.7）：`init-pg-component … human` 成功（manifest 1、5 张表、app 角色 `pharos_pg_app`），重复执行被拒绝；`GET /api/v1/tenants/{t}/channels/{c}/superagent-human-requests` 用 owner 会话返回 200 `{"requests":[]}`，无 cookie / agent bearer 均 401。
-- 边界：目前没有 coordinator-origin 的人机请求；view/decide 的写入路径尚未有真实数据验证；每次操作仍会在事务内校验 live catalog 与 manifest。
-- 实测门禁（2026-12-10）：让 direct run 的模型调用 `request_human_input`，工具参数合法，但 worker 报 `run tick failed`，`pharos_human.requests` 仍为 0。根因是 `authorize_persisted_run()` 对带 source 的 run 直接返回 `MissingCapability`——目前只有 webhook 来源的 run 能创建 coordinator 请求；direct/channel_main 的 admission 尚未实现。卡住的 run 已手工置为 expired 并释放频道，随后健康 run 正常完成。证据 `pg-coordinator-human-fence.txt`。
+- 端到端实测（2026-12-10，镜像 `212edb0f…`）：direct run 的模型调用 `request_human_input`，run `accepted → running → waiting → running → completed`；列表看到 `sourceKind=coordinator` 的请求（revision 1），`view` 200、`decisions` 200；DB 里 request `decided/revision 2`、decision 1 条、outbox `request_created` + `decision_recorded`；助手回复 “Yes — the PG coordinator probe is approved.”。证据 `pg-coordinator-human-live.json`、`pg-coordinator-human-e2e.txt`。
+- direct 直接工具也已打通：同一镜像下 `create_thread` 工具 `terminal`、`run_thread` 绑定到新线程、business thread “PG bound thread” open。关键契约：`direct_consent` 必须写 `consentId` 和 `version`（写成 `consentVersion` 会静默 Denied）。
+- 早期用 direct run 探针时确实撞过 `authorize_persisted_run()` 的无条件 source 拒绝；已改为 `authorize_checked_run()`，direct/channel_main 的 source admission 与 consent 校验都会执行。
 - 证据 `internal/evidence/2026-12-10_pg-provision/pg-coordinator-human-init.txt`、`pg-coordinator-human-vps.json`。
 
 ## Super Agent 直接对话（M3 第六步）

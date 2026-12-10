@@ -28,8 +28,8 @@ summary: 2026-12-10 收尾：PG Host 已跑通真实模型回合（direct run co
 12. 租户 model keys：新组件 `pharos_model_keys`（4 表）与 CRUD/usage/providers 路由，AES-GCM + 后端域 AAD，撤销覆盖 ciphertext；创建 201、列表 200、撤销 204、缺 Origin 403、非法 provider 400、agent bearer 401，DB 密文 ≠ 明文。证据 `pg-model-keys-vps.json`、`pg-model-keys-delete.json`。
 13. 真实模型回合：用 owner 授权的 host 级 opencode-go key（0400 文件）与 `glm-5.3-flash`，重新签发 `sa-worker` v2；direct run `accepted → running → completed`（约 9 秒），assistant 文本落库并经 `/messages` 返回。证据 `pg-worker-live.json`、`pg-worker-live-logs.txt`、`pg-worker-live-plain.txt`。
 14. assistant 显示修正：`model_turns.assistant` 是 rig envelope，读取时只提取可见文本，不再把 JSON 直接展示给 owner。
-15. coordinator 探针的边界：direct run 的 `request_human_input` 被 `authorize_persisted_run()` 以 `MissingCapability` 拒绝（只支持 webhook 来源的 run）；卡住的 run 已置 expired、释放频道，随后健康 run 正常完成。要做 coordinator 的 view/decide，必须先有 webhook-origin run（第 4 项 webhooks admission）。证据 `pg-coordinator-human-fence.txt`。
-16. 同一条门禁也意味着 **direct run 目前不能执行任何固定工具**（`check_fixed_tool_consent` 对非 webhook 来源返回 `MissingCapability`）：create_thread/create_task/publish_message/reply_channel_message 和 request_human_input 都会失败。direct 的工具执行需要基于 `source_consent`/`source_intent` 的 admission 实现，或先走 webhook 来源。
+15. coordinator human 端到端：direct run 调 `request_human_input` → run `waiting` → owner 列表/view/decide → run `completed`，助手回复 “Yes — the PG coordinator probe is approved.”。DB 里 request `decided/revision 2`、decision + outbox 两条事件齐全。证据 `pg-coordinator-human-live.json`、`pg-coordinator-human-e2e.txt`。
+16. direct 固定工具：`create_thread` 实测 `terminal`、`run_thread` 绑定新线程、business thread open；`request_human_input` 同样通过。修复点有两个：`authorize_persisted_run()` 的对 source 拒绝改为 `authorize_checked_run()`（`4e5b270b`），以及 `direct_consent` 的版本键必须是 `version`（`94de19bf`）。
 
 ## 下一步（按序）
 
