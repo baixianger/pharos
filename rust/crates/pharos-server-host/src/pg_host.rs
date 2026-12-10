@@ -82,6 +82,7 @@ pub async fn router(
     BusinessLedger::open_postgres(&identity)
         .await
         .map_err(|_| "PostgreSQL business unavailable")?;
+    let model_key = pharos_server::model_keys_store::ModelKeyEncryptionKey::derive_from_host_secret(&secret);
     let authority = PgSessionAuthority::new(crate::auth_config(secret, config), &identity)
         .await
         .map_err(|_| "PostgreSQL session authority unavailable")?;
@@ -214,6 +215,31 @@ pub async fn router(
         )
         .await
         .map_err(|_| "PostgreSQL Super Agent inventory unavailable")?;
+    let model_keys = Arc::new(
+        pharos_server::model_keys_pg::PgModelKeysStore::open(&identity, model_key)
+            .await
+            .map_err(|_| "PostgreSQL model keys unavailable; initialize the model-keys component")?,
+    );
+    #[cfg(feature = "worker")]
+    let model_providers: Vec<pharos_server_http::pg_model_keys_manage::ProviderView> =
+        crate::worker::MODEL_PROVIDERS
+            .iter()
+            .map(|p| pharos_server_http::pg_model_keys_manage::ProviderView {
+                name: p.name.to_owned(),
+                endpoint: p.endpoint.to_owned(),
+            })
+            .collect();
+    #[cfg(not(feature = "worker"))]
+    let model_providers: Vec<pharos_server_http::pg_model_keys_manage::ProviderView> = Vec::new();
+    let model_keys_router =
+        pharos_server_http::pg_model_keys_manage::postgres_model_keys_router(
+            authority.clone(),
+            model_keys,
+            origins.clone(),
+            model_providers,
+        )
+        .await
+        .map_err(|_| "PostgreSQL model keys surface unavailable")?;
     let ready_identity = identity.clone();
     let app = Router::new()
         .route(
@@ -251,6 +277,7 @@ pub async fn router(
         .merge(superagent_settings)
         .merge(superagent_direct)
         .merge(superagent_list)
+        .merge(model_keys_router)
         .route("/api", axum::routing::any(pg_host_api_not_found))
         .route("/api/{*path}", axum::routing::any(pg_host_api_not_found))
         .fallback_service(

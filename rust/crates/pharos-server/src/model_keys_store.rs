@@ -190,6 +190,12 @@ impl ModelKeyEncryptionKey {
     /// A single SHA-256 is not a password KDF: pass a high-entropy host secret
     /// (for example a random 32-byte value from the credential registry), never
     /// a human-chosen passphrase.
+    /// The PostgreSQL store encrypts with the same 32-byte key but a distinct
+    /// AAD, so a ciphertext cannot be moved between the two backends.
+    pub(crate) fn bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+
     pub fn derive_from_host_secret(host_secret: &str) -> Self {
         let mut hasher = Sha256::new();
         hasher.update(b"pharos-tenant-model-key-v1\0");
@@ -208,6 +214,9 @@ impl fmt::Debug for ModelKeyEncryptionKey {
 /// A decrypted tenant key. `Debug` is redacted so logging a load result cannot
 /// print the secret; read it deliberately with [`TenantModelKey::expose`].
 pub struct TenantModelKey(Zeroizing<String>);
+impl TenantModelKey {
+    pub(crate) fn from_secret(secret: String) -> Self { Self(Zeroizing::new(secret)) }
+}
 
 impl TenantModelKey {
     pub fn expose(&self) -> &str {

@@ -33,6 +33,7 @@ pub mod identity;
 pub mod maintenance;
 #[cfg(feature = "identity")]
 pub mod model_keys_store;
+pub mod model_keys_pg;
 #[cfg(feature = "identity")]
 pub mod connections_store;
 #[cfg(feature = "identity")]

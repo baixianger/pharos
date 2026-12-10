@@ -152,6 +152,7 @@ pub(crate) enum ComponentKind {
     GenericAgentRegistry,
     Projects,
     Directory,
+    ModelKeys,
 }
 /// Borrowed only while the explicit initialization future is active.
 pub(crate) struct MigrationCredential<'a>(pub(crate) &'a str);
@@ -301,6 +302,7 @@ async fn initialize_component(
             ComponentKind::GenericAgentRegistry => "SELECT pg_catalog.pg_try_advisory_xact_lock(1346914633, 10) AS value",
             ComponentKind::Projects => "SELECT pg_catalog.pg_try_advisory_xact_lock(1346914633, 11) AS value",
             ComponentKind::Directory => "SELECT pg_catalog.pg_try_advisory_xact_lock(1346914633, 12) AS value",
+            ComponentKind::ModelKeys => "SELECT pg_catalog.pg_try_advisory_xact_lock(1346914633, 13) AS value",
         };
         if !tx.query_one_raw(stmt(lock_sql,vec![])).await.map_err(|_| E::Unavailable)?.ok_or(E::Unavailable)?.try_get::<bool>("", "value").map_err(|_| E::Unavailable)? { return Err(E::Unavailable); }
         if identity(&tx).await? != app_id || current_role(&tx).await? != app_id.1 { return Err(E::UnsupportedSchema); }
@@ -497,6 +499,20 @@ async fn initialize_component(
         mark_phase!("catalog");
         crate::nodes::pg_node::catalog::validate(&tx,&app_id.1,&app_id.2,&app_id.0,&app_id.3).await.map_err(|_| E::UnsupportedSchema)?;
           }
+          ComponentKind::ModelKeys => {
+        if !model_keys_component_measured() {return Err(E::Unavailable)}
+        let exists=tx.query_one_raw(stmt("SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname='pharos_model_keys') AS value",vec![])).await.map_err(|_|E::Unavailable)?.ok_or(E::Unavailable)?.try_get::<bool>("","value").map_err(|_|E::Unavailable)?;
+        if exists{return Err(E::AlreadyInitialized)}
+        exec(&tx,include_str!("../business/model_keys_schema.sql")).await?;
+        tx.execute_raw(stmt("INSERT INTO pharos_model_keys.manifest(format_version,identity_nonce,identity_database,owner_role,app_role) VALUES(1,$1::text::uuid,$2,$3,$4)",vec![app_id.3.clone().into(),app_id.0.clone().into(),app_id.1.clone().into(),app_id.2.clone().into()])).await.map_err(|_|E::Unavailable)?;
+        let role=quoted(&app_id.2);
+        exec(&tx,&format!("GRANT USAGE ON SCHEMA pharos_model_keys TO {role}")).await?;
+        exec(&tx,&format!("GRANT SELECT ON pharos_model_keys.manifest TO {role}")).await?;
+        exec(&tx,&format!("GRANT SELECT, INSERT ON pharos_model_keys.keys, pharos_model_keys.usage, pharos_model_keys.plans TO {role}")).await?;
+        exec(&tx,&format!("GRANT UPDATE(revoked_at,ciphertext) ON pharos_model_keys.keys TO {role}")).await?;
+        exec(&tx,&format!("GRANT UPDATE(runs,turns,input_tokens,output_tokens) ON pharos_model_keys.usage TO {role}")).await?;
+        exec(&tx,&format!("GRANT UPDATE(plan,updated_at) ON pharos_model_keys.plans TO {role}")).await?;
+          }
           ComponentKind::Projects => {
         if !crate::business::measured_pg::projects() {return Err(E::Unavailable)}
         let exists=tx.query_one_raw(stmt("SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname='pharos_projects') AS value",vec![])).await.map_err(|_|E::Unavailable)?.ok_or(E::Unavailable)?.try_get::<bool>("","value").map_err(|_|E::Unavailable)?;
@@ -548,6 +564,8 @@ fn human_component_measured()->bool { crate::business::measured_pg::human() }
 fn node_v2_component_measured()->bool { crate::business::measured_pg::node() }
 
 fn generic_human_component_measured()->bool { crate::business::measured_pg::generic_human() }
+
+fn model_keys_component_measured()->bool { crate::business::measured_pg::model_keys() }
 
 fn business_v8_measured()->bool { crate::business::measured_pg::business() }
 

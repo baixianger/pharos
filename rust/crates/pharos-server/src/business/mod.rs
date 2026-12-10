@@ -133,7 +133,7 @@ pub(crate) mod measured_pg;
 /// Explicit per-component offline initialization on the checked identity pool.
 /// Never accepts DDL or an arbitrary component name.
 #[derive(Clone, Copy)]
-pub enum MeasuredComponent { Business, Agents, SuperAgent, Human }
+pub enum MeasuredComponent { Business, Agents, SuperAgent, Human, ModelKeys }
 /// Offline provisioning of a Super Agent identity: one credential and one
 /// channel binding in pharos_agents, owned by the tenant's owner member.
 /// The returned token is shown once and never stored in clear text.
@@ -188,6 +188,7 @@ pub async fn host_readiness(checked:&crate::identity::PgIdentityStore)->Vec<(&'s
         ("projects","pharos_projects.projects"),
         ("human","pharos_human_thread.requests"),
         ("superagent","pharos_superagent.manifest"),
+        ("model_keys","pharos_model_keys.manifest"),
     ] {
         let sql=format!("SELECT to_regclass('{relation}') IS NOT NULL AS value");
         let ok=db.query_one_raw(better_auth::seaorm::sea_orm::Statement::from_string(better_auth::seaorm::sea_orm::DbBackend::Postgres,sql)).await.ok().flatten().and_then(|r|r.try_get::<bool>("","value").ok()).unwrap_or(false);
@@ -281,7 +282,7 @@ pub async fn ready_tenants(checked:&crate::identity::PgIdentityStore,principal:&
 }
 pub async fn initialize_measured_component(checked:&crate::identity::PgIdentityStore,migration_url:&str,component:MeasuredComponent)->Result<(),crate::control::ControlError>{
     use crate::control::initializer::{initialize,ComponentKind,MigrationCredential};
-    let kind=match component {MeasuredComponent::Business=>ComponentKind::Business,MeasuredComponent::Agents=>ComponentKind::Agents,MeasuredComponent::SuperAgent=>ComponentKind::SuperAgent,MeasuredComponent::Human=>ComponentKind::Human};
+    let kind=match component {MeasuredComponent::Business=>ComponentKind::Business,MeasuredComponent::Agents=>ComponentKind::Agents,MeasuredComponent::SuperAgent=>ComponentKind::SuperAgent,MeasuredComponent::Human=>ComponentKind::Human,MeasuredComponent::ModelKeys=>ComponentKind::ModelKeys};
     initialize(kind,checked,MigrationCredential(migration_url)).await
 }
 /// Fixed diagnostic classes: no backend error, SQL, URL, or credential is exposed.
