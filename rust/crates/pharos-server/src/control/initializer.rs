@@ -506,7 +506,7 @@ fn human_component_measured()->bool { false }
 
 fn node_v2_component_measured()->bool { crate::business::measured_pg::node() }
 
-fn generic_human_component_measured()->bool { cfg!(test) }
+fn generic_human_component_measured()->bool { crate::business::measured_pg::generic_human() }
 
 fn business_v8_measured()->bool { crate::business::measured_pg::business() }
 

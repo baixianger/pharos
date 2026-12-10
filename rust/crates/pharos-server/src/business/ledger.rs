@@ -426,6 +426,7 @@ mod local_effect_tests {
 /// PG Channel-main DTO. Guest origin is intentionally unavailable in this slice.
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub struct BusinessMember {pub principal_id:String,pub membership_id:String,pub role:String,pub display_name:Option<String>}
+#[derive(Clone,Debug,PartialEq,Eq)]
 pub struct BusinessChannelMessage {pub id:String,pub channel_id:String,pub author:BusinessAuthor,pub body:String,pub reply_to_message_id:Option<String>,pub created_at_ms:i64}
 fn pg_channel_message(x:super::store::channel_stream_domain::ChannelMessage)->BusinessChannelMessage {
     BusinessChannelMessage{id:x.id,channel_id:x.channel,body:x.body,reply_to_message_id:x.reply,created_at_ms:x.created_at_ms,author:BusinessAuthor{kind:if x.kind=="human"{"user".into()}else{"agent".into()},actor_id:x.actor,owner_principal_id:x.owner,session_ref:x.session,origin:"local".into(),home_tenant_id:None}}

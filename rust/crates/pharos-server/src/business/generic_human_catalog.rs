@@ -125,3 +125,31 @@ mod tests {
         let mut changed=baseline.clone();changed["constraints"].as_array_mut().unwrap().pop();assert_ne!(changed,baseline);
     }
 }
+
+/// Test-only physical measurement on a disposable PG18.7 store.
+/// Prints the catalog JSON; it is compared with the committed reference by hand.
+#[cfg(test)]
+mod measure {
+    use super::*;
+    use better_auth::seaorm::sea_orm::{DbBackend, Statement};
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "requires a fresh disposable PG18 store and a private config file"]
+    async fn print_physical_catalog() {
+        let path = std::path::PathBuf::from(std::env::var_os("PHAROS_PG_HUMAN_CONFIG").unwrap());
+        let raw = std::fs::read_to_string(&path).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        let app = v["app_url"].as_str().unwrap().to_owned();
+        let migration = v["migration_url"].as_str().unwrap().to_owned();
+        let identity = crate::identity::PgIdentityStore::open(&app).await.unwrap();
+        if let Err(e) = crate::business::initialize_generic_human(&identity, &migration).await {
+            println!("PHASE={} ERR={e:?} (continuing: store may already be initialized)", crate::control::initializer::last_init_phase());
+        }
+        let (_, owner, app_role, _) = crate::control::initializer::checked_identity(&identity)
+            .await
+            .unwrap();
+        let q = Statement::from_sql_and_values(DbBackend::Postgres, CATALOG, [owner.into(), app_role.into()]);
+        let row = identity.database().query_one_raw(q).await.unwrap().unwrap();
+        let value: String = row.try_get("", "value").unwrap();
+        println!("CATALOG_JSON={value}");
+    }
+}

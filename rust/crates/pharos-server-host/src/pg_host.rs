@@ -104,8 +104,22 @@ pub async fn router(
     )
     .await
     .map_err(|_| "PostgreSQL channel members unavailable")?;
+    let human_requests = pharos_server_http::pg_human_requests::postgres_human_requests_router(
+        authority.clone(),
+        origins.clone(),
+    )
+    .await
+    .map_err(|_| "PostgreSQL human requests unavailable")?;
+    #[cfg(feature = "worker")]
+    let coordinator_human =
+        pharos_server_http::pg_coordinator_human::postgres_coordinator_human_router(
+            authority.clone(),
+            origins.clone(),
+        )
+        .await
+        .map_err(|_| "PostgreSQL coordinator human requests unavailable")?;
     let ready_identity = identity.clone();
-    Ok(Router::new()
+    let app = Router::new()
         .route(
             "/health",
             get(|| async { ([(header::CACHE_CONTROL, "no-store")], "ok") }),
@@ -140,5 +154,9 @@ pub async fn router(
         .merge(server_identity_router(bridge))
         .merge(writes)
         .merge(stream)
-        .merge(members))
+        .merge(members)
+        .merge(human_requests);
+    #[cfg(feature = "worker")]
+    let app = app.merge(coordinator_human);
+    Ok(app)
 }

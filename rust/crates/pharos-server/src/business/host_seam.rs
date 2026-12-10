@@ -236,7 +236,7 @@ impl HumanBusiness {
 
 // Temporary release fence: replace only with an independently measured exact
 // generic-human catalog/ACL/manifest validator. Never treat a flag as proof.
-fn generic_human_catalog_measured() -> Result<(),HumanBusinessError> { if cfg!(test) { Ok(()) } else { Err(HumanBusinessError::MissingCapability) } }
+fn generic_human_catalog_measured() -> Result<(),HumanBusinessError> { if crate::business::measured_pg::generic_human() { Ok(()) } else { Err(HumanBusinessError::MissingCapability) } }
 impl HumanBusiness {
     pub(crate) async fn generic_human_create(&self,ch:&str,thread:&str,key:&str,spec:&crate::human_requests::Spec)->Result<crate::human_requests::Request,HumanBusinessError>{
         generic_human_catalog_measured()?;let id=crate::control::initializer::checked_identity(&self.identity).await.map_err(|_|HumanBusinessError::Unavailable)?;Ok(self.tenant.generic_human_create(&self.actor,&id,ch,thread,key,spec).await?)
