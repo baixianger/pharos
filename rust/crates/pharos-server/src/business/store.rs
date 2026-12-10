@@ -176,6 +176,35 @@ impl CheckedTenant {
             Ok(percent)
         })
     }
+    /// Issue or revise a channel worker grant. The grant binds one published
+    /// directory session to one active node credential; the channel owner is the
+    /// only human allowed to issue it.
+    pub(super) async fn issue_worker_grant(&self,a:&Actor,channel:&str,grant:&str,node:&str,session:&str,project:Option<&str>,expires_ms:i64,revision:i64)->Result<bool> {
+        if ![channel,grant,node,session].iter().all(|v|valid(v))||project.is_some_and(|p|!valid(p))||revision<=0||expires_ms<=0{return Err(Error::Invalid)}
+        with_tx!(self,tx,{
+            self.authorize(tx,a).await?;
+            self.channel(tx,a,channel).await?;
+            let role:String=tx.query_one_raw(stmt("SELECT role FROM pharos_business.channel_members WHERE tenant_id=$1 AND channel_id=$2 AND principal_id=$3 AND membership_id=$4 AND active FOR SHARE",vec![self.tenant.clone().into(),channel.into(),a.principal.clone().into(),a.membership.clone().into()])).await.map_err(|_|Error::Unavailable)?.ok_or(Error::Denied)?.try_get("","role").map_err(|_|Error::Unavailable)?;
+            if !role.split(',').map(str::trim).any(|r|r=="owner"){return Err(Error::Denied)}
+            let node_ok=tx.query_one_raw(stmt("SELECT 1 AS ok FROM pharos_nodes.credentials WHERE tenant_id=$1 AND node_id=$2 AND NOT revoked AND expires_at>clock_timestamp() FOR SHARE",vec![self.tenant.clone().into(),node.into()])).await.map_err(|_|Error::Unavailable)?;
+            if node_ok.is_none(){return Err(Error::Denied)}
+            let session_ok=tx.query_one_raw(stmt("SELECT 1 AS ok FROM pharos_directory.sessions WHERE tenant=$1 AND node_id=$2 AND session_ref=$3 FOR SHARE",vec![self.tenant.clone().into(),node.into(),session.into()])).await.map_err(|_|Error::Unavailable)?;
+            if session_ok.is_none(){return Err(Error::Invalid)}
+            if let Some(project)=project {
+                let found=tx.query_one_raw(stmt("SELECT project_id FROM pharos_projects.projects WHERE tenant=$1 AND project_id=$2",vec![self.tenant.clone().into(),project.into()])).await.map_err(|_|Error::Unavailable)?;
+                if found.is_none(){return Err(Error::Invalid)}
+            }
+            let changed=tx.execute_raw(stmt("INSERT INTO pharos_business.worker_grants(tenant_id,channel_id,grant_id,node_id,owner_principal,owner_membership,session_ref,project_ref,expires_at,revision,enabled) VALUES($1,$2,$3,$4,$5,$6,$7,$8,to_timestamp($9::double precision/1000.0),$10,true) ON CONFLICT(tenant_id,channel_id,grant_id) DO UPDATE SET node_id=excluded.node_id,owner_principal=excluded.owner_principal,owner_membership=excluded.owner_membership,session_ref=excluded.session_ref,project_ref=excluded.project_ref,expires_at=excluded.expires_at,revision=excluded.revision,enabled=true WHERE pharos_business.worker_grants.revision < excluded.revision",vec![self.tenant.clone().into(),channel.into(),grant.into(),node.into(),a.principal.clone().into(),a.membership.clone().into(),session.into(),project.map(str::to_owned).into(),expires_ms.into(),revision.into()])).await.map_err(|_|Error::Unavailable)?.rows_affected();
+            if changed==1{return Ok(true)}
+            let existing=tx.query_one_raw(stmt("SELECT node_id,session_ref,project_ref,revision,enabled FROM pharos_business.worker_grants WHERE tenant_id=$1 AND channel_id=$2 AND grant_id=$3 FOR SHARE",vec![self.tenant.clone().into(),channel.into(),grant.into()])).await.map_err(|_|Error::Unavailable)?.ok_or(Error::Unavailable)?;
+            let same_node:String=existing.try_get("","node_id").map_err(|_|Error::Unavailable)?;
+            let same_session:String=existing.try_get("","session_ref").map_err(|_|Error::Unavailable)?;
+            let same_project:Option<String>=existing.try_get("","project_ref").map_err(|_|Error::Unavailable)?;
+            let same_revision:i64=existing.try_get("","revision").map_err(|_|Error::Unavailable)?;
+            let enabled:bool=existing.try_get("","enabled").map_err(|_|Error::Unavailable)?;
+            if same_node==node&&same_session==session&&same_project.as_deref()==project&&same_revision==revision&&enabled{Ok(false)}else{Err(Error::Conflict)}
+        })
+    }
     /// Direct conversation entry on the v4 direct tables. The request key is the
     /// `source_intent` identity, so a retry with the same body returns the first
     /// run and a changed body conflicts. Consent and intent rows are inserted in
