@@ -36,7 +36,7 @@ summary: 2026-12-10 收尾：PG Host 的 Super Agent 表面（direct/run/inbox/s
 20. Node 注册入口：`pg_nodes_router` 已挂到 PG Host（challenge/enrollment/status/peers/revoke）；owner challenge 200、缺 Origin 403、agent bearer 401、伪造 enrollment 400、`GET /nodes` 200 空。证据 `pg-node-enrollment.json`。
 21. 真实 Node enrollment：已用原生 HTTP + Ed25519 打通（owner 登录 → challenge → proof canonical bytes → 签名 → enrollments 200），节点 `ed25519:119d6d46…`、device 文件 `/srv/pharos/pg/node-test/device.json`（0600）；presence 200、session `pg-test-session` 发布 200，owner 的 `/nodes` 与 `/sessions` 可见。证据 `pg-node-enrollment-live.txt`。CLI 的 base==origin/交互式限制仍在，但 HTTP 路径可用。
 22. 配置泄露与轮换：`/srv/pharos/pg/config/*.json` 的 `app_url`/`migration_url` 内嵌角色密码，排查时误打印到会话；**已轮换** `pharos_pg_app`/`pharos_pg_migrator`、重写 5 个配置 JSON 并重建 pg-host（`/ready` 200、worker authenticated、psql `SELECT 1` 通过）。证据 `pg-password-rotation.txt`。
-23. Node session 的 projectRef 仍被硬门禁：`directory_pg.rs` 的 `projects_catalog_measured_gate()` 返回 `MissingCapability`，带 projectRef 的发布 503；不带 projectRef 正常。下一轮要么测量 projects catalog 打开门禁，要么明确 session 不带 project。
+23. projectRef session 已打通：`directory_pg` 门禁改为 `measured_pg::projects()`；创建项目 201、projectRef session 发布 200、owner 列表可见、attach 200。修复了一个 ACL 坑：`SELECT … FOR SHARE` 需要 projects 的 UPDATE 权限，app 角色没有，改成普通 SELECT。证据 `pg-project-session.txt`。
 
 ## 下一步（按序）
 

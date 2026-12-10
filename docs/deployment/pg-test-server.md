@@ -157,7 +157,9 @@ sudo docker compose --env-file /dev/null \
 
 - 真实 enrollment（2026-12-10）：绕过 CLI 的 origin 限制，用原生 HTTP + Ed25519 完成——owner 登录 → challenge → 构造 `EnrollmentProof`（canonical bytes 按协议）→ 签名 → `POST /nodes/enrollments` 200，得到 `ed25519:119d6d46…` 与一次性 `phn1_` token；device/node 身份保存在 `/srv/pharos/pg/node-test/`（0600）。
 - 目录发布：`PUT /nodes/me/presence` 200（presence=recent）；`PUT /nodes/me/sessions/pg-test-session` 200，owner 的 `/nodes` 与 `/sessions` 都能看到该节点和 session（含频道 e5a1d384…）。
-- 边界：带 `projectRef` 的 session 发布返回 503——`directory_pg.rs` 的 `projects_catalog_measured_gate()` 仍是硬编码 `MissingCapability`；不带 projectRef 的 session 正常。CLI 的 `node connect` 首次 enrollment 仍受 base==origin 与交互式 TTY 限制，但 HTTP 路径已验证。证据 `pg-node-enrollment-live.txt`。
+- projectRef session（2026-12-10）：`directory_pg` 的硬门禁改为与项目 CRUD 相同的 `measured_pg::projects()`；创建项目 201、发布带 projectRef 的 session 200、owner 列表可见 projectRef、项目 attach 200（两个 location）。证据 `pg-project-session.txt`。
+- 一个 ACL 坑：原先发布/attach 用 `SELECT … FOR SHARE` 检查项目，而 app 角色只有 projects 表的 SELECT/INSERT、没有 UPDATE，`FOR SHARE` 直接 `permission denied`，映射成 503；改成普通 SELECT 后正常。
+- 边界：CLI 的 `node connect` 首次 enrollment 仍受 base==origin 与交互式 TTY 限制，但 HTTP 路径已验证。证据 `pg-node-enrollment-live.txt`。
 
 
 - `pg_nodes_router` 已挂到 PG Host：`POST /api/v1/tenants/{t}/nodes/challenges`、`/nodes/enrollments`、`GET /nodes/me`、`/nodes/me/peers`、`DELETE /nodes/{id}`，与目录的 `GET /nodes`、presence/session 路由共用同一 checked authority 与 Origin。
