@@ -42,6 +42,28 @@ order by 1;
 
 预期：五套 store 共用同一个 `identity_nonce`；版本依次 `2 / 1 / 9 / 2 / 3`；`pg_tables` 共 46 张；app 角色执行 `create table public.x` 被拒绝。实测输出在 `internal/evidence/2026-12-10_pg-provision/vps-verify.txt`。
 
+## 并行 PG Host（M1，已上线）
+
+- 容器 `pharos-server-pg-host-1`，镜像 `ghcr.io/baixianger/pharos-server@sha256:22bbebd438cc214c01bd1ad7b6979ed7414524d08d51571dd1af39762b34d174`，以 uid `10001` 只读运行，只监听 `127.0.0.1:18792`。
+- 提供 `/health`、`/ready`、`/auth`、`/api/v1/me`、`/api/v1/tenants`；不服务 SPA，不接管产品流量。
+- 首个 owner 由 `bootstrap-pg` 建立在已初始化的 PG 上：合成账号 `pgtest-owner@pharos.local`，密码在 `/srv/pharos/pg/config/owner-password`（0400 属 10001）。
+- 启动方式（与现网 stack 相同的 frozen compose + operations overrides）：
+
+```sh
+sudo docker compose --env-file /dev/null \
+  -f /opt/pharos/releases/review-fixes-5fee2610/source/Deploy/pharos-server/compose.yaml \
+  -f /opt/pharos/operations/production/compose.all-images-locked.yaml \
+  -f /opt/pharos/operations/production/compose.backend-fixes-worker.yaml \
+  -f /opt/pharos/operations/production/compose.server-20261210-recipients.yaml \
+  -f /opt/pharos/operations/production/compose.pg-host.yaml \
+  up -d --no-build --pull never pg-host
+```
+
+`compose.pg-host.yaml` 的仓库版本在 `Deploy/pharos-server/compose.pg-host.yaml`；测试服上的实际文件是带 digest pin 的 operations override。
+
+- 实测（2026-12-10）：`/health`、`/ready` 均 200；用 owner 密码登录 200（`__Secure-better-auth.session_token`）；`/api/v1/me` 返回 PG 身份；`/api/v1/tenants` 返回 `tenant-e8a10f8e…`；无 cookie 401。证据 `internal/evidence/2026-12-10_pg-provision/pg-host-verify-vps.json`、`pg-host-vps-container.txt`。
+- 回滚：`sudo docker compose ... stop pg-host` 后 `rm -f`；PG 数据与产品 stack 不受影响。
+
 ## 从开发机连接
 
 ```sh

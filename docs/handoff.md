@@ -1,44 +1,39 @@
 ---
-summary: 2026-12-10 深夜：测试服上 PG 18.7 实例与五套 store 初始化已完成并校验，产品仍走 SQLite；下一步是 PG Host 的 M1（PG tenant bridge + 第二端口），主线其余步骤不变。
+summary: 2026-12-10：测试服 PostgreSQL 18.7 与五套 store 已就绪，并行 PG Host（M1）已上线并在测试服实测登录与 tenant 列表；产品仍走 SQLite，下一步 M2 频道表面。
 ---
 
 # Handoff — 2026-12-10
 
 ## 当前位置
 
-- `origin/main` = `d96ae163`；工作区当前分支等同 `origin/main`（`fix/tui-review-execution-20261207`）。
-- 客户端 **2.0.27** 在 mini 与 Pro 已安装；Server 镜像 `ghcr.io/baixianger/pharos-server:sha-5d86bef5e6b6`，`/ready` 200。
-- 测试服新增 `pharos-pg`（`postgres:18.7`，`127.0.0.1:5432`，独立 compose）；五套 store 已初始化：identity 2 / control 1 / business 9 / agents 2 / superagent 3，同一 `identity_nonce`。**产品流量未切换，仍是 SQLite。**
+- `origin/main` = `001df493`；工作区分支等同 origin/main。
+- 产品 Server：镜像 `sha-5d86bef5e6b6`，SQLite（`/srv/pharos/data`），`/ready` 200；客户端 2.0.27 在 mini 与 Pro。
+- **PG Host（M1）**：测试服容器 `pharos-server-pg-host-1`，镜像 `@sha256:22bbebd4…`，只监听 `127.0.0.1:18792`，只提供 identity/tenants 表面。
+- **PG 存储**：容器 `pharos-pg`（postgres:18.7，回环），五套 store 已由 `init-pg` 建立，owner 由 `bootstrap-pg` 建成（合成账号 `pgtest-owner@pharos.local`，密码在 `/srv/pharos/pg/config/owner-password`）。
 
-## 本轮做了什么
+## 本轮完成并验证
 
-1. 新增 `pharos-server-host init-pg PRIVATE_CONFIG`：identity → control → business → agents → SuperAgent 的一次性初始化，再以 app 角色重开验证；已有 schema 一律拒绝接管。
-2. 测试服起 `pharos-pg`（回环、独立于产品 compose、scram、secrets 0400/uid 999、隧道配置 0600）。
-3. 本机 PG 18.7 与测试服各跑通一次；校验输出在 `internal/evidence/2026-12-10_pg-provision/`。
-4. 文档：`docs/deployment/pg-test-server.md`、`internal/design/2026-12-10_pg-host-lane.md`、`internal/pitfalls/2026-12-10_pg18-exact-version.md`。
+1. `pharos-server-host init-pg`：identity v2 / control / business v9 / agents v2 / superagent v3 一次性初始化，app 角色重开验证；本机与测试服各跑通。
+2. `bootstrap-pg`：框架 sign-up → 组织 → 会话绑定的 tenant provision → 注销 → 回读 ready tenant；测试服实测返回 ready。
+3. `serve-pg` + PG tenant bridge：登录、`/api/v1/me`、`/api/v1/tenants` 均按 PG 工作；无 cookie 401。证据 `internal/evidence/2026-12-10_pg-provision/`。
+4. 测试服 PG 实例只回环、独立 compose、scram、secrets 0400；产品 stack 完全未动。
 
 ## 下一步（PG 车道）
 
-- **M1**：PG tenant bridge（`PgControlStore` 映射 + identity membership + `PgSessionAuthority`）→ `require_ready` 的 PG 分支 → 第二监听端口，`/health`、`/ready`、登录、tenant 列表。
-- **M2**：PG 频道表面（channels / threads / messages / members，人类）。
-- **M3**：agent/会话、Super Agent、worker/Node 投递的 PG 路径。
+- **M2**：PG 频道表面（channels/threads/messages/members，人类）。`pg_channel_stream` 的读/发已有，缺挂载、建频道与成员列表。
+- 在公开入口前补 Host/Origin 前置中间件（产品 Server 有，PG Host 目前没有）。
+- **M3**：agent/会话、Super Agent、worker/Node 投递的 PG 路径（Node 本地仍 SQLite）。
 - **M4**：SQLite → PG 数据迁移与切换，保留 SQLite 回滚镜像。
 
 ## 主线其余步骤（不变）
 
-逐目标状态 → 防循环 → 三目标端到端 → SA 记忆/计划 → Web 目视 → opencode → 收尾发版。
+定向投递逐目标状态 → 防循环 → 三目标端到端 → SA 记忆/计划（依赖 business v9→v10 + superagent v3→v4 迁移）→ Web 目视 → opencode → 收尾发版。
 
 ## 已知坑
 
-- PostgreSQL 必须精确 **18.7**（`server_version_num=180007`）；16.x 直接 `UnsupportedSchema`，且 `init-pg` 把原因折叠成一句话。
-- 本机构建 host 需要 `LIBRARY_PATH=/opt/homebrew/opt/icu4c/lib`，运行需要 `DYLD_LIBRARY_PATH` 同路径。
-- 工作区两份 v10/v4 DDL 仍未完成：`measured_pg` 哈希与实测 catalog 未更新，不能用于 provision。
-- CI 复现编译：`RUST_ICU_MAJOR_VERSION_NUMBER=72 cargo check -p pharos-server-host --features worker`。
-- 部署中的 Server 仍 SQLite（`/srv/pharos/data/.../collaboration.sqlite3`），PG 迁移 runbook 目前只对 PG 实例有效。
-
-## 尚未完成
-
-- business v9→v10 + superagent v3→v4 迁移（卡在实测 catalog 测量）。
-- 多 agent 定向投递：逐目标状态、防循环、三目标端到端。
-- SA 记忆/计划（SQLite 两张表 + 四个工具）。
-- Web 待办面板目视；opencode 接入。
+- PostgreSQL 必须精确 **18.7**（`server_version_num=180007`）；16.x 直接 `UnsupportedSchema`。
+- 本机构建 host：`LIBRARY_PATH=/opt/homebrew/opt/icu4c/lib`；运行再加 `DYLD_LIBRARY_PATH`。
+- `serve-pg` 的 https origin 会下发 `__Secure-` cookie；用纯 HTTP 客户端验证时要手动带上该 cookie。
+- Cargo.lock 记录成员依赖，新增 crate 依赖必须同时提交 lock，否则 CI 的 `--locked` 构建失败。
+- 工作区两份 v10/v4 DDL 仍未完成（哈希门禁与实测 catalog），不能用于 provision。
+- macOS CI 的 `pairing_live` 失败是已知 mDNS 环境坑，不是代码回归。
