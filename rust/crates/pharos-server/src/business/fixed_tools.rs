@@ -526,7 +526,7 @@ impl PgAgentTx<'_> {
                 } else {self.rollback().await?;return Err(Error::Conflict)}
                 Ok(ToolAdvance::Progress)
             },
-            "create_thread"|"create_task"|"publish_message"|"reply_channel_message"=>{
+            "create_thread"|"create_task"|"publish_message"|"reply_channel_message"|"remember"|"recall"=>{
                 if state=="unknown" {
                     // The effect transaction holds the same model_tools row
                     // until its receipt and terminal commit. FOR UPDATE in
