@@ -27,6 +27,8 @@ fn task_row(row:&better_auth::seaorm::sea_orm::QueryResult)->Result<TaskRow> {
     Ok(TaskRow {thread_id:row.try_get("","thread_id").map_err(|_|Error::Unavailable)?,channel_id:row.try_get("","channel_id").map_err(|_|Error::Unavailable)?,objective:row.try_get("","objective").map_err(|_|Error::Unavailable)?,state,revision:row.try_get("","revision").map_err(|_|Error::Unavailable)?,result:row.try_get("","result").map_err(|_|Error::Unavailable)?,review_policy:row.try_get("","review_policy").map_err(|_|Error::Unavailable)?})
 }
 #[cfg(feature = "superagent")]
+fn superagent_status_name(status:&str)->Option<&'static str>{match status{"ready"=>Some("accepted"),"running"|"modeling"=>Some("running"),"waiting_human"=>Some("waiting"),"completed"=>Some("completed"),"expired"=>Some("failed"),"unknown"=>Some("uncertain"),_=>None}}
+#[cfg(feature = "superagent")]
 fn superagent_direct_key(value:&str)->bool {!value.is_empty()&&value!="."&&value!=".."&&value.len()<=128&&value.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_'|b'.'|b'~'))}
 macro_rules! with_tx {
     ($owner:expr, $tx:ident, $body:block) => {{
@@ -261,6 +263,23 @@ impl CheckedTenant {
             Ok(super::DirectChatPage{messages,cursor:if full{boundary}else{None}})
         })
     }
+    /// Recovery view for an uncertain direct send: the request key maps to the
+    /// first committed run, so the client never retries into a second run.
+    #[cfg(feature = "superagent")]
+    pub(super) async fn superagent_direct_request(&self,a:&Actor,channel:&str,request:&str)->Result<Option<super::SuperAgentRunView>> {
+        if !superagent_direct_key(request){return Err(Error::Invalid)}
+        with_tx!(self,tx,{
+            self.authorize(tx,a).await?;
+            self.channel(tx,a,channel).await?;
+            let row=tx.query_one_raw(stmt("SELECT r.id,r.status FROM pharos_superagent.source_intent i JOIN pharos_superagent.run_source s ON (s.tenant,s.channel,s.intent)=(i.tenant,i.channel,i.id) JOIN pharos_superagent.run r ON (r.tenant,r.id)=(s.tenant,s.run) WHERE i.tenant=$1 AND i.channel=$2 AND i.id=$3 AND i.actor_principal=$4 AND i.actor_member=$5 AND r.source_kind='direct' AND r.direct_owner=$4 AND r.direct_member=$5",vec![self.tenant.clone().into(),channel.into(),request.into(),a.principal.clone().into(),a.membership.clone().into()])).await.map_err(|_|Error::Unavailable)?;
+            match row {None=>Ok(None),Some(row)=>{
+                let id:String=row.try_get("","id").map_err(|_|Error::Unavailable)?;
+                let status:String=row.try_get("","status").map_err(|_|Error::Unavailable)?;
+                let status=superagent_status_name(&status).ok_or(Error::Unavailable)?;
+                Ok(Some(super::SuperAgentRunView{run_id:id,status:status.into()}))
+            }}
+        })
+    }
     #[cfg(feature = "superagent")]
     pub(super) async fn superagent_list(&self,a:&Actor)->Result<Vec<super::SuperAgentBinding>> {
         with_tx!(self,tx,{
@@ -288,7 +307,7 @@ impl CheckedTenant {
             let Some(row)=row else {return Ok(None)};
             let id:String=row.try_get("","id").map_err(|_|Error::Unavailable)?;
             let status:String=row.try_get("","status").map_err(|_|Error::Unavailable)?;
-            let status=match status.as_str(){"ready"=>"accepted","running"|"modeling"=>"running","waiting_human"=>"waiting","completed"=>"completed","expired"=>"failed","unknown"=>"uncertain",_=>return Err(Error::Unavailable)};
+            let status=superagent_status_name(&status).ok_or(Error::Unavailable)?;
             Ok(Some(super::SuperAgentRunView{run_id:id,status:status.into()}))
         })
     }

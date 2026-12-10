@@ -509,6 +509,9 @@ impl BusinessScope {
     pub async fn pg_superagent_direct_messages(&self,channel:&str,latest:bool,position:Option<i64>,limit:u32)->Result<crate::business::DirectChatPage,BusinessError>{
         match &self.inner {Scoped::Postgres{business,..}=>Ok(business.superagent_direct_messages(channel,latest,position,limit).await?),_=>Err(BusinessError::MissingCapability)}
     }
+    pub async fn pg_superagent_direct_request(&self,channel:&str,request:&str)->Result<Option<crate::business::SuperAgentRunView>,BusinessError>{
+        match &self.inner {Scoped::Postgres{business,..}=>Ok(business.superagent_direct_request(channel,request).await?),_=>Err(BusinessError::MissingCapability)}
+    }
     pub async fn pg_superagent_run_status(&self,channel:&str,run:&str)->Result<Option<crate::business::SuperAgentRunView>,BusinessError>{
         match &self.inner {Scoped::Postgres{business,..}=>Ok(business.superagent_run_status(channel,run).await?),_=>Err(BusinessError::MissingCapability)}
     }

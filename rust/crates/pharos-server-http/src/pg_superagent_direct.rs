@@ -223,6 +223,24 @@ async fn messages(
         Err(e) => failure(e),
     }
 }
+async fn request(
+    State(s): State<Arc<App>>,
+    Path((t, c, request)): Path<(String, String, String)>,
+    h: HeaderMap,
+) -> Response {
+    let actor = match scope(&s, &h, &t).await {
+        Ok(x) => x,
+        Err(e) => return e,
+    };
+    match actor.pg_superagent_direct_request(&c, &request).await {
+        Ok(Some(view)) => response(
+            StatusCode::OK,
+            json!({"messageId":format!("{}:user",view.run_id),"runId":view.run_id,"status":view.status,"blockedReason":Value::Null}),
+        ),
+        Ok(None) => error(StatusCode::NOT_FOUND, "notFound"),
+        Err(e) => failure(e),
+    }
+}
 async fn run(
     State(s): State<Arc<App>>,
     Path((t, c, run)): Path<(String, String, String)>,
@@ -256,6 +274,10 @@ pub async fn postgres_superagent_direct_router(
         .route(
             "/api/v1/tenants/{tenant}/channels/{channel}/superagent/runs/{run}",
             get(run),
+        )
+        .route(
+            "/api/v1/tenants/{tenant}/channels/{channel}/superagent/requests/{request}",
+            get(request),
         )
         .with_state(Arc::new(App { authority, ledger, origins })))
 }

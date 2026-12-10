@@ -270,6 +270,10 @@ impl HumanBusiness {
         self.superagent_surface_gate().await?;
         Ok(self.tenant.superagent_direct_messages(&self.actor,channel,latest,position,limit).await?)
     }
+    pub(crate) async fn superagent_direct_request(&self,channel:&str,request:&str)->Result<Option<super::SuperAgentRunView>,HumanBusinessError>{
+        self.superagent_surface_gate().await?;
+        Ok(self.tenant.superagent_direct_request(&self.actor,channel,request).await?)
+    }
     pub(crate) async fn superagent_run_status(&self,channel:&str,run:&str)->Result<Option<super::SuperAgentRunView>,HumanBusinessError>{
         self.superagent_surface_gate().await?;
         Ok(self.tenant.superagent_run_status(&self.actor,channel,run).await?)

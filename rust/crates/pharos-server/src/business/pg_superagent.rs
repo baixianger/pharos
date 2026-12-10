@@ -193,6 +193,17 @@ impl PgSuperAgentService {
             },
         })
     }
+    /// Expire ready runs whose deadline passed. This uses the agent proof and
+    /// does not need a model credential, so a stalled worker still sheds stale
+    /// work instead of leaving it claimable forever.
+    pub async fn expire_ready(&self) -> Result<u64, PgSuperAgentError> {
+        Ok(self
+            .authority
+            .begin(&self.proof)
+            .await?
+            .expire_runs(&self.proof, &self.channel, &self.model, self.revision)
+            .await?)
+    }
     /// Operate only on a persisted model call. Unknown commits must return to
     /// this fixed operation; a committed call is recovered without redispatch.
     pub async fn dispatch_next(

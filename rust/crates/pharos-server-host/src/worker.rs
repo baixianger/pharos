@@ -4982,8 +4982,6 @@ pub(crate) async fn pg_worker_loop(
     while !cancelled.load(Ordering::SeqCst) {
         let state: &'static str = if binding.agent_secret.resolve().is_err() {
             "agent credential unavailable"
-        } else if binding.model_secret.resolve().is_err() {
-            "model credential unavailable"
         } else if service.is_none() {
             match binding.agent_secret.resolve() {
                 Err(_) => "agent credential unavailable",
@@ -5002,25 +5000,29 @@ pub(crate) async fn pg_worker_loop(
                     Err(_) => "agent authentication rejected",
                 },
             }
-        } else {
-            match service.as_ref() {
-                Some(service) => {
-                    match pg_run_ready_once(
-                        service,
-                        &binding,
-                        &profiles,
-                        &profile_id,
-                        cancelled.clone(),
-                        &supervisor,
-                    )
-                    .await
-                    {
-                        Ok(()) => "idle",
-                        Err(_) => "run tick failed",
-                    }
+        } else if let Some(service) = service.as_ref() {
+            // Expiry needs only the agent proof; stale ready runs must not stay
+            // claimable while the model credential is missing.
+            let _ = service.expire_ready().await;
+            if binding.model_secret.resolve().is_err() {
+                "model credential unavailable"
+            } else {
+                match pg_run_ready_once(
+                    service,
+                    &binding,
+                    &profiles,
+                    &profile_id,
+                    cancelled.clone(),
+                    &supervisor,
+                )
+                .await
+                {
+                    Ok(()) => "idle",
+                    Err(_) => "run tick failed",
                 }
-                None => "idle",
             }
+        } else {
+            "idle"
         };
         if last != Some(state) {
             match state {
