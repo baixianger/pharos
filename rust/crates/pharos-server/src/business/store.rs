@@ -186,7 +186,7 @@ impl CheckedTenant {
         if actions.len()>3||threads.len()>32||actions.iter().any(|v|!matches!(v.as_str(),"publish_message"|"create_task"|"create_thread"))||actions.iter().any(|v|!valid(v))||threads.iter().any(|v|!valid(v)){return Err(Error::Invalid)}
         let actions_json=serde_json::to_string(actions).map_err(|_|Error::Invalid)?;
         let threads_json=serde_json::to_string(threads).map_err(|_|Error::Invalid)?;
-        let consent_doc=serde_json::json!({"actions":actions,"threadIds":threads,"consentId":key,"consentVersion":1}).to_string();
+        let consent_doc=serde_json::json!({"actions":actions,"threadIds":threads,"consentId":key,"version":1}).to_string();
         let user_message=crate::superagent::rig_adapter::user_message(body).map_err(|_|Error::Invalid)?;
         with_tx!(self,tx,{
             self.authorize(tx,a).await?;
