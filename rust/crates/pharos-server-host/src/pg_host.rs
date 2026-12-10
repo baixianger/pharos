@@ -171,6 +171,13 @@ pub async fn router(
         ),
         None => None,
     };
+    let superagent_settings =
+        pharos_server_http::pg_superagent_settings::postgres_superagent_settings_router(
+            authority.clone(),
+            origins.clone(),
+        )
+        .await
+        .map_err(|_| "PostgreSQL Super Agent settings unavailable")?;
     let ready_identity = identity.clone();
     let app = Router::new()
         .route(
@@ -205,6 +212,7 @@ pub async fn router(
         .merge(agents)
         .merge(directory)
         .merge(projects)
+        .merge(superagent_settings)
         .route("/api", axum::routing::any(pg_host_api_not_found))
         .route("/api/{*path}", axum::routing::any(pg_host_api_not_found))
         .fallback_service(

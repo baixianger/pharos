@@ -496,6 +496,15 @@ impl BusinessScope {
 
 #[cfg(feature="superagent")]
 impl BusinessScope {
+    pub async fn pg_superagent_settings_get(&self)->Result<Option<u8>,BusinessError>{
+        match &self.inner {Scoped::Postgres{business,..}=>Ok(business.superagent_settings_get().await?),_=>Err(BusinessError::MissingCapability)}
+    }
+    pub async fn pg_superagent_settings_set(&self,percent:Option<u8>)->Result<Option<u8>,BusinessError>{
+        match &self.inner {Scoped::Postgres{business,..}=>Ok(business.superagent_settings_set(percent).await?),_=>Err(BusinessError::MissingCapability)}
+    }
+}
+
+impl BusinessScope {
     pub async fn pg_coordinator_human_list(&self,ch:&str)->Result<Vec<crate::human_requests::Request>,BusinessError>{
         match &self.inner {Scoped::Postgres{business,..}=>Ok(business.coordinator_human_list(ch).await?),_=>Err(BusinessError::MissingCapability)}
     }

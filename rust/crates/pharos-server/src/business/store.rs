@@ -147,6 +147,31 @@ impl CheckedTenant {
         if row.is_none() {return Err(Error::Unavailable)}
         Ok(())
     }
+    /// Per-owner Super Agent setting on the v4 `user_setting` table. The
+    /// transaction rechecks the live session, membership, tenant lifecycle and
+    /// business manifest before the value is read or written.
+    pub(super) async fn superagent_setting_get(&self,a:&Actor)->Result<Option<u8>> {
+        with_tx!(self,tx,{
+            self.authorize(tx,a).await?;
+            let row=tx.query_one_raw(stmt("SELECT value FROM pharos_superagent.user_setting WHERE tenant=$1 AND principal=$2 AND key='context_compression_percent'",vec![self.tenant.clone().into(),a.principal.clone().into()])).await.map_err(|_|Error::Unavailable)?;
+            match row {
+                None=>Ok(None),
+                Some(row)=>{let value:String=row.try_get("","value").map_err(|_|Error::Unavailable)?;
+                    if value.is_empty(){Ok(None)} else {value.parse::<u8>().ok().filter(|v|(1..=100).contains(v)).map(Some).ok_or(Error::Unavailable)}}
+            }
+        })
+    }
+    /// `None` resets to the default. DELETE is not granted to the app role, so
+    /// reset stores the empty value and readers treat it as unset.
+    pub(super) async fn superagent_setting_set(&self,a:&Actor,percent:Option<u8>)->Result<Option<u8>> {
+        if percent.is_some_and(|v|!(1..=100).contains(&v)){return Err(Error::Invalid)}
+        let value=percent.map(|v|v.to_string()).unwrap_or_default();
+        with_tx!(self,tx,{
+            self.authorize(tx,a).await?;
+            tx.execute_raw(stmt("INSERT INTO pharos_superagent.user_setting(tenant,principal,key,value) VALUES($1,$2,'context_compression_percent',$3) ON CONFLICT(tenant,principal,key) DO UPDATE SET value=excluded.value,updated_at=clock_timestamp()",vec![self.tenant.clone().into(),a.principal.clone().into(),value.into()])).await.map_err(|_|Error::Unavailable)?;
+            Ok(percent)
+        })
+    }
     async fn channel(&self,tx:&DatabaseTransaction,actor:&Actor,channel:&str)->Result<()> {
         let rows=tx.query_all_raw(stmt("SELECT c.channel_id FROM pharos_business.channels c JOIN pharos_business.channel_members m USING(tenant_id,channel_id) WHERE c.tenant_id=$1 AND c.channel_id=$2 AND NOT c.deleted AND m.principal_id=$3 AND m.membership_id=$4 AND m.active FOR UPDATE OF c FOR SHARE OF m",vec![self.tenant.clone().into(),channel.into(),actor.principal.clone().into(),actor.membership.clone().into()])).await.map_err(|_|Error::Unavailable)?;
         if rows.len()!=1 {return Err(Error::Denied)} Ok(())

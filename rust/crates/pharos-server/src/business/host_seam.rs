@@ -252,6 +252,28 @@ impl HumanBusiness {
 }
 
 impl HumanBusiness {
+    /// Revalidate the measured Super Agent namespace before touching its v4
+    /// tables. A missing or drifted catalog refuses the capability instead of
+    /// reading a lookalike table.
+    async fn superagent_surface_gate(&self)->Result<(),HumanBusinessError>{
+        if !super::measured_pg::superagent(){return Err(HumanBusinessError::MissingCapability)}
+        let id=crate::control::initializer::checked_identity(&self.identity).await.map_err(|_|HumanBusinessError::Unavailable)?;
+        let db=self.identity.database();
+        super::superagent_catalog::validate(&db,&id.1,&id.2).await.map_err(|_|HumanBusinessError::MissingCapability)?;
+        super::superagent_catalog::validate_manifest(&db,&id.1,&id.2,&id.0,&id.3).await.map_err(|_|HumanBusinessError::MissingCapability)?;
+        Ok(())
+    }
+    pub(crate) async fn superagent_settings_get(&self)->Result<Option<u8>,HumanBusinessError>{
+        self.superagent_surface_gate().await?;
+        Ok(self.tenant.superagent_setting_get(&self.actor).await?)
+    }
+    pub(crate) async fn superagent_settings_set(&self,percent:Option<u8>)->Result<Option<u8>,HumanBusinessError>{
+        self.superagent_surface_gate().await?;
+        Ok(self.tenant.superagent_setting_set(&self.actor,percent).await?)
+    }
+}
+
+impl HumanBusiness {
     pub(crate) async fn change_human_member(&self, channel:&str, target_membership:&str, role:&str, enabled:bool, key:&str)->Result<(),HumanBusinessError> {
         self.tenant.change_human_channel_member(&self.actor,channel,target_membership,role,enabled,key).await?;Ok(())
     }
