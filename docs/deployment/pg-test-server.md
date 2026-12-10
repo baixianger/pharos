@@ -131,6 +131,14 @@ sudo docker compose --env-file /dev/null \
 - 实测（2026-12-10，测试服）：登录 200；PUT 204；重复 PUT 409 `conflict`；未知 profile 403；缺 Origin 403；带 `Bearer pha1_` 401；DELETE 204，重复 DELETE 204（幂等）。DB 行 `state=revoked`，`maxSteps=3`、`maxTools=1`、`budgetMs=60000`、`configRevision=1`。证据 `internal/evidence/2026-12-10_pg-provision/pg-superagent-owner-vps.json`、`pg-superagent-subscription-db.txt`。
 - 边界：只签发/撤销订阅。SA 的 run/inbox/direct/note/settings 表面与 PG worker 循环仍未挂载。
 
+## Super Agent 直接对话（M3 第六步）
+
+- `POST/GET /api/v1/tenants/{t}/channels/{c}/superagent/messages` 与 `GET .../runs/{id}` 已按 v4 的 direct 表工作：一次发送在一个事务里写 `source_consent`、`source_intent`、`run`（`source_kind='direct'`）、`run_source`、`inbox`、`message`。
+- `Idempotency-Key` 就是 `source_intent.id`：同 key 同 body 重放返回第一次的 run；同 key 不同 body 返回 409；同 key 不同 consent 也是 409。
+- 列表游标是 run 创建时刻的微秒（正整数、排他）；`window=latest` 返回 `previousCursor`，缺省模式返回 `nextCursor`。消息体取 `inbox.body`（用户原文），不要把 `message` 里的 rig envelope 直接展示。
+- 实测（2026-12-10，测试服）：发送 202、重放同 run 202、改 body 409、`dispatch_task` consent 400、缺 Origin 403、agent bearer 401、run 状态 `accepted`、坏游标 400、latest/before/default 三种取页均 200。DB 两条 direct run 与 intent/consent/run_source/inbox 一一对应。证据 `internal/evidence/2026-12-10_pg-provision/pg-superagent-direct-vps.json`、`pg-superagent-direct-db.txt`。
+- 边界：`source_consent.actions` 的 CHECK 不含 `dispatch_task`，Web 客户端带它会 400（要么前端收窄，要么 v5 迁移）。PG 还没有 worker 循环，run 会停在 `ready`/`accepted`，直到 worker 消费。
+
 ## Super Agent 上下文设置（M3 第五步）
 
 - `GET/PATCH /api/v1/tenants/{t}/superagents/settings` 现在按真实 PG 的 `pharos_superagent.user_setting` 工作；值为 1–100，`null` 复位。

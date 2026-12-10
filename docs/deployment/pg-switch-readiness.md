@@ -1,5 +1,5 @@
 ---
-summary: PG Host 的切换就绪清单（2026-12-10）：身份/租户/频道/线程/消息/成员/任务/人机请求/agent 注册与发言/projects/directory/SPA/Super Agent 订阅签发与上下文设置均已实现并在测试服实测；SA 的 direct/note/run/inbox、webhooks、connections、model keys、worker 投递仍缺，切换前必须在“补齐”与“明确降级”之间做选择。
+summary: PG Host 的切换就绪清单（2026-12-10）：身份/租户/频道/线程/消息/成员/任务/人机请求/agent 注册与发言/projects/directory/SPA/Super Agent 订阅签发、上下文设置与直接对话均已实现并在测试服实测；SA 的 note/tool、webhooks、connections、model keys、worker 投递仍缺，切换前必须在“补齐”与“明确降级”之间做选择。
 ---
 
 # PG 切换就绪清单（2026-12-10）
@@ -20,6 +20,7 @@ summary: PG Host 的切换就绪清单（2026-12-10）：身份/租户/频道/�
 | directory（nodes/sessions） | `pg-directory-vps.json` |
 | Super Agent 订阅签发/撤销（owner 会话 + installed profile） | `pg-superagent-owner-vps.json`、`pg-superagent-subscription-db.txt` |
 | Super Agent 上下文设置（`user_setting`） | `pg-superagent-settings-vps.json`、`pg-superagent-settings-db.txt` |
+| Super Agent 直接对话发送/读取（direct run + source_intent/consent） | `pg-superagent-direct-vps.json`、`pg-superagent-direct-db.txt` |
 | SPA 与 API 404 分离；`/ready` 覆盖七个 store | 端点盘点 `pg-host-endpoint-sweep.json` |
 | 离线迁移：身份 → 租户 → 频道/成员/线程/消息/任务 | 测试服真实数据演练 `pg-switch-rehearsal-20261210.json`（4 频道/20 线程/30 消息/15 任务逐项一致） |
 
@@ -27,7 +28,7 @@ summary: PG Host 的切换就绪清单（2026-12-10）：身份/租户/频道/�
 
 | 缺什么 | 需要什么 | 粗估 |
 | --- | --- | --- |
-| Super Agent 运行面：run/inbox/direct/direct_message/note/tool | 订阅签发/撤销与 settings 已就绪；仍需 run/inbox 读、direct 发送（source_consent/source_intent/run_source）、note/memory 工具，并启动 PG worker 循环 | 数周 |
+| Super Agent 运行面：note/tool 与 worker 消费 | 订阅、settings、direct 发送/读取已就绪；仍需 note/memory 工具、PG worker 循环（run 会停在 ready），以及 dispatch_task consent 的取舍 | 数周 |
 | webhooks（4 订阅、8 事件、23 审计） | `pharos_webhooks` schema（含加密密钥派生）+ 投递 worker | 数天–1 周 |
 | connections（4 条） | 连接器 store + token 加密 + 刷新/撤销 | 数天 |
 | model keys（1 条 + 用量） | 租户密钥 store + worker tenant-key 路径 | 数天 |
@@ -46,7 +47,7 @@ summary: PG Host 的切换就绪清单（2026-12-10）：身份/租户/频道/�
 2026-12-10 owner 选择**路线 1：先补齐全部能力，再切换**。按依赖顺序执行：
 
 1. **superagent v3→v4（门禁已打开，2026-12-10）**：v4 DDL（`memory` / `run_plan` / `user_setting`）在真实 PG 18.7 上测量通过——19 表、154 列、90 约束、28 索引，`safe=true`。关键是 catalog 里的两个固定计数（触发器 84、NOT NULL 约束 140）与列级 UPDATE 白名单必须随 v4 一起更新。`init-pg` 已在全新库上验证：manifest 4、19 表、三张新表均存在。**迁移已完成并验证（2026-12-10）**：`migrate-superagent-v4` 在手工构造的 v3 库上跑通——锁表、身份/manifest 校验、建三张新表、版本 3→4、列级授权、v4 catalog 校验、原子提交；结果为 manifest 4、19 表、预置的 channel 行保留、catalog 与参考完全一致（safe=true），重复执行被拒绝。此前把失败定位到事务体内的 `ORDER BY 1 COLLATE`（PG 不认）与 v3 初始授权缺失两处，均已修正。**测试服已升级（2026-12-10）**：先 `pg_dump -n pharos_superagent` 备份到 `/srv/pharos/pg/backups/sa-v3-20261210.dump`（047 KB，0600），再用镜像 `5f2c2c9e…` 执行 `migrate-superagent-v4`：manifest 4、19 表、`memory`/`run_plan`/`user_setting` 均存在，`/ready` 200。
-2. **Super Agent 运行面**：`serve-pg` 已加载 model profiles 并挂载 `pg_superagent_owner`（2026-12-10 实测）；`pharos_agents` 的 SA 身份 provisioning 已完成；settings 已挂载（2026-12-10 实测）；下一步做 run/inbox 读、direct 发送与 note/memory，并解除 `pg_coordinator_human` 的硬门禁。
+2. **Super Agent 运行面**：订阅签发/撤销、settings、direct 发送与 run/消息读取均已挂载并实测；下一步做 note/memory 工具与 PG worker 循环，并解除 `pg_coordinator_human` 的硬门禁。
 3. **worker/Node 投递**：PG worker（V4）挂载、Node 流与任务执行闭环、grant/attempt/review 的迁移与恢复。
 4. **webhooks / connections / model keys**：各自 schema + 加密（沿用 host secret 派生）+ 投递/刷新/用量。
 5. **会话绑定/恢复**：让目录里的会话真正参与投递与恢复。
