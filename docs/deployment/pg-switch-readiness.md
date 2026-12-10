@@ -43,7 +43,7 @@ summary: PG Host 的切换就绪清单（2026-12-10）：身份/租户/频道/�
 
 2026-12-10 owner 选择**路线 1：先补齐全部能力，再切换**。按依赖顺序执行：
 
-1. **superagent v3→v4（门禁已打开，2026-12-10）**：v4 DDL（`memory` / `run_plan` / `user_setting`）在真实 PG 18.7 上测量通过——19 表、154 列、90 约束、28 索引，`safe=true`。关键是 catalog 里的两个固定计数（触发器 84、NOT NULL 约束 140）与列级 UPDATE 白名单必须随 v4 一起更新。`init-pg` 已在全新库上验证：manifest 4、19 表、三张新表均存在。**迁移已完成并验证（2026-12-10）**：`migrate-superagent-v4` 在手工构造的 v3 库上跑通——锁表、身份/manifest 校验、建三张新表、版本 3→4、列级授权、v4 catalog 校验、原子提交；结果为 manifest 4、19 表、预置的 channel 行保留、catalog 与参考完全一致（safe=true），重复执行被拒绝。此前把失败定位到事务体内的 `ORDER BY 1 COLLATE`（PG 不认）与 v3 初始授权缺失两处，均已修正。下一步：用同一条命令升级测试服现有 v3 库（`init-pg-component` 无法就地升级），并在副本上演练。
+1. **superagent v3→v4（门禁已打开，2026-12-10）**：v4 DDL（`memory` / `run_plan` / `user_setting`）在真实 PG 18.7 上测量通过——19 表、154 列、90 约束、28 索引，`safe=true`。关键是 catalog 里的两个固定计数（触发器 84、NOT NULL 约束 140）与列级 UPDATE 白名单必须随 v4 一起更新。`init-pg` 已在全新库上验证：manifest 4、19 表、三张新表均存在。**迁移已完成并验证（2026-12-10）**：`migrate-superagent-v4` 在手工构造的 v3 库上跑通——锁表、身份/manifest 校验、建三张新表、版本 3→4、列级授权、v4 catalog 校验、原子提交；结果为 manifest 4、19 表、预置的 channel 行保留、catalog 与参考完全一致（safe=true），重复执行被拒绝。此前把失败定位到事务体内的 `ORDER BY 1 COLLATE`（PG 不认）与 v3 初始授权缺失两处，均已修正。**测试服已升级（2026-12-10）**：先 `pg_dump -n pharos_superagent` 备份到 `/srv/pharos/pg/backups/sa-v3-20261210.dump`（047 KB，0600），再用镜像 `5f2c2c9e…` 执行 `migrate-superagent-v4`：manifest 4、19 表、`memory`/`run_plan`/`user_setting` 均存在，`/ready` 200。
 2. **Super Agent 运行面**：`serve-pg` 加载 model profiles；`pharos_agents` 的 SA 身份 provisioning（订阅签发所需）；挂载 `pg_superagent_owner` 与 coordinator human 路由；把 direct/note/settings 的读写补齐到 v4。
 3. **worker/Node 投递**：PG worker（V4）挂载、Node 流与任务执行闭环、grant/attempt/review 的迁移与恢复。
 4. **webhooks / connections / model keys**：各自 schema + 加密（沿用 host secret 派生）+ 投递/刷新/用量。
