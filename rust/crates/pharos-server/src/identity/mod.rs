@@ -210,6 +210,11 @@ impl PgSessionAuthority {
         let checked=CheckedIdentity::from(store.clone());let auth=build_auth(config,&checked).await?;
         Ok(Self {store:store.clone(),auth})
     }
+    /// Bootstrap-only construction: the caller must revoke this session afterwards.
+    pub(crate) async fn with_policy(config:AuthConfig,store:&PgIdentityStore,signup:SignupPolicy)->Result<Self,Box<dyn std::error::Error+Send+Sync>> {
+        let checked=CheckedIdentity::from(store.clone());let auth=build_auth_with_policy(config,&checked,signup).await?;
+        Ok(Self {store:store.clone(),auth})
+    }
     pub fn auth(&self)->IdentityAuth {self.auth.clone()}
     pub fn checked_store(&self)->PgIdentityStore {self.store.clone()}
     pub async fn authenticate(&self,headers:&HeaderMap)->Result<Option<PgAuthenticatedSession>,axum::http::StatusCode> {

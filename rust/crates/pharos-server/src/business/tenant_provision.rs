@@ -90,3 +90,43 @@ pub(crate) async fn provision(
         }
     }
 }
+
+/// Tenants the principal currently holds with a ready lifecycle row.
+/// A reservation alone never appears here; more rows than the cap fail closed.
+pub(super) async fn ready_tenants(
+    identity: &PgIdentityStore,
+    principal: &str,
+) -> Result<Vec<(String, String)>> {
+    if principal.is_empty() || principal.len() > 512 {
+        return Err(Error::Invalid);
+    }
+    let expected = crate::control::initializer::checked_identity(identity)
+        .await
+        .map_err(|_| Error::Unavailable)?;
+    let db = identity.database();
+    super::catalog::validate(&db, &expected.1, &expected.2).await?;
+    let rows = db
+        .query_all_raw(stmt(
+            "SELECT t.organization_id::text AS org, t.tenant_id::text AS tenant \
+             FROM pharos_identity.member m \
+             JOIN pharos_control.tenant_mappings t ON m.\"organizationId\"=(t.organization_id COLLATE \"default\") \
+             JOIN pharos_business.tenant_lifecycle l ON (l.tenant_id,l.organization_id)=(t.tenant_id,t.organization_id) \
+             JOIN pharos_identity.pharos_identity_manifest i ON i.instance_nonce=l.identity_nonce \
+             WHERE m.\"userId\"=$1 AND l.state='ready' AND i.format_version=2 \
+             ORDER BY t.organization_id COLLATE \"C\", t.tenant_id COLLATE \"C\" LIMIT 257",
+            vec![principal.into()],
+        ))
+        .await
+        .map_err(|_| Error::Unavailable)?;
+    if rows.len() > 256 {
+        return Err(Error::Unavailable);
+    }
+    rows.into_iter()
+        .map(|row| {
+            Ok((
+                row.try_get("", "org").map_err(|_| Error::Unavailable)?,
+                row.try_get("", "tenant").map_err(|_| Error::Unavailable)?,
+            ))
+        })
+        .collect()
+}

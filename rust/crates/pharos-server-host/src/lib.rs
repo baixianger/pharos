@@ -12,6 +12,7 @@ pub mod invitations;
 mod local_atomic_invitations;
 mod managed_delivery_keys;
 pub mod pg_invitations;
+pub mod pg_host;
 pub mod native_human_scheduler;
 #[cfg(feature = "worker")]
 pub mod product_feedback_config;

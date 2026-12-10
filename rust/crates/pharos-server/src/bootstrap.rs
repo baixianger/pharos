@@ -185,6 +185,141 @@ pub async fn initialize_new(
     Ok(state)
 }
 
+/// One-shot PostgreSQL owner bootstrap over already initialized stores.
+/// Sign-up is limited to this call; the bootstrap session is revoked afterwards.
+/// A failure leaves stores initialized but no owner; it is never resumed here.
+pub async fn initialize_pg_owner(
+    identity: &crate::identity::PgIdentityStore,
+    config: AuthConfig,
+    owner: BootstrapOwner<'_>,
+) -> Result<BootstrapStatus> {
+    if [owner.email, owner.name, owner.password, owner.organization_name, owner.organization_slug]
+        .iter()
+        .any(|v| v.trim().is_empty() || v.chars().any(char::is_control))
+    {
+        return Err(BootstrapError::Invalid);
+    }
+    // Non-secret stage trace for operators; never prints identifiers or secrets.
+    fn fail(stage: &'static str) -> BootstrapError {
+        if std::env::var_os("PHAROS_BOOTSTRAP_TRACE").is_some() {
+            eprintln!("bootstrap-pg failed at stage: {stage}");
+        }
+        BootstrapError::Failed
+    }
+    let authority = crate::identity::PgSessionAuthority::with_policy(
+        config,
+        identity,
+        SignupPolicy::BootstrapOnly,
+    )
+    .await
+    .map_err(|_| fail("session_authority"))?;
+    let auth = authority.auth();
+    let response = auth
+        .call_endpoint(
+            HttpMethod::Post,
+            "/sign-up/email",
+            EndpointInput {
+                body: Some(serde_json::json!({"email":owner.email,"name":owner.name,"password":owner.password})),
+                ..Default::default()
+            },
+        )
+        .await
+        .map_err(|e| { if std::env::var_os("PHAROS_BOOTSTRAP_TRACE").is_some() { eprintln!("sign_up error: {e:?}"); } fail("sign_up") })?;
+    let body = response
+        .body
+        .json()
+        .map_err(|_| fail("sign_up_body"))?
+        .ok_or_else(|| fail("sign_up_body"))?;
+    let owner_id = body
+        .get("user")
+        .and_then(|x| x.get("id"))
+        .and_then(|x| x.as_str())
+        .ok_or(BootstrapError::Failed)?
+        .to_owned();
+    let cookie = response
+        .headers
+        .get_all("set-cookie")
+        .find_map(|s| s.split(';').next().filter(|v| v.contains("session_token=")))
+        .ok_or_else(|| fail("sign_up_user"))?
+        .to_owned();
+    // The provisioning proof must come from this live framework session.
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert(
+        "cookie",
+        axum::http::HeaderValue::from_str(&cookie).map_err(|_| fail("cookie_header"))?,
+    );
+    let proof = authority
+        .authenticate(&headers)
+        .await
+        .map_err(|_| fail("session_proof"))?
+        .ok_or_else(|| fail("session_proof"))?;
+    let response = auth
+        .call_endpoint(
+            HttpMethod::Post,
+            "/organization/create",
+            EndpointInput {
+                headers: Some(HashMap::from([("cookie".into(), cookie.clone())])),
+                body: Some(serde_json::json!({"name":owner.organization_name,"slug":owner.organization_slug})),
+                ..Default::default()
+            },
+        )
+        .await
+        .map_err(|e| { if std::env::var_os("PHAROS_BOOTSTRAP_TRACE").is_some() { eprintln!("organization_create error: {e:?}"); } fail("organization_create") })?;
+    let body = response
+        .body
+        .json()
+        .map_err(|_| fail("organization_body"))?
+        .ok_or_else(|| fail("organization_body"))?;
+    let org = body
+        .get("id")
+        .and_then(|x| x.as_str())
+        .ok_or_else(|| fail("organization_id"))?
+        .to_owned();
+    let checked = CheckedIdentity::from(identity.clone());
+    if !checked
+        .organization_exists(&org)
+        .await
+        .map_err(|_| fail("organization_exists"))?
+        || !IdentityMembership::new(&checked)
+            .is_member(&owner_id, &org)
+            .await
+            .map_err(|_| fail("membership"))?
+    {
+        return Err(BootstrapError::Failed);
+    }
+    let ledger = crate::business::BusinessLedger::open_postgres(identity)
+        .await
+        .map_err(|_| fail("business_open"))?;
+    let tenant = ledger
+        .provision_postgres(&proof, &org, "bootstrap-pg-owner-v1")
+        .await
+        .map_err(|_| fail("tenant_provision"))?;
+    drop(proof);
+    auth.call_endpoint(
+        HttpMethod::Post,
+        "/sign-out",
+        EndpointInput {
+            headers: Some(HashMap::from([("cookie".into(), cookie)])),
+            ..Default::default()
+        },
+    )
+    .await
+    .map_err(|_| fail("sign_out"))?;
+    let ready = crate::business::ready_tenants(identity, &owner_id)
+        .await
+        .map_err(|_| fail("ready_tenants"))?;
+    if !ready.iter().any(|(o, t)| o == &org && t == tenant.as_str()) {
+        return Err(fail("verify_ready"));
+    }
+    Ok(BootstrapStatus {
+        version: 1,
+        phase: "ready".into(),
+        owner_id: Some(owner_id),
+        organization_id: Some(org),
+        tenant_id: Some(tenant.as_str().to_owned()),
+    })
+}
+
 /// Open a completed bootstrap and validate its persisted organization mapping.
 pub async fn open_ready(root: &Path) -> Result<BootstrapHandles> {
     crate::directory(root).map_err(|_| BootstrapError::Incomplete)?;

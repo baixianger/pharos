@@ -9,7 +9,7 @@ use std::{
 
 fn usage() -> ! {
     eprintln!(
-        "usage: pharos-server-host serve|serve-local DATA_ROOT WEB_ROOT SECRET_FILE LOOPBACK_ADDR [WORKER_CONFIG_FILE]\n       pharos-server-host bootstrap|bootstrap-local NEW_ROOT SECRET_FILE PASSWORD_FILE EMAIL NAME ORG_NAME ORG_SLUG\n       pharos-server-host migrate-pg-identity-v2 PRIVATE_CONFIG_FILE --old-writers-stopped\n       pharos-server-host migrate-pg-business-v9 DATA_ROOT PRIVATE_CONFIG_FILE --old-writers-stopped\n       pharos-server-host init-pg PRIVATE_CONFIG_FILE\n       pharos-server-host restore-local-invitation-backup identity-v2|invitations-v1 BACKUP NEW_OUTPUT\n       pharos-server-host migrate-node-store DATA_ROOT NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host migrate-projects|migrate-collaboration-v3|migrate-collaboration-v4|migrate-collaboration-v5 DATA_ROOT TENANT_ID NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host migrate-coordinator DATA_ROOT TENANT_ID NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host migrate-feedback DATA_ROOT TENANT_ID NEW_BACKUP_FILE PRIVATE_CLASSIFICATIONS_JSON --old-binaries-stopped\n       pharos-server-host migrate-feedback-v2 DATA_ROOT TENANT_ID NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host migrate-native-human-v2 DATA_ROOT TENANT_ID NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host init-invitations DATA_ROOT\n       pharos-server-host init-collaboration|init-agent-registry|init-feedback DATA_ROOT TENANT_ID\n       pharos-server-host init-native-human|init-coordinator|init-directory|init-product-feedback DATA_ROOT TENANT_ID --old-binaries-stopped"
+        "usage: pharos-server-host serve|serve-local DATA_ROOT WEB_ROOT SECRET_FILE LOOPBACK_ADDR [WORKER_CONFIG_FILE]\n       pharos-server-host bootstrap|bootstrap-local NEW_ROOT SECRET_FILE PASSWORD_FILE EMAIL NAME ORG_NAME ORG_SLUG\n       pharos-server-host migrate-pg-identity-v2 PRIVATE_CONFIG_FILE --old-writers-stopped\n       pharos-server-host migrate-pg-business-v9 DATA_ROOT PRIVATE_CONFIG_FILE --old-writers-stopped\n       pharos-server-host init-pg PRIVATE_CONFIG_FILE\n       pharos-server-host bootstrap-pg|bootstrap-pg-local SECRET_FILE PASSWORD_FILE EMAIL NAME ORG_NAME ORG_SLUG PRIVATE_PG_CONFIG_FILE\n       pharos-server-host serve-pg|serve-pg-local SECRET_FILE LOOPBACK_ADDR PRIVATE_PG_CONFIG_FILE\n       pharos-server-host restore-local-invitation-backup identity-v2|invitations-v1 BACKUP NEW_OUTPUT\n       pharos-server-host migrate-node-store DATA_ROOT NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host migrate-projects|migrate-collaboration-v3|migrate-collaboration-v4|migrate-collaboration-v5 DATA_ROOT TENANT_ID NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host migrate-coordinator DATA_ROOT TENANT_ID NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host migrate-feedback DATA_ROOT TENANT_ID NEW_BACKUP_FILE PRIVATE_CLASSIFICATIONS_JSON --old-binaries-stopped\n       pharos-server-host migrate-feedback-v2 DATA_ROOT TENANT_ID NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host migrate-native-human-v2 DATA_ROOT TENANT_ID NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host init-invitations DATA_ROOT\n       pharos-server-host init-collaboration|init-agent-registry|init-feedback DATA_ROOT TENANT_ID\n       pharos-server-host init-native-human|init-coordinator|init-directory|init-product-feedback DATA_ROOT TENANT_ID --old-binaries-stopped"
     );
     std::process::exit(2)
 }
@@ -103,7 +103,10 @@ fn argument(args: &mut impl Iterator<Item = std::ffi::OsString>) -> std::ffi::Os
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
     let command = argument(&mut args);
-    let local = matches!(command.to_str(), Some("serve-local" | "bootstrap-local"));
+    let local = matches!(
+        command.to_str(),
+        Some("serve-local" | "bootstrap-local" | "serve-pg-local" | "bootstrap-pg-local")
+    );
     let origin = if local {
         std::env::var("PHAROS_PUBLIC_ORIGIN")
             .map_err(|_| "local origin with explicit port required")?
@@ -492,6 +495,82 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .map_err(|_| "Server configuration or store could not be opened")?;
             pharos_server_host::host_lifecycle::serve_host(listener, app, lifecycle)
                 .await.map_err(|error| -> Box<dyn std::error::Error> { error })?;
+        }
+        Some("serve-pg" | "serve-pg-local") => {
+            let secret_file = PathBuf::from(argument(&mut args));
+            let addr: SocketAddr = argument(&mut args).to_string_lossy().parse()?;
+            let config_file = PathBuf::from(argument(&mut args));
+            if args.next().is_some()
+                || !addr.ip().is_loopback()
+                || addr.port() == 0
+                || (local && !host_config.matches_local_listener(addr))
+            {
+                usage();
+            }
+            let private = read_private(&config_file, 2)?;
+            let pg: serde_json::Value = serde_json::from_str(&private)
+                .map_err(|_| "invalid private configuration")?;
+            let app_url = pg
+                .get("app_url")
+                .and_then(|v| v.as_str())
+                .ok_or("invalid private configuration")?
+                .to_owned();
+            let secret = read_private(&secret_file, 32)?;
+            let listener = tokio::net::TcpListener::bind(addr).await?;
+            let lifecycle =
+                pharos_server_host::host_lifecycle::HostLifecycle::from_config(&host_config);
+            let app = pharos_server_host::pg_host::router(secret, &host_config, app_url)
+                .await
+                .map_err(|_| "PostgreSQL host stores or authority unavailable")?;
+            pharos_server_host::host_lifecycle::serve_host(listener, app, lifecycle)
+                .await.map_err(|error| -> Box<dyn std::error::Error> { error })?;
+        }
+        Some("bootstrap-pg" | "bootstrap-pg-local") => {
+            let secret_file = PathBuf::from(argument(&mut args));
+            let password_file = PathBuf::from(argument(&mut args));
+            let email = argument(&mut args)
+                .into_string()
+                .map_err(|_| "invalid email")?;
+            let name = argument(&mut args)
+                .into_string()
+                .map_err(|_| "invalid name")?;
+            let org_name = argument(&mut args)
+                .into_string()
+                .map_err(|_| "invalid organization name")?;
+            let org_slug = argument(&mut args)
+                .into_string()
+                .map_err(|_| "invalid organization slug")?;
+            let config_file = PathBuf::from(argument(&mut args));
+            if args.next().is_some() {
+                usage();
+            }
+            let private = read_private(&config_file, 2)?;
+            let pg: serde_json::Value = serde_json::from_str(&private)
+                .map_err(|_| "invalid private configuration")?;
+            let app_url = pg
+                .get("app_url")
+                .and_then(|v| v.as_str())
+                .ok_or("invalid private configuration")?;
+            let secret = read_private(&secret_file, 32)?;
+            let password = read_private(&password_file, 8)?;
+            let owner = BootstrapOwner {
+                email: &email,
+                name: &name,
+                password: &password,
+                organization_name: &org_name,
+                organization_slug: &org_slug,
+            };
+            let identity = pharos_server::identity::PgIdentityStore::open(app_url)
+                .await
+                .map_err(|_| "PostgreSQL identity unavailable; run init-pg first")?;
+            let status = pharos_server::bootstrap::initialize_pg_owner(
+                &identity,
+                pharos_server_host::auth_config(secret, &host_config),
+                owner,
+            )
+            .await
+            .map_err(|_| "PostgreSQL owner bootstrap failed; inspect stores before retrying")?;
+            println!("{}", serde_json::to_string(&status)?);
         }
         Some("bootstrap" | "bootstrap-local") => {
             let root = PathBuf::from(argument(&mut args));

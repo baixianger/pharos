@@ -93,6 +93,11 @@ pub(crate) mod measured_pg;
 /// Never accepts DDL or an arbitrary component name.
 #[derive(Clone, Copy)]
 pub enum MeasuredComponent { Business, Agents, SuperAgent }
+/// Tenants the principal currently holds with a ready business lifecycle row.
+/// Reservation alone is not readiness; the Host must not treat it as such.
+pub async fn ready_tenants(checked:&crate::identity::PgIdentityStore,principal:&str)->Result<Vec<(String,String)>,BusinessError>{
+    tenant_provision::ready_tenants(checked,principal).await.map_err(|e|match e {store::Error::Invalid=>BusinessError::Invalid,store::Error::Denied=>BusinessError::Denied,store::Error::Conflict=>BusinessError::Conflict,store::Error::UnknownCommit=>BusinessError::UnknownCommit,store::Error::MissingCapability=>BusinessError::MissingCapability,store::Error::Unavailable=>BusinessError::Unavailable})
+}
 pub async fn initialize_measured_component(checked:&crate::identity::PgIdentityStore,migration_url:&str,component:MeasuredComponent)->Result<(),crate::control::ControlError>{
     use crate::control::initializer::{initialize,ComponentKind,MigrationCredential};
     let kind=match component {MeasuredComponent::Business=>ComponentKind::Business,MeasuredComponent::Agents=>ComponentKind::Agents,MeasuredComponent::SuperAgent=>ComponentKind::SuperAgent};

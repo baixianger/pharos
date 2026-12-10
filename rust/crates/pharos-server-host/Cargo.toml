@@ -11,6 +11,7 @@ local-invitation-test = ["pharos-server/local-invitation-test"]
 worker = ["pharos-server/superagent", "pharos-server-http/superagent-surface", "dep:rig-core", "dep:rig-reqwest", "dep:reqwest"]
 
 [dependencies]
+async-trait.workspace = true
 zeroize = "=1.9.1"
 libc = "0.2"
 pharos-server = { path = "../pharos-server", features = ["identity"] }
