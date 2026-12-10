@@ -118,6 +118,12 @@ pub async fn router(
         )
         .await
         .map_err(|_| "PostgreSQL coordinator human requests unavailable")?;
+    let agents = pharos_server_http::pg_agents::postgres_agents_router(
+        authority.clone(),
+        origins.clone(),
+    )
+    .await
+    .map_err(|_| "PostgreSQL agents unavailable")?;
     let ready_identity = identity.clone();
     let app = Router::new()
         .route(
@@ -155,7 +161,8 @@ pub async fn router(
         .merge(writes)
         .merge(stream)
         .merge(members)
-        .merge(human_requests);
+        .merge(human_requests)
+        .merge(agents);
     #[cfg(feature = "worker")]
     let app = app.merge(coordinator_human);
     Ok(app)

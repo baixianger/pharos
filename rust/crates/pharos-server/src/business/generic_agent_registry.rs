@@ -10,6 +10,8 @@ use crate::tenant_access::MembershipAuthority;
 #[derive(Clone)]
 pub(in crate::business) struct GenericAgentProof { binding:Arc<()>,tenant:String,agent:String,owner:String,member:String,session:Option<String>,digest:Vec<u8>,capability:String }
 pub(in crate::business) struct GenericAgentRegistry { tenant:CheckedTenant,binding:Arc<()> }
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub struct GenericAgentView { pub id:String,pub name:String,pub owner_principal:String,pub provider:Option<String>,pub session_ref:Option<String>,pub expires_at:i64,pub revoked:bool,pub capabilities:Vec<String> }
 fn agent_task_scope(agent:&str)->String {format!("generic-agent:{}:{}",agent.len(),agent)}
 impl GenericAgentRegistry {
  #[cfg(test)]
@@ -98,6 +100,16 @@ impl GenericAgentRegistry {
  /// Revoke only reduces authority. The original member instance may revoke
  /// its own credential; a current organization owner or admin may revoke it
  /// even if the credential's original member has since been removed.
+ /// Owner-visible agents (all of them for an organization owner or admin).
+ pub(in crate::business) async fn list(&self,actor:&Actor,admin:bool)->Result<Vec<GenericAgentView>> {
+  with_tx!(&self.tenant,tx,{
+   self.tenant.authorize(tx,actor).await?;
+   let rows=tx.query_all_raw(stmt("SELECT a.agent_id,a.name,a.owner_principal,a.provider,a.session_ref,floor(extract(epoch FROM a.expires_at))::bigint AS expires,a.revoked,COALESCE(array_agg(c.capability ORDER BY c.capability) FILTER (WHERE c.capability IS NOT NULL),'{}') AS caps FROM pharos_agent_registry.agents a LEFT JOIN pharos_agent_registry.capabilities c USING(tenant_id,agent_id) WHERE a.tenant_id=$1 AND (a.owner_principal=$2 OR $3) GROUP BY a.agent_id,a.name,a.owner_principal,a.provider,a.session_ref,a.expires_at,a.revoked ORDER BY a.agent_id",vec![self.tenant.tenant.clone().into(),actor.principal.clone().into(),admin.into()])).await.map_err(|_|Error::Unavailable)?;
+   let mut out=Vec::with_capacity(rows.len());
+   for r in rows {out.push(GenericAgentView{id:r.try_get("","agent_id").map_err(|_|Error::Unavailable)?,name:r.try_get("","name").map_err(|_|Error::Unavailable)?,owner_principal:r.try_get("","owner_principal").map_err(|_|Error::Unavailable)?,provider:r.try_get("","provider").ok(),session_ref:r.try_get("","session_ref").ok(),expires_at:r.try_get("","expires").map_err(|_|Error::Unavailable)?,revoked:r.try_get("","revoked").map_err(|_|Error::Unavailable)?,capabilities:r.try_get("","caps").unwrap_or_default()});}
+   Ok(out)
+  })
+ }
  pub(in crate::business) async fn revoke(&self,actor:&Actor,agent:&str)->Result<()> {
   if !valid(agent){return Err(Error::Invalid)}
   with_tx!(&self.tenant,tx,{self.revoke_in_tx(tx,actor,agent).await})

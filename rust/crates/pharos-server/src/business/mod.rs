@@ -69,6 +69,11 @@ pub(crate) mod generic_human_catalog;
 
 /// Explicit fresh-schema setup only; production remains closed until independent
 /// physical PG catalog measurement. Existing coordinator data is not migrated.
+/// Explicit fresh-schema setup for the generic Agent registry; production stays
+/// closed until the measured catalog gate passes.
+pub async fn initialize_generic_agent(checked:&crate::identity::PgIdentityStore, migration_url:&str)->Result<(),BusinessError>{
+    crate::control::initializer::initialize(crate::control::initializer::ComponentKind::GenericAgentRegistry,checked,crate::control::initializer::MigrationCredential(migration_url)).await.map_err(|_|BusinessError::Unavailable)
+}
 pub async fn initialize_generic_human(checked:&crate::identity::PgIdentityStore, migration_url:&str)->Result<(),BusinessError>{
     crate::control::initializer::initialize(crate::control::initializer::ComponentKind::GenericHuman,checked,crate::control::initializer::MigrationCredential(migration_url)).await.map_err(|_|BusinessError::Unavailable)
 }
@@ -93,6 +98,81 @@ pub(crate) mod measured_pg;
 /// Never accepts DDL or an arbitrary component name.
 #[derive(Clone, Copy)]
 pub enum MeasuredComponent { Business, Agents, SuperAgent }
+/// Public Agent projection; never contains a bearer token.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PgAgentView {
+    pub id: String,
+    pub name: String,
+    pub owner_principal_id: String,
+    pub provider: Option<String>,
+    pub session_ref: Option<String>,
+    pub expires_at: i64,
+    pub revoked: bool,
+    pub capabilities: Vec<String>,
+}
+fn pg_agent_error(e: store::Error) -> BusinessError {
+    match e {
+        store::Error::Invalid => BusinessError::Invalid,
+        store::Error::Denied => BusinessError::Denied,
+        store::Error::Conflict => BusinessError::Conflict,
+        store::Error::UnknownCommit => BusinessError::UnknownCommit,
+        store::Error::MissingCapability => BusinessError::MissingCapability,
+        store::Error::Unavailable => BusinessError::Unavailable,
+    }
+}
+/// Registers one Agent for the authenticated human session; the token is returned once.
+pub async fn pg_agent_register(
+    checked: &crate::identity::PgIdentityStore,
+    tenant: &crate::TenantId,
+    proof: &crate::identity::PgAuthenticatedSession,
+    name: &str,
+    provider: Option<&str>,
+    session_ref: Option<&str>,
+    expires_at: i64,
+    capabilities: &[String],
+) -> Result<(PgAgentView, zeroize::Zeroizing<String>), BusinessError> {
+    let (registry, actor) = store::generic_agent_registry::GenericAgentRegistry::open_user(checked, tenant, proof).await.map_err(pg_agent_error)?;
+    let (id, token) = registry.register(&actor, name, provider, session_ref, expires_at, capabilities).await.map_err(pg_agent_error)?;
+    let view = PgAgentView {
+        id,
+        name: name.trim().to_owned(),
+        owner_principal_id: actor.principal.clone(),
+        provider: provider.map(str::to_owned),
+        session_ref: session_ref.map(str::to_owned),
+        expires_at,
+        revoked: false,
+        capabilities: capabilities.to_vec(),
+    };
+    Ok((view, token))
+}
+/// Agents owned by the session principal, or all of them for an owner/admin.
+pub async fn pg_agent_list(
+    checked: &crate::identity::PgIdentityStore,
+    tenant: &crate::TenantId,
+    proof: &crate::identity::PgAuthenticatedSession,
+) -> Result<Vec<PgAgentView>, BusinessError> {
+    let (registry, actor) = store::generic_agent_registry::GenericAgentRegistry::open_user(checked, tenant, proof).await.map_err(pg_agent_error)?;
+    let control = crate::control::PgControlStore::open(checked).await.map_err(|_| BusinessError::Unavailable)?;
+    let mapping = control.lookup_reserved_tenant(&actor.principal, tenant).await.map_err(|e| match e {
+        crate::control::ControlError::Denied => BusinessError::Denied,
+        _ => BusinessError::Unavailable,
+    })?;
+    let membership = crate::identity::IdentityMembership::new(&checked.clone().into());
+    let admin = membership.role(&actor.principal, &mapping.organization_id).await.ok().flatten().is_some_and(|role| role.split(',').map(str::trim).any(|r| matches!(r, "owner" | "admin")));
+    let rows = registry.list(&actor, admin).await.map_err(pg_agent_error)?;
+    Ok(rows.into_iter().map(|a| PgAgentView { id: a.id, name: a.name, owner_principal_id: a.owner_principal, provider: a.provider, session_ref: a.session_ref, expires_at: a.expires_at, revoked: a.revoked, capabilities: a.capabilities }).collect())
+}
+/// Revocation only reduces authority.
+pub async fn pg_agent_revoke(
+    checked: &crate::identity::PgIdentityStore,
+    tenant: &crate::TenantId,
+    proof: &crate::identity::PgAuthenticatedSession,
+    agent: &str,
+) -> Result<(), BusinessError> {
+    let (registry, actor) = store::generic_agent_registry::GenericAgentRegistry::open_user(checked, tenant, proof).await.map_err(pg_agent_error)?;
+    registry.revoke(&actor, agent).await.map_err(pg_agent_error)
+}
+
 /// Tenants the principal currently holds with a ready business lifecycle row.
 /// Reservation alone is not readiness; the Host must not treat it as such.
 pub async fn ready_tenants(checked:&crate::identity::PgIdentityStore,principal:&str)->Result<Vec<(String,String)>,BusinessError>{

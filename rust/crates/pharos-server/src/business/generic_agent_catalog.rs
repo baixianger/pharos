@@ -166,7 +166,7 @@ SELECT json_build_object(
 
 
 /// Both open and initialize stay closed until a separate physical measurement is accepted.
-pub(crate) fn measured()->bool { false }
+pub(crate) fn measured()->bool { crate::business::measured_pg::generic_agent() }
 /// Uses the same verified identity pool and exact independent namespace binding.
 pub(super) async fn validate_namespace(checked:&crate::identity::PgIdentityStore)->super::store::Result<()> {
  if !measured(){return Err(Error::MissingCapability)}
@@ -201,4 +201,36 @@ pub(super) async fn validate_fixture(checked:&crate::identity::PgIdentityStore,p
   let mut unsafe_acl=v.clone();unsafe_acl["safe"]=false.into();assert!(validate_observation(&unsafe_acl.to_string()).is_err());assert_eq!(last_diagnostic(),"safe");
   assert!(validate_observation("{}").is_err());assert_eq!(last_diagnostic(),"tables");assert!(validate_observation("not json").is_err());assert_eq!(last_diagnostic(),"json");
  }
+}
+
+/// Test-only physical measurement on a disposable PG18.7 store.
+#[cfg(test)]
+mod measure {
+    use super::*;
+    use better_auth::seaorm::sea_orm::{DbBackend, Statement};
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "requires a disposable PG18 store with initialized identity and a private config file"]
+    async fn print_physical_catalog() {
+        let path = std::path::PathBuf::from(std::env::var_os("PHAROS_PG_AGENT_CONFIG").unwrap());
+        let raw = std::fs::read_to_string(&path).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        let app = v["app_url"].as_str().unwrap().to_owned();
+        let migration = v["migration_url"].as_str().unwrap().to_owned();
+        let identity = crate::identity::PgIdentityStore::open(&app).await.unwrap();
+        if let Err(e) = crate::control::initializer::initialize_generic_agent_for_measurement(
+            &identity,
+            crate::control::initializer::MigrationCredential(&migration),
+        )
+        .await
+        {
+            println!("PHASE={} ERR={e:?} (continuing)", crate::control::initializer::last_init_phase());
+        }
+        let (_, owner, app_role, _) = crate::control::initializer::checked_identity(&identity)
+            .await
+            .unwrap();
+        let q = Statement::from_sql_and_values(DbBackend::Postgres, CATALOG, [owner.into(), app_role.into()]);
+        let row = identity.database().query_one_raw(q).await.unwrap().unwrap();
+        let value: String = row.try_get("", "value").unwrap();
+        println!("CATALOG_JSON={value}");
+    }
 }

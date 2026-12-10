@@ -186,6 +186,15 @@ impl GenericAgentFixturePermit {
         Ok(())
     }
 }
+/// Test-only: provision the registry exactly as the fixture path does so its
+/// physical catalog can be measured on a disposable store.
+#[cfg(test)]
+pub(crate) async fn initialize_generic_agent_for_measurement(
+    checked: &PgIdentityStore,
+    credential: MigrationCredential<'_>,
+) -> Result<()> {
+    initialize_component(ComponentKind::GenericAgentRegistry, credential.0, checked, true).await
+}
 #[cfg(test)]
 pub(crate) async fn initialize_generic_agent_fixture(permit:&GenericAgentFixturePermit,checked:&PgIdentityStore,credential:MigrationCredential<'_>)->Result<()> {
     permit.check(checked).await?;

@@ -66,6 +66,9 @@ pub mod pg_node_http;
 #[cfg(feature = "server-identity")]
 pub mod pg_human_worker;
 #[cfg(feature = "server-identity")]
+#[cfg(feature = "server-identity")]
+pub mod pg_agents;
+#[cfg(feature = "server-identity")]
 pub mod pg_channel_members;
 #[cfg(feature = "server-identity")]
 pub mod pg_channel_stream;
