@@ -40,7 +40,8 @@ summary: 2026-12-10 收尾：PG Host 的 Super Agent 表面（direct/run/inbox/s
 24. Node 生命周期：status/peers 200；owner revoke 200 后旧 token 401、节点列表为空；同一 Ed25519 身份 re-enroll 200，presence/session 恢复，旧 session 重新可见。证据 `pg-node-lifecycle.txt`。
 25. 会话恢复原语：`GET /nodes/me/sessions` 用节点 token 返回自己发布过的 session（含 projectRef/频道），无 token 401；心跳后 presence 变 `recent`。证据 `pg-node-session-recovery.txt`。
 26. 回归冒烟与剩余拆解：SA run completed、turns 1→2、节点 session 3 条；host 回归 79 通过、2 个失败仅因 `PHAROS_SYNTHETIC_NODE_BINARY` 未设置。剩余四块的依赖与切片写在 `internal/design/2026-12-10_pg-remaining.md`。
-27. Node 命令流第 1 片：`/nodes/me/stream` WebSocket 已挂载，Bearer+tenant+Origin 校验，Hello(v2) → Welcome(30s heartbeat)，坏 token 握手 401，服务端记录 connected/disconnected。下一片是 dispatch/receipt/grant。证据 `pg-node-stream-slice1.txt`。
+27. Node 命令流第 1 片：`/nodes/me/stream` WebSocket 已挂载，Bearer+tenant+Origin 校验，Hello(v2) → Welcome(30s heartbeat)，坏 token 握手 401，服务端记录 connected/disconnected。证据 `pg-node-stream-slice1.txt`。
+28. 在线 hub：认证连接注册到进程内 hub，owner `GET /nodes/online` 返回在线 node id；连接前/后/断开三态实测正确。下一片是 dispatch/receipt/grant。证据 `pg-node-stream-online.txt`。
 
 ## 下一步（按序）
 
