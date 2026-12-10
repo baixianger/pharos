@@ -92,6 +92,12 @@ sudo docker compose --env-file /dev/null \
 - **不迁移** `session` 与 `deviceCode`：切换后所有客户端需重新登录/重新配设备。
 - 实测（2026-12-10，本机 PG18.7）：复制 1/1/1/1/1/1 行；用迁移后的账号在 PG Host 登录 200，`/api/v1/me` 返回同一 user id 与显示名；`/api/v1/tenants` 为空（控制映射与租户 lifecycle 尚未迁移，是 M4 下一步）。证据 `internal/evidence/2026-12-10_pg-provision/pg-identity-migration-verify.json`。
 
+## 租户映射迁移（M4 第二步）
+
+- `migrate-sqlite-tenant PRIVATE_CONFIG SQLITE_ROOT --old-writers-stopped`：从 `mapping.sqlite` 取唯一 ready 映射的组织，从 `identity.sqlite` 取 owner/admin，用 `reserve_org` 幂等预留 PG 租户，再在单个事务里写入 `tenant_lifecycle(state='ready')`（要求当前存在 owner/admin 成员），最后以 owner 身份回读 ready 租户。
+- **不保留原 tenant id**：PG 侧会分配新的 `tenant-…`；后续业务数据迁移按新 id 重写。客户端从 `/api/v1/tenants` 重新获取即可。
+- 实测（2026-12-10，本机 PG18.7）：迁移账号登录 200，`/api/v1/tenants` 返回 `tenant-79ee0435…`。证据 `internal/evidence/2026-12-10_pg-provision/pg-tenant-migration-verify.json`。
+
 ## 从开发机连接
 
 ```sh

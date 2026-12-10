@@ -1,5 +1,5 @@
 ---
-summary: 2026-12-10：PG Host 的 M1–M3 前三步已在测试服实测通过；M4 身份库已可真实迁移并验证登录，剩下租户映射/业务数据与缺失的 SA/webhook/连接器 store。
+summary: 2026-12-10：PG Host 的 M1–M3 前三步已在测试服实测通过；M4 身份与租户映射已在本机真实迁移并验证登录+租户可见，剩下业务数据与缺失的 SA/webhook/连接器 store。
 ---
 
 # Handoff — 2026-12-10
@@ -20,12 +20,14 @@ summary: 2026-12-10：PG Host 的 M1–M3 前三步已在测试服实测通过�
 5. M3 第一步：在真实 PG18.7 上测量 generic human catalog 并与仓库参考比对相等，门禁改为源码哈希；测试服人机请求创建/列表/决策全部 200。
 6. M3 第二步：同样测量并启用 generic agent registry；测试服 agent 注册（201 + 一次性 `pha1_` token）、列表、撤销均 200，错误 Origin 403。
 7. M3 第三步：agent 入频道后带 `pha1_` bearer 发言，事务内重验凭证/能力/频道成员/租户 ready；读回 `author.kind=agent`；移出频道或撤销后 403。
-8. M4 第一步：`migrate-sqlite-identity` 把 SQLite v2 身份的六张表复制进空 PG identity；本机验证迁移账号登录 PG Host 成功、id 不变、tenants 暂空。
+8. M4 第一步：`migrate-sqlite-identity` 把 SQLite v2 身份的六张表复制进空 PG identity；本机验证迁移账号登录 PG Host 成功、id 不变。
+9. M4 第二步：`migrate-sqlite-tenant` 预留 PG 租户并写 ready lifecycle；本机验证迁移账号的 `/api/v1/tenants` 返回新租户。
 5. 测试服 PG 实例只回环、独立 compose；产品 stack 与 SQLite 数据未动。证据 `internal/evidence/2026-12-10_pg-provision/`。
 
 ## 下一步（PG 车道）
 
-- **M4 第二步**：把 mapping/control 映射与 `tenant_lifecycle` 迁过去（现在迁移账号的 tenants 还是空），再迁频道/线程/消息/任务。
+- **M4 第三步**：迁频道/线程/消息/成员/任务（SQLite collaboration → `pharos_business`），按新的 PG tenant id 重写；之后是 agent 重新登记与 outbox/receipt 重建。
+- 测试服上的 M4 演练需要一个**空的**新 PG 库（现有 `pharos` 库已有合成 owner，迁移会被拒绝），切换库名需与现网 stack 分离。
 - **M3 续**：会话绑定/恢复、Super Agent 订阅与运行（SA 需要 `pharos_agents` + model profiles 的 provisioning 路径，目前只有 worker grant 会写）、worker/Node 投递。
 - **M4 底数（已盘点，2026-12-10）**：见 `internal/design/2026-12-10_m4-migration-plan.md` 与 `internal/evidence/2026-12-10_pg-provision/sqlite-inventory-20261210.json`。身份/映射/频道/线程/消息/任务/agent 可脚本迁移；**SA direct/note/settings、webhook、connections、model_keys 在 PG 侧没有 store**，切换前必须补或明确舍弃。
 - 决策点：SA/worker 身份走 AgentTx（`pharos_agents`）还是现在的 generic registry；这决定 M3 剩余项和 M4 的 agent 迁移形态。
