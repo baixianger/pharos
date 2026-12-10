@@ -186,7 +186,7 @@ impl CheckedTenant {
             self.channel(tx,a,channel).await?;
             let role:String=tx.query_one_raw(stmt("SELECT role FROM pharos_business.channel_members WHERE tenant_id=$1 AND channel_id=$2 AND principal_id=$3 AND membership_id=$4 AND active FOR SHARE",vec![self.tenant.clone().into(),channel.into(),a.principal.clone().into(),a.membership.clone().into()])).await.map_err(|_|Error::Unavailable)?.ok_or(Error::Denied)?.try_get("","role").map_err(|_|Error::Unavailable)?;
             if !role.split(',').map(str::trim).any(|r|r=="owner"){return Err(Error::Denied)}
-            let node_ok=tx.query_one_raw(stmt("SELECT 1 AS ok FROM pharos_nodes.credentials WHERE tenant_id=$1 AND node_id=$2 AND NOT revoked AND expires_at>clock_timestamp() FOR SHARE",vec![self.tenant.clone().into(),node.into()])).await.map_err(|_|Error::Unavailable)?;
+            let node_ok=tx.query_one_raw(stmt("SELECT 1 AS ok FROM pharos_nodes.credentials WHERE tenant=$1 AND node_id=$2 AND NOT revoked FOR SHARE",vec![self.tenant.clone().into(),node.into()])).await.map_err(|_|Error::Unavailable)?;
             if node_ok.is_none(){return Err(Error::Denied)}
             let session_ok=tx.query_one_raw(stmt("SELECT 1 AS ok FROM pharos_directory.sessions WHERE tenant=$1 AND node_id=$2 AND session_ref=$3 FOR SHARE",vec![self.tenant.clone().into(),node.into(),session.into()])).await.map_err(|_|Error::Unavailable)?;
             if session_ok.is_none(){return Err(Error::Invalid)}
