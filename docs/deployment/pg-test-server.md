@@ -155,7 +155,9 @@ sudo docker compose --env-file /dev/null \
 
 ## Node 注册入口（M3 第十三步）
 
-- 真实 Node CLI enrollment 目前被两个条件挡住：CLI 要求 `--base-url` 与 `--origin` 同 origin，而 PG Host 只监听回环、公开 origin 走 Cloudflare 隧道（`constpi-com.l.ink`）当前不可达；并且 `node connect` 首次 enrollment 需要交互式登录与 TTY 确认。因此本轮只验证到 challenge 路由，签名 enrollment 留给下一轮解决（本地回环 origin 方案或隧道恢复）。
+- 真实 enrollment（2026-12-10）：绕过 CLI 的 origin 限制，用原生 HTTP + Ed25519 完成——owner 登录 → challenge → 构造 `EnrollmentProof`（canonical bytes 按协议）→ 签名 → `POST /nodes/enrollments` 200，得到 `ed25519:119d6d46…` 与一次性 `phn1_` token；device/node 身份保存在 `/srv/pharos/pg/node-test/`（0600）。
+- 目录发布：`PUT /nodes/me/presence` 200（presence=recent）；`PUT /nodes/me/sessions/pg-test-session` 200，owner 的 `/nodes` 与 `/sessions` 都能看到该节点和 session（含频道 e5a1d384…）。
+- 边界：带 `projectRef` 的 session 发布返回 503——`directory_pg.rs` 的 `projects_catalog_measured_gate()` 仍是硬编码 `MissingCapability`；不带 projectRef 的 session 正常。CLI 的 `node connect` 首次 enrollment 仍受 base==origin 与交互式 TTY 限制，但 HTTP 路径已验证。证据 `pg-node-enrollment-live.txt`。
 
 
 - `pg_nodes_router` 已挂到 PG Host：`POST /api/v1/tenants/{t}/nodes/challenges`、`/nodes/enrollments`、`GET /nodes/me`、`/nodes/me/peers`、`DELETE /nodes/{id}`，与目录的 `GET /nodes`、presence/session 路由共用同一 checked authority 与 Origin。

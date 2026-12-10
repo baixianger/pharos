@@ -34,14 +34,15 @@ summary: 2026-12-10 收尾：PG Host 的 Super Agent 表面（direct/run/inbox/s
 18. worker 租户密钥：`modelSecret.kind=tenantKey` 时 worker 从 `pharos_model_keys` 解密，按回合交给模型；keyId 进 digest。实测创建 `mk_1cd3f302…`（ciphertext 67B）、worker idle、订阅 v4、run completed。证据 `pg-worker-tenant-key.txt`。
 19. 用量：worker 每完成一个模型回合给当月 `turns` +1（runs/tokens 未上报前为 0）；实测 0 → 1。证据 `pg-model-usage.txt`。
 20. Node 注册入口：`pg_nodes_router` 已挂到 PG Host（challenge/enrollment/status/peers/revoke）；owner challenge 200、缺 Origin 403、agent bearer 401、伪造 enrollment 400、`GET /nodes` 200 空。证据 `pg-node-enrollment.json`。
-21. 真实 Node enrollment 的阻塞：CLI 要求 `--base-url` 与 `--origin` 同 origin，而 PG Host 只监听回环、公开 origin 的 Cloudflare 隧道当前不可达；`node connect` 首次 enrollment 还需要交互式登录与 TTY 确认。下一轮要选：本地回环 origin 方案（临时改 origin 并重签）或修复隧道，或在 CLI 增加仅测试用的 loopback-base 选项。
+21. 真实 Node enrollment：已用原生 HTTP + Ed25519 打通（owner 登录 → challenge → proof canonical bytes → 签名 → enrollments 200），节点 `ed25519:119d6d46…`、device 文件 `/srv/pharos/pg/node-test/device.json`（0600）；presence 200、session `pg-test-session` 发布 200，owner 的 `/nodes` 与 `/sessions` 可见。证据 `pg-node-enrollment-live.txt`。CLI 的 base==origin/交互式限制仍在，但 HTTP 路径可用。
 22. 配置泄露与轮换：`/srv/pharos/pg/config/*.json` 的 `app_url`/`migration_url` 内嵌角色密码，排查时误打印到会话；**已轮换** `pharos_pg_app`/`pharos_pg_migrator`、重写 5 个配置 JSON 并重建 pg-host（`/ready` 200、worker authenticated、psql `SELECT 1` 通过）。证据 `pg-password-rotation.txt`。
+23. Node session 的 projectRef 仍被硬门禁：`directory_pg.rs` 的 `projects_catalog_measured_gate()` 返回 `MissingCapability`，带 projectRef 的发布 503；不带 projectRef 正常。下一轮要么测量 projects catalog 打开门禁，要么明确 session 不带 project。
 
 ## 下一步（按序）
 
 1. **SA 运行面（已完成）**：direct/run/inbox/settings/note/memory/coordinator human 均已实测；worker 已消费 run 并返回 assistant 文本。剩余是 worker 按租户 key 取密钥（当前用 host 级文件 key）与 `dispatch_task` consent 的取舍。设计与表映射见 `internal/design/2026-12-10_pg-sa-surface.md`。
 2. ~~解 `pg_coordinator_human`~~：已完成（2026-12-10）。`pharos_human` 组件已测量并初始化，列表读取实测 200；view/decide 要等 worker 产生真实的 coordinator 请求后再验证。
-3. **worker/Node 投递**：SA 侧（含租户 key 与用量）已跑通，Node 注册入口已挂载；剩下真实签名 enrollment、Node 命令流/任务执行闭环与会话绑定。
+3. **worker/Node 投递**：SA 侧与 Node 注册/目录发布已跑通；剩下 Node 命令流/任务执行闭环、projects 门禁下的 projectRef session，以及会话绑定。
 4. **webhooks / connections**：schema + 加密（host secret 派生）+ 投递/刷新；model keys 的存储与 HTTP 已完成，只差 worker tenant-key 解析。
 5. **会话绑定/恢复**。
 6. **切换**：按 runbook 新空库重跑迁移 → agents 重登记 → 停旧 writers → 切流量 → 保留 SQLite 回滚。
