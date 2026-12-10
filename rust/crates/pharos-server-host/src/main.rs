@@ -9,7 +9,7 @@ use std::{
 
 fn usage() -> ! {
     eprintln!(
-        "usage: pharos-server-host serve|serve-local DATA_ROOT WEB_ROOT SECRET_FILE LOOPBACK_ADDR [WORKER_CONFIG_FILE]\n       pharos-server-host bootstrap|bootstrap-local NEW_ROOT SECRET_FILE PASSWORD_FILE EMAIL NAME ORG_NAME ORG_SLUG\n       pharos-server-host migrate-pg-identity-v2 PRIVATE_CONFIG_FILE --old-writers-stopped\n       pharos-server-host migrate-pg-business-v9 DATA_ROOT PRIVATE_CONFIG_FILE --old-writers-stopped\n       pharos-server-host init-pg PRIVATE_CONFIG_FILE\n       pharos-server-host init-pg-component PRIVATE_CONFIG_FILE business|agents|superagent|generic-human|generic-agent\n       pharos-server-host migrate-sqlite-identity PRIVATE_CONFIG_FILE SQLITE_IDENTITY --old-writers-stopped\n       pharos-server-host migrate-sqlite-tenant PRIVATE_CONFIG_FILE SQLITE_ROOT --old-writers-stopped\n       pharos-server-host bootstrap-pg|bootstrap-pg-local SECRET_FILE PASSWORD_FILE EMAIL NAME ORG_NAME ORG_SLUG PRIVATE_PG_CONFIG_FILE\n       pharos-server-host serve-pg|serve-pg-local SECRET_FILE LOOPBACK_ADDR PRIVATE_PG_CONFIG_FILE\n       pharos-server-host restore-local-invitation-backup identity-v2|invitations-v1 BACKUP NEW_OUTPUT\n       pharos-server-host migrate-node-store DATA_ROOT NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host migrate-projects|migrate-collaboration-v3|migrate-collaboration-v4|migrate-collaboration-v5 DATA_ROOT TENANT_ID NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host migrate-coordinator DATA_ROOT TENANT_ID NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host migrate-feedback DATA_ROOT TENANT_ID NEW_BACKUP_FILE PRIVATE_CLASSIFICATIONS_JSON --old-binaries-stopped\n       pharos-server-host migrate-feedback-v2 DATA_ROOT TENANT_ID NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host migrate-native-human-v2 DATA_ROOT TENANT_ID NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host init-invitations DATA_ROOT\n       pharos-server-host init-collaboration|init-agent-registry|init-feedback DATA_ROOT TENANT_ID\n       pharos-server-host init-native-human|init-coordinator|init-directory|init-product-feedback DATA_ROOT TENANT_ID --old-binaries-stopped"
+        "usage: pharos-server-host serve|serve-local DATA_ROOT WEB_ROOT SECRET_FILE LOOPBACK_ADDR [WORKER_CONFIG_FILE]\n       pharos-server-host bootstrap|bootstrap-local NEW_ROOT SECRET_FILE PASSWORD_FILE EMAIL NAME ORG_NAME ORG_SLUG\n       pharos-server-host migrate-pg-identity-v2 PRIVATE_CONFIG_FILE --old-writers-stopped\n       pharos-server-host migrate-pg-business-v9 DATA_ROOT PRIVATE_CONFIG_FILE --old-writers-stopped\n       pharos-server-host init-pg PRIVATE_CONFIG_FILE\n       pharos-server-host init-pg-component PRIVATE_CONFIG_FILE business|agents|superagent|generic-human|generic-agent\n       pharos-server-host migrate-sqlite-identity PRIVATE_CONFIG_FILE SQLITE_IDENTITY --old-writers-stopped\n       pharos-server-host migrate-sqlite-tenant PRIVATE_CONFIG_FILE SQLITE_ROOT --old-writers-stopped\n       pharos-server-host migrate-sqlite-collaboration PRIVATE_CONFIG_FILE SQLITE_ROOT --old-writers-stopped\n       pharos-server-host bootstrap-pg|bootstrap-pg-local SECRET_FILE PASSWORD_FILE EMAIL NAME ORG_NAME ORG_SLUG PRIVATE_PG_CONFIG_FILE\n       pharos-server-host serve-pg|serve-pg-local SECRET_FILE LOOPBACK_ADDR PRIVATE_PG_CONFIG_FILE\n       pharos-server-host restore-local-invitation-backup identity-v2|invitations-v1 BACKUP NEW_OUTPUT\n       pharos-server-host migrate-node-store DATA_ROOT NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host migrate-projects|migrate-collaboration-v3|migrate-collaboration-v4|migrate-collaboration-v5 DATA_ROOT TENANT_ID NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host migrate-coordinator DATA_ROOT TENANT_ID NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host migrate-feedback DATA_ROOT TENANT_ID NEW_BACKUP_FILE PRIVATE_CLASSIFICATIONS_JSON --old-binaries-stopped\n       pharos-server-host migrate-feedback-v2 DATA_ROOT TENANT_ID NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host migrate-native-human-v2 DATA_ROOT TENANT_ID NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host init-invitations DATA_ROOT\n       pharos-server-host init-collaboration|init-agent-registry|init-feedback DATA_ROOT TENANT_ID\n       pharos-server-host init-native-human|init-coordinator|init-directory|init-product-feedback DATA_ROOT TENANT_ID --old-binaries-stopped"
     );
     std::process::exit(2)
 }
@@ -251,6 +251,33 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 return Err("tenant read-back mismatch".into());
             }
             println!("{}", serde_json::json!({"org":org,"tenant":mapping.tenant_id.as_str()}));
+        }
+        Some("migrate-sqlite-collaboration") => {
+            // Copies channels, members, threads and messages into the reserved tenant.
+            let config = PathBuf::from(argument(&mut args));
+            let source = PathBuf::from(argument(&mut args));
+            if argument(&mut args) != "--old-writers-stopped" || args.next().is_some() { usage(); }
+            let private = read_private(&config, 2)?;
+            let config: serde_json::Value = serde_json::from_str(&private).map_err(|_| "invalid private configuration")?;
+            let app = config.get("app_url").and_then(|v| v.as_str()).ok_or("invalid private configuration")?;
+            let identity = pharos_server::identity::PgIdentityStore::open(app).await
+                .map_err(|_| "PostgreSQL identity unavailable; run init-pg first")?;
+            let read = |db: &std::path::Path, sql: &str| -> Result<String, Box<dyn std::error::Error>> {
+                let connection = rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+                Ok(connection.query_row(sql, [], |row| row.get::<_, String>(0))?)
+            };
+            let org = read(&source.join("mapping.sqlite"), "SELECT org_id FROM mappings WHERE state='ready' ORDER BY org_id LIMIT 1")?;
+            let principal = read(&source.join("identity.sqlite"), "SELECT \"userId\" FROM member WHERE role IN ('owner','admin') ORDER BY id LIMIT 1")?;
+            let control = pharos_server::control::PgControlStore::open(&identity).await
+                .map_err(|_| "PostgreSQL control unavailable")?;
+            let mapping = control.reserve_org(&principal, &org, "migrate-tenant-v1").await
+                .map_err(|_| "tenant reservation rejected")?;
+            let report = pharos_server::business::migrate_collaboration_into_tenant(&identity, &mapping.tenant_id, &source).await
+                .map_err(|_| "collaboration migration rejected; target tenant must be empty")?;
+            println!("{}", serde_json::json!({
+                "tenant":mapping.tenant_id.as_str(),"channels":report.channels,
+                "members":report.members,"threads":report.threads,"messages":report.messages
+            }));
         }
         Some("migrate-pg-identity-v2") => {
             let config = PathBuf::from(argument(&mut args));
