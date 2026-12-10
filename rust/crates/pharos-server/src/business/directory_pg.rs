@@ -25,7 +25,7 @@ async fn directory_catalog_measured_gate(identity:&PgIdentityStore)->Result<()> 
  super::directory_catalog::validate(&identity.database(),&id.0,&id.3,&id.1,&id.2).await
 }
 // Must validate the separately versioned Projects namespace first.
-fn projects_catalog_measured_gate()->Result<()> {Err(Error::MissingCapability)}
+fn projects_catalog_measured_gate()->Result<()> {if crate::business::measured_pg::projects() {Ok(())} else {Err(Error::MissingCapability)}}
 impl PgDirectory {
  pub(crate) async fn human(identity:&PgIdentityStore,tenant:&crate::TenantId,proof:&PgAuthenticatedSession,member:&str)->Result<Self>{
   if !proof.matches(identity)||!valid(member){return Err(Error::Denied)}
