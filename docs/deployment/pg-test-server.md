@@ -146,6 +146,13 @@ sudo docker compose --env-file /dev/null \
 - 实测（2026-12-10，测试服）：第一轮 `remember deploy_color=teal` → run completed、助手 “done”；第二轮 `recall deploy_color` → 助手 “teal”；`memory` 行 `deploy_color|teal|75a56833…`，两个 `model_tools` 均 `terminal`。证据 `pg-memory-live.json`、`pg-memory-tools.txt`。
 - 注意：开启 `memory_tools` 会改变 profile digest，必须重新签发订阅；新增工具时 advance 白名单也要同步（见 `internal/pitfalls/2026-12-10_fixed-tool-triple-wiring.md`）。
 
+## Worker 租户密钥（M3 第十二步）
+
+- PG profile 现在接受 `modelSecret.kind=tenantKey`：worker 每个 tick 从 `pharos_model_keys` 解密该租户的 key，把明文只交给本次回合的 `ConfiguredModel`，不进入配置文件或日志。
+- profile digest 的 `credentialRef` 记 `{kind:tenantKey,keyId}`：同一 keyId 轮换值不需要重签订阅；换到新 keyId 才需要改 worker 配置并重签。
+- 实测（2026-12-10，测试服）：用 host 级 key 文件创建租户 key `mk_1cd3f302…`（ciphertext 67 字节、active），worker 启动后 `idle`（说明解密成功），订阅重签到 `sa-worker` v4，direct run `e07d32aa…` completed。证据 `pg-worker-tenant-key.txt`。
+- 边界：worker 还没有把 turns/tokens 写进 `pharos_model_keys.usage`；用量统计仍是 0。
+
 ## PG worker 循环（M3 第九步）
 
 - `serve-pg` 为每个 worker binding 启动一个循环：先解析 `agentSecret` 与 `modelSecret`，两者都可用才打开 `PgSuperAgentService` 并调用 `pg_run_ready_once`；任一缺失只记录一次状态、不取 run，避免把频道锁在 `active_run`。任务进入 Host 生命周期，随 `worker_cancelled` 退出并被 drain。

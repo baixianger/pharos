@@ -31,12 +31,13 @@ summary: 2026-12-10 收尾：PG Host 的 Super Agent 表面（direct/run/inbox/s
 15. coordinator human 端到端：direct run 调 `request_human_input` → run `waiting` → owner 列表/view/decide → run `completed`，助手回复 “Yes — the PG coordinator probe is approved.”。DB 里 request `decided/revision 2`、decision + outbox 两条事件齐全。证据 `pg-coordinator-human-live.json`、`pg-coordinator-human-e2e.txt`。
 16. direct 固定工具：`create_thread` 实测 `terminal`、`run_thread` 绑定新线程、business thread open；`request_human_input` 同样通过。修复点有两个：`authorize_persisted_run()` 的对 source 拒绝改为 `authorize_checked_run()`（`4e5b270b`），以及 `direct_consent` 的版本键必须是 `version`（`94de19bf`）。
 17. 频道 memory：PG profile 可选开启 `remember`/`recall`，落 v4 `memory` 表；实测 remember→“done”、recall→“teal”，memory 行 `deploy_color|teal`、两个工具 terminal。`memory_tools` 进入 profile digest，开启后需重签订阅；新增固定工具要同步 advance 白名单（`5a62ae92`）。证据 `pg-memory-live.json`、`pg-memory-tools.txt`。
+18. worker 租户密钥：`modelSecret.kind=tenantKey` 时 worker 从 `pharos_model_keys` 解密，按回合交给模型；keyId 进 digest。实测创建 `mk_1cd3f302…`（ciphertext 67B）、worker idle、订阅 v4、run completed。证据 `pg-worker-tenant-key.txt`。用量尚未写回 `usage` 表。
 
 ## 下一步（按序）
 
 1. **SA 运行面（已完成）**：direct/run/inbox/settings/note/memory/coordinator human 均已实测；worker 已消费 run 并返回 assistant 文本。剩余是 worker 按租户 key 取密钥（当前用 host 级文件 key）与 `dispatch_task` consent 的取舍。设计与表映射见 `internal/design/2026-12-10_pg-sa-surface.md`。
 2. ~~解 `pg_coordinator_human`~~：已完成（2026-12-10）。`pharos_human` 组件已测量并初始化，列表读取实测 200；view/decide 要等 worker 产生真实的 coordinator 请求后再验证。
-3. **worker/Node 投递（SA 侧已跑通）**：真实模型回合已验证；剩下的是 worker 按租户 key（`mk_…`）取密钥的路径，以及 Node 投递/任务闭环。
+3. **worker/Node 投递**：SA 侧（含租户 key）已跑通；剩下 Node 投递/任务闭环与 model-key 用量写回。
 4. **webhooks / connections**：schema + 加密（host secret 派生）+ 投递/刷新；model keys 的存储与 HTTP 已完成，只差 worker tenant-key 解析。
 5. **会话绑定/恢复**。
 6. **切换**：按 runbook 新空库重跑迁移 → agents 重登记 → 停旧 writers → 切流量 → 保留 SQLite 回滚。

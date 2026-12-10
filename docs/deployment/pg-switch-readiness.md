@@ -30,6 +30,7 @@ summary: PG Host 的切换就绪清单（2026-12-10）：身份/租户/频道/�
 | Worker token 认证、过期 run 清理、按 requestKey 恢复 | `pg-worker-auth-expiry.txt`、`pg-superagent-recovery-vps.json` |
 | 真实模型回合：direct run 完成并返回 assistant 文本 | `pg-worker-live.json`、`pg-worker-live-plain.txt` |
 | 租户 model keys（加密存储/列表/撤销/用量/提供商） | `pg-model-keys-vps.json`、`pg-model-keys-delete.json` |
+| Worker 按租户 key 解密并完成真实回合 | `pg-worker-tenant-key.txt` |
 | SPA 与 API 404 分离；`/ready` 覆盖七个 store | 端点盘点 `pg-host-endpoint-sweep.json` |
 | 离线迁移：身份 → 租户 → 频道/成员/线程/消息/任务 | 测试服真实数据演练 `pg-switch-rehearsal-20261210.json`（4 频道/20 线程/30 消息/15 任务逐项一致） |
 
@@ -37,7 +38,7 @@ summary: PG Host 的切换就绪清单（2026-12-10）：身份/租户/频道/�
 
 | 缺什么 | 需要什么 | 粗估 |
 | --- | --- | --- |
-| Super Agent 运行面：tenant-key worker 路径与 dispatch_task | 订阅、settings、direct、run/inbox、note/memory、coordinator human、worker 消费与 model keys 存储已就绪；仍需 worker 按租户 key 取密钥，以及 dispatch_task consent 的取舍 | 数周 |
+| Super Agent 运行面：用量与 dispatch_task | 订阅、settings、direct、run/inbox、note/memory、coordinator human、worker 消费与租户 key 路径已就绪；仍需 model-key 用量记录与 dispatch_task consent 取舍 | 数周 |
 | webhooks（4 订阅、8 事件、23 审计） | `pharos_webhooks` schema（含加密密钥派生）+ 投递 worker | 数天–1 周 |
 | connections（4 条） | 连接器 store + token 加密 + 刷新/撤销 | 数天 |
 | model keys（1 条 + 用量） | 租户密钥 store + worker tenant-key 路径 | 数天 |
