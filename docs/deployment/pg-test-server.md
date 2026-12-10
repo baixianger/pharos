@@ -86,6 +86,12 @@ sudo docker compose --env-file /dev/null \
 - 所有者用 `PUT/DELETE /api/v1/tenants/{t}/channels/{c}/agents/{agent}`（body `{"role":"member"}`）把 agent 加入/移出频道。
 - 实测（2026-12-10，测试服）：注册 201 → 入频道 200 → agent 带 bearer 发言 200（读回 `author.kind=agent`）→ 移出后 403 → 撤销后 403。证据 `internal/evidence/2026-12-10_pg-provision/pg-agent-post-vps.json`。
 
+## 身份迁移（M4 第一步）
+
+- `pharos-server-host migrate-sqlite-identity PRIVATE_CONFIG SQLITE_IDENTITY --old-writers-stopped`：把 SQLite 身份库 v2 的 `user / account / organization / member / team / teamMember` 逐行复制进**空的** PG identity store，保留 id 与密码哈希；目标已有任何用户则拒绝。
+- **不迁移** `session` 与 `deviceCode`：切换后所有客户端需重新登录/重新配设备。
+- 实测（2026-12-10，本机 PG18.7）：复制 1/1/1/1/1/1 行；用迁移后的账号在 PG Host 登录 200，`/api/v1/me` 返回同一 user id 与显示名；`/api/v1/tenants` 为空（控制映射与租户 lifecycle 尚未迁移，是 M4 下一步）。证据 `internal/evidence/2026-12-10_pg-provision/pg-identity-migration-verify.json`。
+
 ## 从开发机连接
 
 ```sh
