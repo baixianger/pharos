@@ -8,7 +8,7 @@ summary: 2026-12-09 收尾：缺口盘点与 P0/P1 修复已完成并发版验�
 
 - `main` = `418ee3cb`；客户端 **2.0.27** 在 mini 与 Pro 上都已安装，节点在线。
 - Server 镜像 **`418ee3cb`**（含成员 `memberId`）已部署，`/ready` 200。
-- 定向投递进度：入口不再 501、`targetMemberIds` 能进 chat store、`/members` 现在返回 `memberId`；用正确的 `memberId` 发送仍返回 **400**，因为目标成员**没有会话绑定**（`sessionRef=null`）。
+- 定向投递进度：**带目标的消息已经能发（200）并读回 `targetMemberIds`**（`5d86bef5`，按 owner 定的「先落库、逐目标处理」语义）；`/members` 返回 `memberId`。剩下逐目标状态与防循环。
 
 ## 定向投递的最终语义（owner 确认）
 
@@ -26,9 +26,13 @@ agent 常驻在线；离线只发生在盒盖/断网。带目标的消息**先�
 
 ## 下一步（定向投递）
 
-1. 给目标 agent 建立会话绑定（或换一个已有绑定成员的频道），用 `memberId` 发送，确认 200 且读回 `targetMemberIds`。
-2. 再做逐目标回执（每个 (message, member) 独立状态）与防循环（速率/去重/链深）。
-3. 之后是 SA 记忆/计划（SQLite 两张表 + 四个工具）、Web 目视、opencode、收尾发版。
+已完成：入口放行、目标落库、读回带目标（`5d86bef5`，真机 200 + `targets=1`）。
+
+待做：
+1. 逐目标状态：`delivered / awakened / archived / queued / no_binding`，部分成功合法。
+2. 防循环：sender→target 速率、窗口去重、链深上限。
+3. 端到端：一个可投递 + 一个 archive + 一个无绑定。
+4. 之后是 SA 记忆/计划（SQLite 两张表 + 四个工具）、Web 目视、opencode、收尾发版。
 
 ## 已知坑
 
