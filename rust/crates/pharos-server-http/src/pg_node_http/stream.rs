@@ -15,8 +15,45 @@ use pharos_server::{TenantId, identity::PgSessionAuthority, nodes::{NodeCredenti
 use serde_json::json;
 use std::{collections::HashSet, sync::Arc, time::Duration};
 
+/// Online node connections for this Host process. Dispatch will look up its
+/// target here; the owner read API only exposes node ids.
+#[derive(Default)]
+pub struct PgNodeStreamHub {
+    online: std::sync::Mutex<std::collections::HashMap<(String, String), usize>>,
+}
+impl PgNodeStreamHub {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    fn add(&self, tenant: &str, node: &str) {
+        let mut online = self.online.lock().unwrap_or_else(|e| e.into_inner());
+        *online.entry((tenant.to_owned(), node.to_owned())).or_default() += 1;
+    }
+    fn remove(&self, tenant: &str, node: &str) {
+        let mut online = self.online.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(count) = online.get_mut(&(tenant.to_owned(), node.to_owned())) {
+            *count -= 1;
+            if *count == 0 {
+                online.remove(&(tenant.to_owned(), node.to_owned()));
+            }
+        }
+    }
+    fn list(&self, tenant: &str) -> Vec<String> {
+        let online = self.online.lock().unwrap_or_else(|e| e.into_inner());
+        let mut nodes: Vec<String> = online
+            .keys()
+            .filter(|(t, _)| t == tenant)
+            .map(|(_, node)| node.clone())
+            .collect();
+        nodes.sort();
+        nodes
+    }
+}
 struct Data {
+    authority: PgSessionAuthority,
     nodes: PgNodeAuthority,
+    ledger: pharos_server::business::BusinessLedger,
+    hub: Arc<PgNodeStreamHub>,
     origin: String,
     origins: HashSet<String>,
 }
@@ -43,6 +80,7 @@ fn exact_origin(h: &HeaderMap, origin: &str, origins: &HashSet<String>) -> bool 
 }
 pub async fn pg_node_stream_router(
     authority: PgSessionAuthority,
+    hub: Arc<PgNodeStreamHub>,
     origin: String,
     origins: HashSet<String>,
 ) -> Result<Router, &'static str> {
@@ -52,9 +90,36 @@ pub async fn pg_node_stream_router(
     let nodes = PgNodeAuthority::open(&authority.checked_store())
         .await
         .map_err(|_| "node store unavailable")?;
+    let ledger = pharos_server::business::BusinessLedger::open_postgres(&authority.checked_store())
+        .await
+        .map_err(|_| "business unavailable")?;
     Ok(Router::new()
         .route("/api/v1/tenants/{tenant}/nodes/me/stream", get(connect))
-        .with_state(Arc::new(Data { nodes, origin, origins })))
+        .route("/api/v1/tenants/{tenant}/nodes/online", get(online))
+        .with_state(Arc::new(Data { authority, nodes, ledger, hub, origin, origins })))
+}
+async fn online(
+    State(s): State<Arc<Data>>,
+    Path(raw): Path<String>,
+    h: HeaderMap,
+) -> Response {
+    if !crate::human_client::human_headers(&h) {
+        return error(StatusCode::UNAUTHORIZED, "unauthorized");
+    }
+    let proof = match s.authority.authenticate(&h).await {
+        Ok(Some(v)) => v,
+        Ok(None) => return error(StatusCode::UNAUTHORIZED, "unauthorized"),
+        Err(StatusCode::BAD_REQUEST) => return error(StatusCode::BAD_REQUEST, "invalidRequest"),
+        Err(_) => return error(StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
+    };
+    let tenant = match TenantId::parse(&raw) {
+        Ok(v) => v,
+        Err(_) => return error(StatusCode::FORBIDDEN, "forbidden"),
+    };
+    if s.ledger.bind_postgres(&tenant, proof).await.is_err() {
+        return error(StatusCode::FORBIDDEN, "forbidden");
+    }
+    (StatusCode::OK, [(header::CACHE_CONTROL, "no-store")], Json(json!({"nodes":s.hub.list(tenant.as_str())}))).into_response()
 }
 async fn connect(
     State(s): State<Arc<Data>>,
@@ -80,12 +145,20 @@ async fn connect(
         Err(NodeCredentialError::Unavailable) => return error(StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
     };
     let node_id = checked.binding().node_id.clone();
-    ws.on_upgrade(move |socket| session(socket, node_id))
+    let tenant_id = tenant.as_str().to_owned();
+    s.hub.add(&tenant_id, &node_id);
+    let hub = s.hub.clone();
+    ws.on_upgrade(move |socket| session(socket, node_id, tenant_id, hub))
 }
 fn server_frame(frame: &NodeStreamServerFrame) -> Option<Message> {
     serde_json::to_string(frame).ok().map(|text| Message::Text(text.into()))
 }
-async fn session(mut socket: WebSocket, expected_node: String) {
+async fn session(
+    mut socket: WebSocket,
+    expected_node: String,
+    tenant: String,
+    hub: Arc<PgNodeStreamHub>,
+) {
     let hello = tokio::time::timeout(Duration::from_secs(10), socket.recv()).await;
     let accepted = match hello {
         Ok(Some(Ok(Message::Text(text)))) => match serde_json::from_str::<NodeStreamClientFrame>(&text) {
@@ -98,11 +171,13 @@ async fn session(mut socket: WebSocket, expected_node: String) {
     };
     if !accepted {
         let _ = socket.send(Message::Close(None)).await;
+        hub.remove(&tenant, &expected_node);
         return;
     }
     let welcome = NodeStreamServerFrame::Welcome { heartbeat_interval_ms: 30_000 };
     if let Some(frame) = server_frame(&welcome) {
         if socket.send(frame).await.is_err() {
+            hub.remove(&tenant, &expected_node);
             return;
         }
     }
@@ -133,4 +208,5 @@ async fn session(mut socket: WebSocket, expected_node: String) {
         }
     }
     eprintln!("pg node stream disconnected: {expected_node}");
+    hub.remove(&tenant, &expected_node);
 }

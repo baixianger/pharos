@@ -185,8 +185,11 @@ pub async fn router(
     )
     .await
     .map_err(|_| "PostgreSQL node enrollment unavailable")?;
+    let node_stream_hub =
+        Arc::new(pharos_server_http::pg_node_http::stream::PgNodeStreamHub::new());
     let node_stream = pharos_server_http::pg_node_http::stream::pg_node_stream_router(
         authority.clone(),
+        node_stream_hub,
         config.origin.clone(),
         origins.clone(),
     )
