@@ -9,6 +9,8 @@ pub(super) enum FixedCall<'a> {
     Thread { title: &'a str },
     Task { thread: &'a str, objective: &'a str },
     Publish { thread: &'a str, body: &'a str },
+    Remember { key: &'a str, value: &'a str },
+    Recall { key: &'a str },
 }
 fn keys(v: &Value, want: &[&str]) -> bool {
     v.as_object()
@@ -26,6 +28,13 @@ fn body(v: &Value) -> Option<&str> {
             && !s
                 .chars()
                 .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+    })
+}
+fn memory_value(v: &Value) -> Option<&str> {
+    v.as_str().filter(|s| {
+        !s.is_empty()
+            && s.len() <= 8192
+            && !s.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
     })
 }
 fn parse<'a>(name: &str, v: &'a Value, source: Option<&str>) -> Option<FixedCall<'a>> {
@@ -50,6 +59,13 @@ fn parse<'a>(name: &str, v: &'a Value, source: Option<&str>) -> Option<FixedCall
         "publish_message" if keys(v, &["threadId", "body"]) => Some(FixedCall::Publish {
             thread: arg(v, "threadId", 256)?,
             body: arg(v, "body", 16384)?,
+        }),
+        "remember" if keys(v, &["key", "value"]) => Some(FixedCall::Remember {
+            key: arg(v, "key", 128)?,
+            value: memory_value(&v["value"])?,
+        }),
+        "recall" if keys(v, &["key"]) => Some(FixedCall::Recall {
+            key: arg(v, "key", 128)?,
         }),
         _ => None,
     }
@@ -101,6 +117,7 @@ impl PgAgentTx<'_> {
                 (Some(src), FixedCall::Thread { .. }) if record.is_direct() => self.check_source_action(&scope,&lease.run,src,"create_thread",None).await?,
                 (Some(src), FixedCall::Task { thread, .. }) if record.is_direct() => self.check_source_action(&scope,&lease.run,src,"create_task",Some(thread)).await?,
                 (Some(src), FixedCall::Publish { thread, .. }) if record.is_direct() => self.check_source_action(&scope,&lease.run,src,"publish_message",Some(thread)).await?,
+                (Some(_), FixedCall::Remember { .. } | FixedCall::Recall { .. }) => {},
                 _ => return Err(Error::Denied),
             }
             let operation = record.operation_id();
@@ -125,6 +142,15 @@ impl PgAgentTx<'_> {
                 FixedCall::Publish { thread, body } => {
                     self.typed_publish_message(proof, &scope, operation, thread, body)
                         .await?
+                }
+                FixedCall::Remember { key, value } => {
+                    self.tx.execute_raw(stmt("INSERT INTO pharos_superagent.memory(tenant,channel,key,value,updated_by) VALUES($1,$2,$3,$4,$5) ON CONFLICT(tenant,channel,key) DO UPDATE SET value=excluded.value,updated_at=clock_timestamp(),updated_by=excluded.updated_by",vec![scope.tenant.clone().into(),scope.channel.clone().into(),key.into(),value.into(),scope.agent.clone().into()])).await.map_err(|_|Error::Unavailable)?;
+                    json!({"remembered":true,"key":key})
+                }
+                FixedCall::Recall { key } => {
+                    let row=self.tx.query_one_raw(stmt("SELECT value FROM pharos_superagent.memory WHERE tenant=$1 AND channel=$2 AND key=$3",vec![scope.tenant.clone().into(),scope.channel.clone().into(),key.into()])).await.map_err(|_|Error::Unavailable)?;
+                    let value:Option<String>=match row {Some(row)=>Some(row.try_get("","value").map_err(|_|Error::Unavailable)?),None=>None};
+                    json!({"key":key,"value":value})
                 }
             };
             self.complete_persisted_fixed_tool(&scope, lease, &record, &output)
@@ -181,6 +207,18 @@ mod tests {
             .is_some()
         );
         assert!(parse("dispatch_task", &json!({}), None).is_none());
+        assert!(matches!(
+            parse("remember", &json!({"key":"deploy_color","value":"teal"}), None),
+            Some(FixedCall::Remember { .. })
+        ));
+        assert!(parse("remember", &json!({"key":"","value":"teal"}), None).is_none());
+        assert!(parse("remember", &json!({"key":"k","value":""}), None).is_none());
+        assert!(parse("remember", &json!({"key":"k","value":"v","extra":1}), None).is_none());
+        assert!(matches!(
+            parse("recall", &json!({"key":"deploy_color"}), None),
+            Some(FixedCall::Recall { .. })
+        ));
+        assert!(parse("recall", &json!({}), None).is_none());
     }
 }
 

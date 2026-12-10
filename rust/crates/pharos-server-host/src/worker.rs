@@ -4900,7 +4900,7 @@ pub(crate) fn pg_profile_id(binding:&WorkerBinding)->String {
 }
 /// Called only by Host bootstrap with its administrative worker bindings.
 #[allow(dead_code)]
-pub(crate) fn pg_install_profiles(bindings:&[(String,WorkerBinding)])->Result<pharos_server::superagent::configured_model::HostModelProfiles,&'static str> {
+pub(crate) fn pg_install_profiles(bindings:&[(String,WorkerBinding)],memory_tools:bool)->Result<pharos_server::superagent::configured_model::HostModelProfiles,&'static str> {
     use pharos_server::superagent::configured_model::{HostModelProfiles,ModelConfig};
     // Tenant model keys are wired into the SQLite worker path only; the
     // PostgreSQL profile path has no per-turn store lookup yet.
@@ -4909,7 +4909,7 @@ pub(crate) fn pg_install_profiles(bindings:&[(String,WorkerBinding)])->Result<ph
     }
     let entries=bindings.iter().map(|(id,binding)|{
         let (kind,reference)=match &binding.model_secret {SecretRef::Environment{name}=>("environment",name.clone()),SecretRef::File{path}=>("file",path.clone()),SecretRef::TenantKey{..}=>unreachable!("rejected above")};
-        (id.clone(),ModelConfig{tenant:binding.tenant.clone(),model:binding.model.clone(),instructions:binding.instructions.clone(),budget_ms:binding.budget_ms,human_input_allow_members:binding.human_input_allow_members,human_input_max_wait_seconds:binding.human_input_max_wait_seconds,credential_ref_kind:kind.into(),credential_ref:reference})
+        (id.clone(),ModelConfig{tenant:binding.tenant.clone(),model:binding.model.clone(),instructions:binding.instructions.clone(),budget_ms:binding.budget_ms,human_input_allow_members:binding.human_input_allow_members,human_input_max_wait_seconds:binding.human_input_max_wait_seconds,credential_ref_kind:kind.into(),credential_ref:reference,memory_tools})
     }).collect();
     HostModelProfiles::from_host_config(entries)
 }
@@ -4947,14 +4947,14 @@ mod pg_profile_tests {
         ));
         let id = pg_profile_id(&base);
         assert_eq!(id, expected, "profile id covers the exact configured scope");
-        let profiles = pg_install_profiles(&[(id.clone(), base.clone())]).expect("install");
+        let profiles = pg_install_profiles(&[(id.clone(), base.clone())], false).expect("install");
         assert!(profiles.get(&id).is_some());
         assert!(profiles.get("another-profile").is_none());
         let mut other = base.clone();
         other.channel = "channel-2".into();
         assert_ne!(pg_profile_id(&other), id, "channel is part of the scope");
         let tenant_key = binding("opencode-go", SecretRef::TenantKey { key_id: "mk_test".into() });
-        assert!(pg_install_profiles(&[(pg_profile_id(&tenant_key), tenant_key)]).is_err());
+        assert!(pg_install_profiles(&[(pg_profile_id(&tenant_key), tenant_key)], false).is_err());
     }
 }
 

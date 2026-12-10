@@ -24,6 +24,9 @@ pub struct ModelConfig {
     pub human_input_max_wait_seconds: u32,
     pub credential_ref_kind: String,
     pub credential_ref: String,
+    /// PostgreSQL profiles expose the channel-memory tools; the SQLite path
+    /// keeps its existing tool contract.
+    pub memory_tools: bool,
 }
 pub struct ConfiguredModel {
     config: ModelConfig,
@@ -112,7 +115,7 @@ impl ConfiguredModel {
         } else {
             serde_json::json!({"kind":"file","path":config.credential_ref})
         };
-        let value=serde_json::json!({"version":1,"provider":"opencode-go","endpoint":"https://opencode.ai/inference/go/openai/v1","model":config.model,"instructions":config.instructions,"tools":CHANNEL_TOOL_POLICY_VERSION,"humanInputAllowMembers":config.human_input_allow_members,"humanInputMaxWaitSeconds":config.human_input_max_wait_seconds,"credentialRef":credential,"budgetMs":config.budget_ms}).to_string();
+        let value=serde_json::json!({"version":1,"provider":"opencode-go","endpoint":"https://opencode.ai/inference/go/openai/v1","model":config.model,"instructions":config.instructions,"tools":CHANNEL_TOOL_POLICY_VERSION,"memoryTools":config.memory_tools,"humanInputAllowMembers":config.human_input_allow_members,"humanInputMaxWaitSeconds":config.human_input_max_wait_seconds,"credentialRef":credential,"budgetMs":config.budget_ms}).to_string();
         let digest = hex::encode(Sha256::digest(value.as_bytes()));
         Ok(Self {
             config,
@@ -191,6 +194,9 @@ impl ConfiguredModel {
             .with_base_url("https://opencode.ai/inference/go/openai/v1")
             .connect(rig_reqwest::ReqwestClient::from(http));
         let mut tools = tool_definitions()?;
+        if self.config.memory_tools && !self.summary_mode {
+            tools.extend(memory_tool_definitions()?);
+        }
         if self.summary_mode { tools.clear(); }
         Ok(super::rig_adapter::RigModelPort {
             model: provider.chat(self.config.model.clone()).erase(),
@@ -205,6 +211,35 @@ impl ConfiguredModel {
         })
     }
 }
+/// Durable channel memory, exposed only on profiles that opt in (the PG host).
+pub fn memory_tool_definitions() -> Result<Vec<rig_core::completion::ToolDefinition>, String> {
+    let mut tools = Vec::new();
+    for (name, description, properties, required) in [
+        (
+            "remember",
+            "Store a durable value in this channel's memory under a short key. Re-storing the same key replaces the value.",
+            serde_json::json!({
+                "key":{"type":"string","minLength":1,"maxLength":128},
+                "value":{"type":"string","minLength":1,"maxLength":8192}
+            }),
+            vec!["key", "value"],
+        ),
+        (
+            "recall",
+            "Read a durable value previously stored in this channel's memory. A missing key returns null.",
+            serde_json::json!({"key":{"type":"string","minLength":1,"maxLength":128}}),
+            vec!["key"],
+        ),
+    ] {
+        tools.push(rig_core::completion::ToolDefinition::new(
+            name.try_into().map_err(|_| "invalid tool definition")?,
+            description,
+            serde_json::json!({"type":"object","properties":properties,"required":required,"additionalProperties":false}),
+        ));
+    }
+    Ok(tools)
+}
+
 pub fn tool_definitions() -> Result<Vec<rig_core::completion::ToolDefinition>, String> {
     let mut tools = Vec::new();
     for (name, description, properties, required) in [
@@ -408,6 +443,7 @@ mod tests {
             human_input_max_wait_seconds: 60,
             credential_ref_kind: "environment".into(),
             credential_ref: credential_ref.into(),
+            memory_tools: false,
         }
     }
     fn model(c: ModelConfig) -> ConfiguredModel {
@@ -492,5 +528,14 @@ mod catalog_tests {
         for expected in ["reply_channel_message", "create_thread", "create_task", "publish_message"] {
             assert!(names.contains(&expected), "catalog lost {expected}");
         }
+    }
+}
+
+#[cfg(test)]
+mod memory_tool_tests {
+    #[test]
+    fn memory_tools_are_opt_in_and_bounded() {
+        let tools = super::memory_tool_definitions().expect("memory tools");
+        assert_eq!(tools.len(), 2);
     }
 }

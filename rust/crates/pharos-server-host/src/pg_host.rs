@@ -106,7 +106,7 @@ pub async fn router(
                 .iter()
                 .map(|binding| (crate::worker::pg_profile_id(binding), binding.clone()))
                 .collect();
-            let profiles = Arc::new(crate::worker::pg_install_profiles(&entries)?);
+            let profiles = Arc::new(crate::worker::pg_install_profiles(&entries, true)?);
             config
                 .model_profiles
                 .set(profiles.clone())
