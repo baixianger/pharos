@@ -5119,6 +5119,7 @@ dependencies = [
 name = "pharos-server-host"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "axum",
  "better-auth",
  "ed25519-dalek 2.2.0",

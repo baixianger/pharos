@@ -1,0 +1,23 @@
+# Opt in explicitly with -f compose.yaml -f compose.pg-host.yaml.
+# Parallel PostgreSQL host candidate: identity, login and tenant listing only.
+# It shares the host network, binds loopback 18792 only, and never serves product traffic.
+services:
+  pg-host:
+    image: ${PHAROS_PG_HOST_IMAGE:?Set PHAROS_PG_HOST_IMAGE to the pinned image digest}
+    network_mode: host
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      PHAROS_PUBLIC_ORIGIN: ${PHAROS_PG_ORIGIN:?Set PHAROS_PG_ORIGIN to the exact HTTPS origin}
+    command:
+      - serve-pg
+      - /run/pharos/host-secret
+      - 127.0.0.1:18792
+      - /run/pharos/host.json
+    volumes:
+      - /srv/pharos/pg/config/host-secret:/run/pharos/host-secret:ro
+      - /srv/pharos/pg/config/host.json:/run/pharos/host.json:ro
+    tmpfs:
+      - /tmp:mode=1777
