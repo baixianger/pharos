@@ -31,7 +31,7 @@ summary: 2026-12-10：M1–M3 前三步已在测试服实测通过；M4 已在�
 - **M4 切前清单**：agents 重登记 + 频道重挂；grants/attempts/reviews/outbox/receipt 重建；SA/webhook/连接器/模型密钥四项取舍；然后停旧 writers → 切流量 → 保留 SQLite 回滚。
 - **切换硬缺口（未完成）**：PG Host 已挂载身份/租户/频道/线程/消息/成员/任务/人机请求/agent 注册/projects 与 SPA；仍缺 directory（store 已建、catalog 已一致、门禁已换成哈希，但请求仍在其后失败，未挂载）、sessions、settings、webhooks、connections、model keys 与 Super Agent 运行面。完整步骤与回滚见 [PG 切换 Runbook](deployment/pg-switch-runbook.md)。
 - `serve-pg` 现在也服务 SPA（参数为 `WEB_ROOT SECRET LOOPBACK_ADDR PRIVATE_PG_CONFIG`；Web 目录在镜像内 `/opt/pharos/web`）；`/api` 未命中仍是 JSON 404。测试服已按新签名部署，`/` 与 `/ready` 均 200。
-- `init-pg` 现在也建 `pharos_nodes`、`pharos_projects`、`pharos_directory`（`init-pg-component nodes|projects|directory` 可补建）。directory 的 catalog 已实测一致，真正的常量门禁也换成了哈希门禁（catalog 校验已通过），但请求仍 503，疑似 `human_lock` 的节点 guard 前置条件；路由未挂载。
+- `init-pg` 现在也建 `pharos_nodes`、`pharos_projects`、`pharos_directory`（`init-pg-component nodes|projects|directory` 可补建）。directory 的 catalog JSON 已实测一致，常量门禁也已换成哈希门禁；但 `directory_catalog::validate` 的 SAFETY 查询（schema 属主、ACL 形状、无多余授权）返回 false，导致 503。最可能的差异是我给的授权过宽（表级 UPDATE/DELETE），应改为列级最小授权；下一步先逐条拆 SAFETY 子条件定位。
 - 部署新镜像前，若要用 projects 页面，先对目标库执行 `init-pg-component <config> projects`；否则该页 503（host 本身能启动）。
 - 测试服演练：需要一个新的空 PG 库（现有 `pharos` 库已有合成 owner），并停掉旧 writers 再迁。
 - 测试服上的 M4 演练需要一个**空的**新 PG 库（现有 `pharos` 库已有合成 owner，迁移会被拒绝），切换库名需与现网 stack 分离。
