@@ -13,20 +13,20 @@ CREATE TABLE pharos_directory.presence (
  tenant text COLLATE "C" NOT NULL, node_id text COLLATE "C" NOT NULL,
  owner_principal text COLLATE "C" NOT NULL, owner_member text COLLATE "C" NOT NULL,
  display_name text NOT NULL, last_seen timestamptz NOT NULL,
- lock_marker integer NOT NULL DEFAULT 0 CONSTRAINT presence_lock_marker_check CHECK(lock_marker=0),
+ lock_marker boolean NOT NULL DEFAULT true CONSTRAINT presence_lock_marker_check CHECK(lock_marker),
  CONSTRAINT presence_pkey PRIMARY KEY(tenant,node_id)
 );
 CREATE TABLE pharos_directory.sessions (
  tenant text COLLATE "C" NOT NULL, node_id text COLLATE "C" NOT NULL, session_ref text COLLATE "C" NOT NULL,
  owner_principal text COLLATE "C" NOT NULL, owner_member text COLLATE "C" NOT NULL,
  name text NOT NULL, provider text, project_ref text,
- lock_marker integer NOT NULL DEFAULT 0 CONSTRAINT sessions_lock_marker_check CHECK(lock_marker=0),
+ lock_marker boolean NOT NULL DEFAULT true CONSTRAINT sessions_lock_marker_check CHECK(lock_marker),
  CONSTRAINT sessions_pkey PRIMARY KEY(tenant,node_id,session_ref)
 );
 CREATE TABLE pharos_directory.session_channels (
  tenant text COLLATE "C" NOT NULL, node_id text COLLATE "C" NOT NULL, session_ref text COLLATE "C" NOT NULL,
  channel_id text COLLATE "C" NOT NULL,
- lock_marker integer NOT NULL DEFAULT 0 CONSTRAINT session_channels_lock_marker_check CHECK(lock_marker=0),
+ lock_marker boolean NOT NULL DEFAULT true CONSTRAINT session_channels_lock_marker_check CHECK(lock_marker),
  CONSTRAINT session_channels_pkey PRIMARY KEY(tenant,node_id,session_ref,channel_id),
- CONSTRAINT session_channels_tenant_node_id_session_ref_fkey FOREIGN KEY(tenant,node_id,session_ref) REFERENCES pharos_directory.sessions(tenant,node_id,session_ref)
+ CONSTRAINT session_channels_tenant_node_id_session_ref_fkey FOREIGN KEY(tenant,node_id,session_ref) REFERENCES pharos_directory.sessions(tenant,node_id,session_ref) ON DELETE CASCADE
 );
