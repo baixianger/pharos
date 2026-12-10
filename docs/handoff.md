@@ -40,12 +40,13 @@ summary: 2026-12-10 收尾：PG Host 的 Super Agent 表面（direct/run/inbox/s
 24. Node 生命周期：status/peers 200；owner revoke 200 后旧 token 401、节点列表为空；同一 Ed25519 身份 re-enroll 200，presence/session 恢复，旧 session 重新可见。证据 `pg-node-lifecycle.txt`。
 25. 会话恢复原语：`GET /nodes/me/sessions` 用节点 token 返回自己发布过的 session（含 projectRef/频道），无 token 401；心跳后 presence 变 `recent`。证据 `pg-node-session-recovery.txt`。
 26. 回归冒烟与剩余拆解：SA run completed、turns 1→2、节点 session 3 条；host 回归 79 通过、2 个失败仅因 `PHAROS_SYNTHETIC_NODE_BINARY` 未设置。剩余四块的依赖与切片写在 `internal/design/2026-12-10_pg-remaining.md`。
+27. Node 命令流第 1 片：`/nodes/me/stream` WebSocket 已挂载，Bearer+tenant+Origin 校验，Hello(v2) → Welcome(30s heartbeat)，坏 token 握手 401，服务端记录 connected/disconnected。下一片是 dispatch/receipt/grant。证据 `pg-node-stream-slice1.txt`。
 
 ## 下一步（按序）
 
 1. **SA 运行面（已完成）**：direct/run/inbox/settings/note/memory/coordinator human 均已实测；worker 已消费 run 并返回 assistant 文本。剩余是 worker 按租户 key 取密钥（当前用 host 级文件 key）与 `dispatch_task` consent 的取舍。设计与表映射见 `internal/design/2026-12-10_pg-sa-surface.md`。
 2. ~~解 `pg_coordinator_human`~~：已完成（2026-12-10）。`pharos_human` 组件已测量并初始化，列表读取实测 200；view/decide 要等 worker 产生真实的 coordinator 请求后再验证。
-3. **worker/Node 投递**：SA 侧、Node 注册/目录/生命周期/会话恢复已跑通；剩下 Node 命令流与任务执行闭环、以及会话绑定到 agent。
+3. **worker/Node 投递**：SA 侧、Node 注册/目录/生命周期/会话恢复、命令流握手已跑通；剩下命令分发/回执与任务执行闭环、以及会话绑定到 agent。
 4. **webhooks / connections**：schema + 加密（host secret 派生）+ 投递/刷新；model keys 的存储与 HTTP 已完成，只差 worker tenant-key 解析。
 5. **会话绑定/恢复**：建议按 `internal/design/2026-12-10_pg-remaining.md` 的顺序——先 Node 命令流，再 connections → webhooks，最后把 grant.session_ref 与目录 session 绑定。
 6. **切换**：按 runbook 新空库重跑迁移 → agents 重登记 → 停旧 writers → 切流量 → 保留 SQLite 回滚。

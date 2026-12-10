@@ -161,6 +161,7 @@ sudo docker compose --env-file /dev/null \
 - 一个 ACL 坑：原先发布/attach 用 `SELECT … FOR SHARE` 检查项目，而 app 角色只有 projects 表的 SELECT/INSERT、没有 UPDATE，`FOR SHARE` 直接 `permission denied`，映射成 503；改成普通 SELECT 后正常。
 - 生命周期（2026-12-10）：`GET /nodes/me` 200、`/nodes/me/peers` 200；owner `DELETE /nodes/{id}` 200 后旧 token 的 presence 401、`/nodes` 变为空；用同一 Ed25519 身份重新 enrollment 200，presence/session 发布恢复，之前发布的 session 重新可见（fresh presence）。证据 `pg-node-lifecycle.txt`。
 - 会话恢复：`GET /nodes/me/sessions` 用节点自身 token 返回它发布过的 session（含 projectRef 与频道）；无 token 401。心跳后同一列表的 presence 变为 `recent`，可作为重连后的恢复原语。证据 `pg-node-session-recovery.txt`。
+- Node 命令流第 1 片（2026-12-10）：`GET /api/v1/tenants/{t}/nodes/me/stream` 已挂载 WebSocket。握手校验 Bearer `phn1_`、tenant 与精确 Origin；客户端 Hello（protocolVersion=2、nodeId 匹配）后返回 `welcome{heartbeatIntervalMs:30000}`，服务端每 30s 发 `ping`，断线记录 connected/disconnected。坏 token 在握手阶段 401。命令分发、receipt、grant/attempt/review 与 session_ref 绑定尚未实现。证据 `pg-node-stream-slice1.txt`。
 - 边界：CLI 的 `node connect` 首次 enrollment 仍受 base==origin 与交互式 TTY 限制，但 HTTP 路径已验证。证据 `pg-node-enrollment-live.txt`。
 
 
