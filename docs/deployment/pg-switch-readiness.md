@@ -21,6 +21,7 @@ summary: PG Host 的切换就绪清单（2026-12-10）：身份/租户/频道/�
 | Super Agent 订阅签发/撤销（owner 会话 + installed profile） | `pg-superagent-owner-vps.json`、`pg-superagent-subscription-db.txt` |
 | Super Agent 上下文设置（`user_setting`） | `pg-superagent-settings-vps.json`、`pg-superagent-settings-db.txt` |
 | Super Agent 直接对话发送/读取（direct run + source_intent/consent） | `pg-superagent-direct-vps.json`、`pg-superagent-direct-db.txt` |
+| Coordinator human 组件初始化与读取（view/decide 待真实请求） | `pg-coordinator-human-init.txt`、`pg-coordinator-human-vps.json` |
 | SPA 与 API 404 分离；`/ready` 覆盖七个 store | 端点盘点 `pg-host-endpoint-sweep.json` |
 | 离线迁移：身份 → 租户 → 频道/成员/线程/消息/任务 | 测试服真实数据演练 `pg-switch-rehearsal-20261210.json`（4 频道/20 线程/30 消息/15 任务逐项一致） |
 
@@ -28,7 +29,7 @@ summary: PG Host 的切换就绪清单（2026-12-10）：身份/租户/频道/�
 
 | 缺什么 | 需要什么 | 粗估 |
 | --- | --- | --- |
-| Super Agent 运行面：note/tool 与 worker 消费 | 订阅、settings、direct 发送/读取已就绪；仍需 note/memory 工具、PG worker 循环（run 会停在 ready），以及 dispatch_task consent 的取舍 | 数周 |
+| Super Agent 运行面：note/tool 与 worker 消费 | 订阅、settings、direct 发送/读取、coordinator human 组件已就绪；仍需 note/memory 工具、PG worker 循环（run 会停在 ready；coordinator 请求也要 worker 产生），以及 dispatch_task consent 的取舍 | 数周 |
 | webhooks（4 订阅、8 事件、23 审计） | `pharos_webhooks` schema（含加密密钥派生）+ 投递 worker | 数天–1 周 |
 | connections（4 条） | 连接器 store + token 加密 + 刷新/撤销 | 数天 |
 | model keys（1 条 + 用量） | 租户密钥 store + worker tenant-key 路径 | 数天 |

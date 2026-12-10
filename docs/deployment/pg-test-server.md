@@ -131,6 +131,14 @@ sudo docker compose --env-file /dev/null \
 - 实测（2026-12-10，测试服）：登录 200；PUT 204；重复 PUT 409 `conflict`；未知 profile 403；缺 Origin 403；带 `Bearer pha1_` 401；DELETE 204，重复 DELETE 204（幂等）。DB 行 `state=revoked`，`maxSteps=3`、`maxTools=1`、`budgetMs=60000`、`configRevision=1`。证据 `internal/evidence/2026-12-10_pg-provision/pg-superagent-owner-vps.json`、`pg-superagent-subscription-db.txt`。
 - 边界：只签发/撤销订阅。SA 的 run/inbox/direct/note/settings 表面与 PG worker 循环仍未挂载。
 
+## Coordinator human 组件（M3 第七步）
+
+- `pharos_human`（coordinator-origin 人机请求的 store）此前被 `human_component_measured() == false` 永久关闭；现在改为按源码哈希校验（`human_schema.sql` / `human_catalog.rs` / `human_catalog_v1.json`，并同步 `control/initializer.rs` 的 `initializer()` 哈希）。
+- `init-pg` 现在一并创建它；已有库用 `init-pg-component PRIVATE_CONFIG human` 补建（仍拒绝已存在的 namespace）。
+- 实测（2026-12-10，测试服真实 PG18.7）：`init-pg-component … human` 成功（manifest 1、5 张表、app 角色 `pharos_pg_app`），重复执行被拒绝；`GET /api/v1/tenants/{t}/channels/{c}/superagent-human-requests` 用 owner 会话返回 200 `{"requests":[]}`，无 cookie / agent bearer 均 401。
+- 边界：目前没有 coordinator-origin 的人机请求（要等 worker 跑到 `request_human_input`），所以 view/decide 的写入路径尚未有真实数据验证；每次操作仍会在事务内校验 live catalog 与 manifest。
+- 证据 `internal/evidence/2026-12-10_pg-provision/pg-coordinator-human-init.txt`、`pg-coordinator-human-vps.json`。
+
 ## Super Agent 直接对话（M3 第六步）
 
 - `POST/GET /api/v1/tenants/{t}/channels/{c}/superagent/messages` 与 `GET .../runs/{id}` 已按 v4 的 direct 表工作：一次发送在一个事务里写 `source_consent`、`source_intent`、`run`（`source_kind='direct'`）、`run_source`、`inbox`、`message`。
