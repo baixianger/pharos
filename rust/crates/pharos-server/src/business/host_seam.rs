@@ -251,6 +251,23 @@ impl HumanBusiness {
     }
 }
 
+#[cfg(feature = "superagent")]
+impl HumanBusiness {
+    pub(crate) async fn superagent_direct_send(&self,channel:&str,key:&str,body:&str,actions:&[String],threads:&[String])->Result<super::DirectChatReceipt,HumanBusinessError>{
+        self.superagent_surface_gate().await?;
+        let (run_id,message_id)=self.tenant.superagent_direct_send(&self.actor,channel,key,body,actions,threads).await?;
+        Ok(super::DirectChatReceipt{message_id,run_id})
+    }
+    pub(crate) async fn superagent_direct_messages(&self,channel:&str,latest:bool,position:Option<i64>,limit:u32)->Result<super::DirectChatPage,HumanBusinessError>{
+        self.superagent_surface_gate().await?;
+        Ok(self.tenant.superagent_direct_messages(&self.actor,channel,latest,position,limit).await?)
+    }
+    pub(crate) async fn superagent_run_status(&self,channel:&str,run:&str)->Result<Option<super::SuperAgentRunView>,HumanBusinessError>{
+        self.superagent_surface_gate().await?;
+        Ok(self.tenant.superagent_run_status(&self.actor,channel,run).await?)
+    }
+}
+
 impl HumanBusiness {
     /// Revalidate the measured Super Agent namespace before touching its v4
     /// tables. A missing or drifted catalog refuses the capability instead of

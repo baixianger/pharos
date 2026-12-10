@@ -178,6 +178,13 @@ pub async fn router(
         )
         .await
         .map_err(|_| "PostgreSQL Super Agent settings unavailable")?;
+    let superagent_direct =
+        pharos_server_http::pg_superagent_direct::postgres_superagent_direct_router(
+            authority.clone(),
+            origins.clone(),
+        )
+        .await
+        .map_err(|_| "PostgreSQL Super Agent direct conversation unavailable")?;
     let ready_identity = identity.clone();
     let app = Router::new()
         .route(
@@ -213,6 +220,7 @@ pub async fn router(
         .merge(directory)
         .merge(projects)
         .merge(superagent_settings)
+        .merge(superagent_direct)
         .route("/api", axum::routing::any(pg_host_api_not_found))
         .route("/api/{*path}", axum::routing::any(pg_host_api_not_found))
         .fallback_service(

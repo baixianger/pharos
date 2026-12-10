@@ -495,6 +495,19 @@ impl BusinessScope {
 }
 
 #[cfg(feature="superagent")]
+#[cfg(feature = "superagent")]
+impl BusinessScope {
+    pub async fn pg_superagent_direct_send(&self,channel:&str,key:&str,body:&str,actions:&[String],threads:&[String])->Result<crate::business::DirectChatReceipt,BusinessError>{
+        match &self.inner {Scoped::Postgres{business,..}=>Ok(business.superagent_direct_send(channel,key,body,actions,threads).await?),_=>Err(BusinessError::MissingCapability)}
+    }
+    pub async fn pg_superagent_direct_messages(&self,channel:&str,latest:bool,position:Option<i64>,limit:u32)->Result<crate::business::DirectChatPage,BusinessError>{
+        match &self.inner {Scoped::Postgres{business,..}=>Ok(business.superagent_direct_messages(channel,latest,position,limit).await?),_=>Err(BusinessError::MissingCapability)}
+    }
+    pub async fn pg_superagent_run_status(&self,channel:&str,run:&str)->Result<Option<crate::business::SuperAgentRunView>,BusinessError>{
+        match &self.inner {Scoped::Postgres{business,..}=>Ok(business.superagent_run_status(channel,run).await?),_=>Err(BusinessError::MissingCapability)}
+    }
+}
+
 impl BusinessScope {
     pub async fn pg_superagent_settings_get(&self)->Result<Option<u8>,BusinessError>{
         match &self.inner {Scoped::Postgres{business,..}=>Ok(business.superagent_settings_get().await?),_=>Err(BusinessError::MissingCapability)}

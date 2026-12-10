@@ -58,6 +58,8 @@ pub mod native_human;
 pub mod pg_superagent_owner;
 #[cfg(feature = "superagent-surface")]
 pub mod pg_superagent_settings;
+#[cfg(feature = "superagent-surface")]
+pub mod pg_superagent_direct;
 
 #[cfg(feature = "server-identity")]
 pub mod tenant_projects_pg;

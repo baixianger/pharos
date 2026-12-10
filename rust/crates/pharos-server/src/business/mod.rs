@@ -106,6 +106,19 @@ pub async fn migrate_business_v8_offline(checked:&crate::identity::PgIdentitySto
 }
 
 
+#[cfg(feature = "superagent")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DirectChatMessage { pub id: String, pub run_id: String, pub role: String, pub body: String }
+#[cfg(feature = "superagent")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DirectChatPage { pub messages: Vec<DirectChatMessage>, pub cursor: Option<i64> }
+#[cfg(feature = "superagent")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DirectChatReceipt { pub message_id: String, pub run_id: String }
+#[cfg(feature = "superagent")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SuperAgentRunView { pub run_id: String, pub status: String }
+
 mod directory_witness;
 pub(crate) use directory_witness::check_session_channel;
 

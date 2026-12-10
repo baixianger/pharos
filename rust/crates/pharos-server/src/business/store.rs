@@ -26,6 +26,8 @@ fn task_row(row:&better_auth::seaorm::sea_orm::QueryResult)->Result<TaskRow> {
     if !matches!(state.as_str(),"ready"|"queued"|"running"|"awaiting_review"|"completed"|"failed"|"cancel_requested"|"cancelled"|"uncertain") {return Err(Error::Unavailable)}
     Ok(TaskRow {thread_id:row.try_get("","thread_id").map_err(|_|Error::Unavailable)?,channel_id:row.try_get("","channel_id").map_err(|_|Error::Unavailable)?,objective:row.try_get("","objective").map_err(|_|Error::Unavailable)?,state,revision:row.try_get("","revision").map_err(|_|Error::Unavailable)?,result:row.try_get("","result").map_err(|_|Error::Unavailable)?,review_policy:row.try_get("","review_policy").map_err(|_|Error::Unavailable)?})
 }
+#[cfg(feature = "superagent")]
+fn superagent_direct_key(value:&str)->bool {!value.is_empty()&&value!="."&&value!=".."&&value.len()<=128&&value.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_'|b'.'|b'~'))}
 macro_rules! with_tx {
     ($owner:expr, $tx:ident, $body:block) => {{
         let owned=tokio::time::timeout(std::time::Duration::from_secs(10),$owner.db.begin()).await.map_err(|_|Error::Unavailable)?.map_err(|_|Error::Unavailable)?;
@@ -170,6 +172,107 @@ impl CheckedTenant {
             self.authorize(tx,a).await?;
             tx.execute_raw(stmt("INSERT INTO pharos_superagent.user_setting(tenant,principal,key,value) VALUES($1,$2,'context_compression_percent',$3) ON CONFLICT(tenant,principal,key) DO UPDATE SET value=excluded.value,updated_at=clock_timestamp()",vec![self.tenant.clone().into(),a.principal.clone().into(),value.into()])).await.map_err(|_|Error::Unavailable)?;
             Ok(percent)
+        })
+    }
+    /// Direct conversation entry on the v4 direct tables. The request key is the
+    /// `source_intent` identity, so a retry with the same body returns the first
+    /// run and a changed body conflicts. Consent and intent rows are inserted in
+    /// the same transaction as the run they fund.
+    #[cfg(feature = "superagent")]
+    pub(super) async fn superagent_direct_send(&self,a:&Actor,channel:&str,key:&str,body:&str,actions:&[String],threads:&[String])->Result<(String,String)> {
+        if !superagent_direct_key(key)||body.is_empty()||body.len()>16384||body.trim().is_empty(){return Err(Error::Invalid)}
+        if actions.len()>3||threads.len()>32||actions.iter().any(|v|!matches!(v.as_str(),"publish_message"|"create_task"|"create_thread"))||actions.iter().any(|v|!valid(v))||threads.iter().any(|v|!valid(v)){return Err(Error::Invalid)}
+        let actions_json=serde_json::to_string(actions).map_err(|_|Error::Invalid)?;
+        let threads_json=serde_json::to_string(threads).map_err(|_|Error::Invalid)?;
+        let consent_doc=serde_json::json!({"actions":actions,"threadIds":threads,"consentId":key,"consentVersion":1}).to_string();
+        let user_message=crate::superagent::rig_adapter::user_message(body).map_err(|_|Error::Invalid)?;
+        with_tx!(self,tx,{
+            self.authorize(tx,a).await?;
+            self.channel(tx,a,channel).await?;
+            let owner=tx.query_one_raw(stmt("SELECT 1 AS ok FROM pharos_business.channel_members WHERE tenant_id=$1 AND channel_id=$2 AND principal_id=$3 AND membership_id=$4 AND active AND role='owner' FOR SHARE",vec![self.tenant.clone().into(),channel.into(),a.principal.clone().into(),a.membership.clone().into()])).await.map_err(|_|Error::Unavailable)?;
+            if owner.is_none(){return Err(Error::Denied)}
+            let subs=tx.query_all_raw(stmt("SELECT id,version,agent,model_ref,config_revision,model_config_digest,human_allow_members,human_max_wait_seconds,max_steps,max_tools,budget_ms,principal,member FROM pharos_superagent.subscription WHERE tenant=$1 AND channel=$2 AND state='active' ORDER BY id LIMIT 2",vec![self.tenant.clone().into(),channel.into()])).await.map_err(|_|Error::Unavailable)?;
+            if subs.is_empty(){return Err(Error::MissingCapability)}
+            if subs.len()!=1{return Err(Error::Conflict)}
+            let sub=&subs[0];
+            let principal:String=sub.try_get("","principal").map_err(|_|Error::Unavailable)?;
+            let member:String=sub.try_get("","member").map_err(|_|Error::Unavailable)?;
+            if principal!=a.principal||member!=a.membership{return Err(Error::Denied)}
+            let subscription:String=sub.try_get("","id").map_err(|_|Error::Unavailable)?;
+            let version:i64=sub.try_get("","version").map_err(|_|Error::Unavailable)?;
+            let agent:String=sub.try_get("","agent").map_err(|_|Error::Unavailable)?;
+            let model_ref:String=sub.try_get("","model_ref").map_err(|_|Error::Unavailable)?;
+            let revision:String=sub.try_get("","config_revision").map_err(|_|Error::Unavailable)?;
+            let digest:String=sub.try_get("","model_config_digest").map_err(|_|Error::Unavailable)?;
+            let allow:bool=sub.try_get("","human_allow_members").map_err(|_|Error::Unavailable)?;
+            let max_wait:i32=sub.try_get("","human_max_wait_seconds").map_err(|_|Error::Unavailable)?;
+            let max_steps:i32=sub.try_get("","max_steps").map_err(|_|Error::Unavailable)?;
+            let max_tools:i32=sub.try_get("","max_tools").map_err(|_|Error::Unavailable)?;
+            let budget:i64=sub.try_get("","budget_ms").map_err(|_|Error::Unavailable)?;
+            tx.execute_raw(stmt("INSERT INTO pharos_superagent.source_consent(tenant,channel,id,version,agent,owner_principal,owner_member,actions,thread_ids,expires_at) VALUES($1,$2,$3,1,$4,$5,$6,ARRAY(SELECT json_array_elements_text($7::json)),ARRAY(SELECT json_array_elements_text($8::json)),clock_timestamp()+interval '1 hour') ON CONFLICT(tenant,channel,id,version) DO NOTHING",vec![self.tenant.clone().into(),channel.into(),key.into(),agent.clone().into(),a.principal.clone().into(),a.membership.clone().into(),actions_json.clone().into(),threads_json.clone().into()])).await.map_err(|_|Error::Unavailable)?;
+            let consent=tx.query_one_raw(stmt("SELECT 1 AS ok FROM pharos_superagent.source_consent WHERE tenant=$1 AND channel=$2 AND id=$3 AND version=1 AND agent=$4 AND owner_principal=$5 AND owner_member=$6 AND actions=ARRAY(SELECT json_array_elements_text($7::json)) AND thread_ids=ARRAY(SELECT json_array_elements_text($8::json)) AND NOT revoked",vec![self.tenant.clone().into(),channel.into(),key.into(),agent.clone().into(),a.principal.clone().into(),a.membership.clone().into(),actions_json.clone().into(),threads_json.clone().into()])).await.map_err(|_|Error::Unavailable)?;
+            if consent.is_none(){return Err(Error::Conflict)}
+            let inserted=tx.query_one_raw(stmt("INSERT INTO pharos_superagent.source_intent(tenant,channel,id,agent,kind,actor_principal,actor_member,direct_body,consent_id,consent_version) VALUES($1,$2,$3,$4,'direct',$5,$6,$7,$3,1) ON CONFLICT(tenant,channel,id) DO NOTHING RETURNING id",vec![self.tenant.clone().into(),channel.into(),key.into(),agent.clone().into(),a.principal.clone().into(),a.membership.clone().into(),body.into()])).await.map_err(|_|Error::Unavailable)?;
+            if inserted.is_none(){
+                let existing=tx.query_one_raw(stmt("SELECT direct_body,agent,actor_principal,actor_member FROM pharos_superagent.source_intent WHERE tenant=$1 AND channel=$2 AND id=$3",vec![self.tenant.clone().into(),channel.into(),key.into()])).await.map_err(|_|Error::Unavailable)?.ok_or(Error::Unavailable)?;
+                let direct_body:String=existing.try_get("","direct_body").map_err(|_|Error::Unavailable)?;
+                let existing_agent:String=existing.try_get("","agent").map_err(|_|Error::Unavailable)?;
+                let existing_principal:String=existing.try_get("","actor_principal").map_err(|_|Error::Unavailable)?;
+                let existing_member:String=existing.try_get("","actor_member").map_err(|_|Error::Unavailable)?;
+                if direct_body!=body||existing_agent!=agent{return Err(Error::Conflict)}
+                if existing_principal!=a.principal||existing_member!=a.membership{return Err(Error::Denied)}
+                let prior=tx.query_one_raw(stmt("SELECT run FROM pharos_superagent.run_source WHERE tenant=$1 AND channel=$2 AND intent=$3",vec![self.tenant.clone().into(),channel.into(),key.into()])).await.map_err(|_|Error::Unavailable)?.ok_or(Error::Unavailable)?;
+                let run:String=prior.try_get("","run").map_err(|_|Error::Unavailable)?;
+                return Ok((run.clone(),format!("{run}:user")))
+            }
+            let run=uuid::Uuid::new_v4().to_string();
+            tx.execute_raw(stmt("INSERT INTO pharos_superagent.run(tenant,id,channel,subscription_id,subscription_version,principal,member,agent,model_ref,config_revision,model_config_digest,human_allow_members,human_max_wait_seconds,source_kind,direct_owner,direct_member,direct_consent,status,max_steps,max_tools,budget_ms,deadline_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'direct',$14,$15,$16::jsonb,'ready',$17,$18,$19,clock_timestamp()+($19 * interval '1 millisecond'))",vec![self.tenant.clone().into(),run.clone().into(),channel.into(),subscription.into(),version.into(),a.principal.clone().into(),a.membership.clone().into(),agent.clone().into(),model_ref.into(),revision.into(),digest.into(),allow.into(),max_wait.into(),a.principal.clone().into(),a.membership.clone().into(),consent_doc.into(),max_steps.into(),max_tools.into(),budget.into()])).await.map_err(|_|Error::Unavailable)?;
+            tx.execute_raw(stmt("INSERT INTO pharos_superagent.run_source(tenant,channel,run,intent) VALUES($1,$2,$3,$4)",vec![self.tenant.clone().into(),channel.into(),run.clone().into(),key.into()])).await.map_err(|_|Error::Unavailable)?;
+            tx.execute_raw(stmt("INSERT INTO pharos_superagent.inbox(tenant,run,body) VALUES($1,$2,$3)",vec![self.tenant.clone().into(),run.clone().into(),body.into()])).await.map_err(|_|Error::Unavailable)?;
+            tx.execute_raw(stmt("INSERT INTO pharos_superagent.message(tenant,run,body) VALUES($1,$2,$3)",vec![self.tenant.clone().into(),run.clone().into(),user_message.into()])).await.map_err(|_|Error::Unavailable)?;
+            Ok((run.clone(),format!("{run}:user")))
+        })
+    }
+    /// One page of this owner's direct messages. Cursors are run creation
+    /// instants in microseconds (positive i64), exclusive like the published
+    /// contract; latest pages backwards and default pages forwards.
+    #[cfg(feature = "superagent")]
+    pub(super) async fn superagent_direct_messages(&self,a:&Actor,channel:&str,latest:bool,position:Option<i64>,limit:u32)->Result<super::DirectChatPage> {
+        if !(1..=100).contains(&limit){return Err(Error::Invalid)}
+        if position.is_some_and(|v|v<=0){return Err(Error::Invalid)}
+        with_tx!(self,tx,{
+            self.authorize(tx,a).await?;
+            self.channel(tx,a,channel).await?;
+            let compare=if latest{"<"}else{">"};
+            let order=if latest{"DESC"}else{"ASC"};
+            let sql=format!("SELECT r.id,m.body,(extract(epoch from r.created_at)*1000000)::bigint AS cursor,(SELECT t.assistant FROM pharos_superagent.model_turns t WHERE t.tenant=r.tenant AND t.run=r.id AND t.state='applied' AND t.assistant IS NOT NULL ORDER BY t.step DESC LIMIT 1) AS assistant FROM pharos_superagent.run r JOIN pharos_superagent.message m ON m.tenant=r.tenant AND m.run=r.id WHERE r.tenant=$1 AND r.channel=$2 AND r.source_kind='direct' AND r.direct_owner=$3 AND r.direct_member=$4 AND ($5::bigint IS NULL OR (extract(epoch from r.created_at)*1000000)::bigint {compare} $5) ORDER BY (extract(epoch from r.created_at)*1000000)::bigint {order},r.id {order} LIMIT $6");
+            let rows=tx.query_all_raw(stmt(&sql,vec![self.tenant.clone().into(),channel.into(),a.principal.clone().into(),a.membership.clone().into(),Value::BigInt(position),(limit as i64).into()])).await.map_err(|_|Error::Unavailable)?;
+            let full=rows.len()==limit as usize;
+            let boundary=rows.last().and_then(|r|r.try_get::<i64>("","cursor").ok());
+            let mut messages=Vec::new();
+            let ordered:Vec<_>=if latest{rows.iter().rev().collect()}else{rows.iter().collect()};
+            for row in ordered{
+                let run:String=row.try_get("","id").map_err(|_|Error::Unavailable)?;
+                let body:String=row.try_get("","body").map_err(|_|Error::Unavailable)?;
+                let assistant:Option<String>=row.try_get("","assistant").map_err(|_|Error::Unavailable)?;
+                messages.push(super::DirectChatMessage{id:format!("{run}:user"),run_id:run.clone(),role:"user".into(),body});
+                if let Some(body)=assistant { messages.push(super::DirectChatMessage{id:format!("{run}:assistant"),run_id:run,role:"assistant".into(),body}); }
+            }
+            Ok(super::DirectChatPage{messages,cursor:if full{boundary}else{None}})
+        })
+    }
+    #[cfg(feature = "superagent")]
+    pub(super) async fn superagent_run_status(&self,a:&Actor,channel:&str,run:&str)->Result<Option<super::SuperAgentRunView>> {
+        if !valid(run){return Err(Error::Invalid)}
+        with_tx!(self,tx,{
+            self.authorize(tx,a).await?;
+            self.channel(tx,a,channel).await?;
+            let row=tx.query_one_raw(stmt("SELECT r.id,r.status FROM pharos_superagent.run r WHERE r.tenant=$1 AND r.channel=$2 AND r.id=$3 AND r.source_kind='direct' AND r.direct_owner=$4 AND r.direct_member=$5",vec![self.tenant.clone().into(),channel.into(),run.into(),a.principal.clone().into(),a.membership.clone().into()])).await.map_err(|_|Error::Unavailable)?;
+            let Some(row)=row else {return Ok(None)};
+            let id:String=row.try_get("","id").map_err(|_|Error::Unavailable)?;
+            let status:String=row.try_get("","status").map_err(|_|Error::Unavailable)?;
+            let status=match status.as_str(){"ready"=>"accepted","running"|"modeling"=>"running","waiting_human"=>"waiting","completed"=>"completed","expired"=>"failed","unknown"=>"uncertain",_=>return Err(Error::Unavailable)};
+            Ok(Some(super::SuperAgentRunView{run_id:id,status:status.into()}))
         })
     }
     async fn channel(&self,tx:&DatabaseTransaction,actor:&Actor,channel:&str)->Result<()> {
