@@ -101,8 +101,8 @@ sudo docker compose --env-file /dev/null \
 ## 业务数据迁移（M4 第三步）
 
 - `migrate-sqlite-collaboration PRIVATE_CONFIG SQLITE_ROOT --old-writers-stopped`：把一个租户的 SQLite collaboration 复制进**空**的 ready PG 租户——channels、channel memberships（经 `hosted_actors`/`hosted_roles` 解析出 principal/membership/role）、threads、messages（作者身份、回复链、按频道递增的 commit_cursor）。源库只读打开，先重验 identity/catalog；目标已有频道即拒绝。
-- 不迁移 outbox / receipts / hosted_tasks / grants：任务与投递属于 M3 剩余项，先保持数据一致再补。
-- 本机演练（2026-12-10，PG18.7）：先在合成 SQLite Host 建 1 频道 + 1 线程 + 3 条消息，迁移后计数 1/1/1/3；PG Host 读回频道、线程、频道消息与线程消息全部 200，作者 id 正确。证据 `internal/evidence/2026-12-10_pg-provision/pg-collab-migration-verify.json`。
+- 任务随后一并迁移：`hosted_tasks → pharos_business.tasks`（state 白名单、review_policy、按频道 created_cursor）。outbox/receipts/grants/attempts/reviews 仍未迁移。
+- 本机演练（2026-12-10，PG18.7）：先在合成 SQLite Host 建 1 频道 + 1 线程 + 3 条消息，迁移后计数 1/1/1/3；PG Host 读回频道、线程、频道消息与线程消息全部 200，作者 id 正确。后续在新库 `pharos8` 上完整链演练：identity → tenant → collaboration（含 1 个任务），PG Host 读回任务列表与单任务均 200。证据 `internal/evidence/2026-12-10_pg-provision/pg-collab-migration-verify.json`。
 
 ## 从开发机连接
 
