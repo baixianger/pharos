@@ -13,30 +13,55 @@ use pharos_protocol::node_stream::{
 };
 use pharos_server::{TenantId, identity::PgSessionAuthority, nodes::{NodeCredentialError, PgNodeAuthority}};
 use serde_json::json;
-use std::{collections::HashSet, sync::Arc, time::Duration};
+use std::{collections::{HashMap, HashSet}, sync::{Arc, Mutex, atomic::{AtomicU64, Ordering}}, time::Duration};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 /// Online node connections for this Host process. Dispatch will look up its
 /// target here; the owner read API only exposes node ids.
-#[derive(Default)]
+/// Sender-backed hub: dispatch and keepalive frames go through the same
+/// per-connection channel, so delivery is exercised by tests without exposing
+/// an arbitrary frame injection API.
 pub struct PgNodeStreamHub {
-    online: std::sync::Mutex<std::collections::HashMap<(String, String), usize>>,
+    online: Mutex<HashMap<(String, String), Vec<(u64, UnboundedSender<Message>)>>>,
+    next: AtomicU64,
+}
+impl Default for PgNodeStreamHub {
+    fn default() -> Self {
+        Self { online: Mutex::new(HashMap::new()), next: AtomicU64::new(1) }
+    }
 }
 impl PgNodeStreamHub {
     pub fn new() -> Self {
         Self::default()
     }
-    fn add(&self, tenant: &str, node: &str) {
-        let mut online = self.online.lock().unwrap_or_else(|e| e.into_inner());
-        *online.entry((tenant.to_owned(), node.to_owned())).or_default() += 1;
+    fn register(&self, tenant: &str, node: &str) -> (u64, UnboundedReceiver<Message>) {
+        let (tx, rx) = unbounded_channel();
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        self.online
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry((tenant.to_owned(), node.to_owned()))
+            .or_default()
+            .push((id, tx));
+        (id, rx)
     }
-    fn remove(&self, tenant: &str, node: &str) {
+    fn remove(&self, tenant: &str, node: &str, id: u64) {
         let mut online = self.online.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(count) = online.get_mut(&(tenant.to_owned(), node.to_owned())) {
-            *count -= 1;
-            if *count == 0 {
+        if let Some(entries) = online.get_mut(&(tenant.to_owned(), node.to_owned())) {
+            entries.retain(|(entry, _)| *entry != id);
+            if entries.is_empty() {
                 online.remove(&(tenant.to_owned(), node.to_owned()));
             }
         }
+    }
+    fn send(&self, tenant: &str, node: &str, frame: Message) -> usize {
+        let mut online = self.online.lock().unwrap_or_else(|e| e.into_inner());
+        let mut sent = 0;
+        if let Some(entries) = online.get_mut(&(tenant.to_owned(), node.to_owned())) {
+            entries.retain(|(_, tx)| tx.send(frame.clone()).is_ok());
+            sent = entries.len();
+        }
+        sent
     }
     fn list(&self, tenant: &str) -> Vec<String> {
         let online = self.online.lock().unwrap_or_else(|e| e.into_inner());
@@ -96,7 +121,43 @@ pub async fn pg_node_stream_router(
     Ok(Router::new()
         .route("/api/v1/tenants/{tenant}/nodes/me/stream", get(connect))
         .route("/api/v1/tenants/{tenant}/nodes/online", get(online))
+        .route("/api/v1/tenants/{tenant}/nodes/{node}/stream/ping", axum::routing::post(stream_ping))
         .with_state(Arc::new(Data { authority, nodes, ledger, hub, origin, origins })))
+}
+async fn stream_ping(
+    State(s): State<Arc<Data>>,
+    Path((raw, node)): Path<(String, String)>,
+    h: HeaderMap,
+) -> Response {
+    if !crate::human_client::human_headers(&h) {
+        return error(StatusCode::UNAUTHORIZED, "unauthorized");
+    }
+    if node.is_empty() || node.len() > 512 || node.chars().any(char::is_control) {
+        return error(StatusCode::BAD_REQUEST, "invalidRequest");
+    }
+    let proof = match s.authority.authenticate(&h).await {
+        Ok(Some(v)) => v,
+        Ok(None) => return error(StatusCode::UNAUTHORIZED, "unauthorized"),
+        Err(StatusCode::BAD_REQUEST) => return error(StatusCode::BAD_REQUEST, "invalidRequest"),
+        Err(_) => return error(StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
+    };
+    let tenant = match TenantId::parse(&raw) {
+        Ok(v) => v,
+        Err(_) => return error(StatusCode::FORBIDDEN, "forbidden"),
+    };
+    if s.ledger.bind_postgres(&tenant, proof).await.is_err() {
+        return error(StatusCode::FORBIDDEN, "forbidden");
+    }
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_millis()).ok())
+        .unwrap_or(0);
+    let sent = match server_frame(&NodeStreamServerFrame::Ping { ts }) {
+        Some(frame) => s.hub.send(tenant.as_str(), &node, frame),
+        None => 0,
+    };
+    (StatusCode::OK, [(header::CACHE_CONTROL, "no-store")], Json(json!({"sent":sent}))).into_response()
 }
 async fn online(
     State(s): State<Arc<Data>>,
@@ -146,9 +207,9 @@ async fn connect(
     };
     let node_id = checked.binding().node_id.clone();
     let tenant_id = tenant.as_str().to_owned();
-    s.hub.add(&tenant_id, &node_id);
+    let (connection, outgoing) = s.hub.register(&tenant_id, &node_id);
     let hub = s.hub.clone();
-    ws.on_upgrade(move |socket| session(socket, node_id, tenant_id, hub))
+    ws.on_upgrade(move |socket| session(socket, node_id, tenant_id, connection, hub, outgoing))
 }
 fn server_frame(frame: &NodeStreamServerFrame) -> Option<Message> {
     serde_json::to_string(frame).ok().map(|text| Message::Text(text.into()))
@@ -157,7 +218,9 @@ async fn session(
     mut socket: WebSocket,
     expected_node: String,
     tenant: String,
+    connection: u64,
     hub: Arc<PgNodeStreamHub>,
+    mut outgoing: UnboundedReceiver<Message>,
 ) {
     let hello = tokio::time::timeout(Duration::from_secs(10), socket.recv()).await;
     let accepted = match hello {
@@ -171,13 +234,13 @@ async fn session(
     };
     if !accepted {
         let _ = socket.send(Message::Close(None)).await;
-        hub.remove(&tenant, &expected_node);
+        hub.remove(&tenant, &expected_node, connection);
         return;
     }
     let welcome = NodeStreamServerFrame::Welcome { heartbeat_interval_ms: 30_000 };
     if let Some(frame) = server_frame(&welcome) {
         if socket.send(frame).await.is_err() {
-            hub.remove(&tenant, &expected_node);
+            hub.remove(&tenant, &expected_node, connection);
             return;
         }
     }
@@ -195,6 +258,10 @@ async fn session(
                 Some(Err(_)) => break,
                 _ => {}
             },
+            outgoing = outgoing.recv() => match outgoing {
+                Some(frame) => { if socket.send(frame).await.is_err() { break; } }
+                None => break,
+            },
             _ = tick.tick() => {
                 let ts = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
@@ -208,5 +275,5 @@ async fn session(
         }
     }
     eprintln!("pg node stream disconnected: {expected_node}");
-    hub.remove(&tenant, &expected_node);
+    hub.remove(&tenant, &expected_node, connection);
 }
