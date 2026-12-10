@@ -160,6 +160,7 @@ sudo docker compose --env-file /dev/null \
 - projectRef session（2026-12-10）：`directory_pg` 的硬门禁改为与项目 CRUD 相同的 `measured_pg::projects()`；创建项目 201、发布带 projectRef 的 session 200、owner 列表可见 projectRef、项目 attach 200（两个 location）。证据 `pg-project-session.txt`。
 - 一个 ACL 坑：原先发布/attach 用 `SELECT … FOR SHARE` 检查项目，而 app 角色只有 projects 表的 SELECT/INSERT、没有 UPDATE，`FOR SHARE` 直接 `permission denied`，映射成 503；改成普通 SELECT 后正常。
 - 生命周期（2026-12-10）：`GET /nodes/me` 200、`/nodes/me/peers` 200；owner `DELETE /nodes/{id}` 200 后旧 token 的 presence 401、`/nodes` 变为空；用同一 Ed25519 身份重新 enrollment 200，presence/session 发布恢复，之前发布的 session 重新可见（fresh presence）。证据 `pg-node-lifecycle.txt`。
+- 会话恢复：`GET /nodes/me/sessions` 用节点自身 token 返回它发布过的 session（含 projectRef 与频道）；无 token 401。心跳后同一列表的 presence 变为 `recent`，可作为重连后的恢复原语。证据 `pg-node-session-recovery.txt`。
 - 边界：CLI 的 `node connect` 首次 enrollment 仍受 base==origin 与交互式 TTY 限制，但 HTTP 路径已验证。证据 `pg-node-enrollment-live.txt`。
 
 
