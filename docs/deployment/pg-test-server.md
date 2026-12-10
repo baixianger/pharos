@@ -1,5 +1,5 @@
 ---
-summary: 测试服上的 PostgreSQL 18.7 只监听回环、独立于产品 compose；用 `pharos-server-host init-pg` 初始化五套 store，产品目前仍由 SQLite 提供服务。
+summary: 测试服上的 PostgreSQL 18.7 只监听回环、独立于产品 compose；用 `pharos-server-host init-pg` 初始化 store，PG Host 已挂身份/频道/agent/projects/directory/Super Agent 订阅签发，产品目前仍由 SQLite 提供服务。
 ---
 
 # 测试服 PostgreSQL 实例
@@ -120,6 +120,16 @@ sudo docker compose --env-file /dev/null \
 - `agents` 0：同上；但有 9 条 agent 作者的消息按 `author_kind='agent'` 保留。
 
 任务状态分布 `ready 3 / completed 6 / cancelled 3 / cancel_requested 1 / failed 1 / uncertain 1` 全部合法。证据 `internal/evidence/2026-12-10_pg-provision/pg-switch-rehearsal-20261210.json`。现网全程只读副本、无写入。
+
+## Super Agent 订阅签发（M3 第四步）
+
+- `serve-pg` 现在接受与 `serve` 相同的可选第五个参数 `WORKER_CONFIG_FILE`：bindings 经 `worker::pg_install_profiles` 成为 Host 唯一可用的模型 profile，并挂载 `PUT/DELETE /api/v1/tenants/{t}/channels/{c}/superagent/subscriptions/{id}/{version}`（`pg_superagent_owner`）。
+- 没有 worker 配置时该表面不挂载（API 404），启动日志为 `superagent owner disabled: worker configuration missing`；有配置时为 `superagent owner profiles enabled`。
+- profile id 是对 `[tenant,channel,principal,memberInstance,agent,modelRef]` 的紧凑 JSON 取 SHA-256；请求体的 `modelRef` 必须是 `opencode-go`（代码固定），`budgetMs` 必须等于 binding 的 `budgetMs`，`agent`/`agentPrincipal`/`agentMembership`/`bindingRevision` 必须与该 agent 的凭证和 binding 一致。
+- `provision-sa-agent` 的 `MODEL` 参数会原样写进 binding 的 `model_ref`；用 `test-model` 建出的身份无法签发订阅，必须用 `opencode-go`。
+- 测试服配置 `/srv/pharos/pg/config/worker.json`（0400、uid 10001）绑定 agent `a4ac49c9-87b4-467d-b5c7-1689a8318946`，profile `af5159e5…`；compose override 额外挂载 `/run/pharos/worker.json` 并把它作为第五个参数。
+- 实测（2026-12-10，测试服）：登录 200；PUT 204；重复 PUT 409 `conflict`；未知 profile 403；缺 Origin 403；带 `Bearer pha1_` 401；DELETE 204，重复 DELETE 204（幂等）。DB 行 `state=revoked`，`maxSteps=3`、`maxTools=1`、`budgetMs=60000`、`configRevision=1`。证据 `internal/evidence/2026-12-10_pg-provision/pg-superagent-owner-vps.json`、`pg-superagent-subscription-db.txt`。
+- 边界：只签发/撤销订阅。SA 的 run/inbox/direct/note/settings 表面与 PG worker 循环仍未挂载。
 
 ## 从开发机连接
 
