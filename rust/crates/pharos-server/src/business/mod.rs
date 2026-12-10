@@ -112,6 +112,28 @@ pub(crate) mod measured_pg;
 /// Never accepts DDL or an arbitrary component name.
 #[derive(Clone, Copy)]
 pub enum MeasuredComponent { Business, Agents, SuperAgent }
+/// Presence readiness for every mounted capability. This proves the store
+/// exists and is reachable, not that its catalog matches; the per-request
+/// validators still run on use.
+pub async fn host_readiness(checked:&crate::identity::PgIdentityStore)->Vec<(&'static str,bool)> {
+    use better_auth::seaorm::sea_orm::ConnectionTrait;
+    let db=checked.database();
+    let mut out=Vec::new();
+    for (name,relation) in [
+        ("control","pharos_control.control_manifest"),
+        ("business","pharos_business.tenant_lifecycle"),
+        ("directory","pharos_directory.sessions"),
+        ("agents","pharos_agent_registry.agents"),
+        ("nodes","pharos_nodes.credentials"),
+        ("projects","pharos_projects.projects"),
+        ("human","pharos_human_thread.requests"),
+    ] {
+        let sql=format!("SELECT to_regclass('{relation}') IS NOT NULL AS value");
+        let ok=db.query_one_raw(better_auth::seaorm::sea_orm::Statement::from_string(better_auth::seaorm::sea_orm::DbBackend::Postgres,sql)).await.ok().flatten().and_then(|r|r.try_get::<bool>("","value").ok()).unwrap_or(false);
+        out.push((name,ok));
+    }
+    out
+}
 /// Public Agent projection; never contains a bearer token.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PgAgentView {

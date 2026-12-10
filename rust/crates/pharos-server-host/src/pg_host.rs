@@ -146,15 +146,8 @@ pub async fn router(
             get(move || {
                 let identity = ready_identity.clone();
                 async move {
-                    let ok = async {
-                        pharos_server::control::PgControlStore::open(&identity)
-                            .await
-                            .ok()?;
-                        BusinessLedger::open_postgres(&identity).await.ok()?;
-                        Some(())
-                    }
-                    .await
-                    .is_some();
+                    let checks = pharos_server::business::host_readiness(&identity).await;
+                    let ok = checks.iter().all(|(_, ready)| *ready);
                     (
                         if ok {
                             StatusCode::OK
