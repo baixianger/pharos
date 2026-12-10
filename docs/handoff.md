@@ -1,12 +1,12 @@
 ---
-summary: 2026-12-10 收尾：PG Host 已挂 Super Agent 订阅签发并在测试服实测（issue 204 / 重复 409 / 撤销 204 幂等）；下一步是 SA 读写面与 coordinator human 门禁，随后 worker/Node、webhooks/connections/model keys、会话绑定，最后切换。
+summary: 2026-12-10 收尾：PG Host 已挂 Super Agent 订阅签发与上下文设置，并在测试服实测（issue 204 / 重复 409 / 撤销 204 幂等；settings 读写/复位）；下一步是 run/inbox 读、direct 发送、note/memory 与 coordinator human 门禁，随后 worker/Node、webhooks/connections/model keys、会话绑定，最后切换。
 ---
 
 # Handoff — 2026-12-10（PG Host 车道，第二轮）
 
 ## 位置
 
-- `origin/main` 含本轮提交；测试服 `pharos-server-pg-host-1` 镜像 `sha256:36254f21d81a…`（由 `0f614654b500` 构建，含 `b55e25f5` 的严格 `/ready`），命令第五个参数为 `/run/pharos/worker.json`，只监听 `127.0.0.1:18792`，`/ready` 200。
+- `origin/main` 含本轮提交；测试服 `pharos-server-pg-host-1` 镜像 `sha256:227ed24cf0c1…`（`57ff26b6`），命令第五个参数为 `/run/pharos/worker.json`，只监听 `127.0.0.1:18792`，`/ready` 200。
 - `pharos-pg`（postgres:18.7）与产品 SQLite stack 未动，产品仍由 SQLite 服务。
 - 工作分支 `fix/tui-review-execution-20261207`，其 HEAD 与 `origin/main` 同源；提交后用 `git push origin HEAD:main` 触发 Server Image 构建。
 - 备份 `/srv/pharos/pg/backups/sa-v3-20261210.dump`；清单 `docs/deployment/pg-switch-readiness.md`；runbook `docs/deployment/pg-switch-runbook.md`；PG 运维 `docs/deployment/pg-test-server.md`。
@@ -18,10 +18,11 @@ summary: 2026-12-10 收尾：PG Host 已挂 Super Agent 订阅签发并在测试
 2. `serve-pg` 接受与 `serve` 相同的可选第五参数 `WORKER_CONFIG_FILE`：bindings 经 `worker::pg_install_profiles` 成为 Host profiles，并挂载 `pg_superagent_owner` 的订阅 `PUT/DELETE`。无配置时表面不挂载（API 404），日志 `superagent owner disabled: worker configuration missing`；有配置时 `superagent owner profiles enabled`。
 3. 测试服 worker 配置 `/srv/pharos/pg/config/worker.json`（0400、uid 10001）绑定 agent `a4ac49c9-87b4-467d-b5c7-1689a8318946`（`provision-sa-agent … opencode-go`），profile `af5159e5…`。
 4. 实测（`https://pgtest.constpi.com` origin、真实 PG18.7）：登录 200；PUT 204；重复 PUT 409 `conflict`；未知 profile 403；缺 Origin 403；`Bearer pha1_` 401；DELETE 204；重复 DELETE 204（幂等）。DB 行 `state=revoked`、`model_ref=opencode-go`、`max_steps=3`、`max_tools=1`、`budget_ms=60000`、`config_revision=1`。
+5. `GET/PATCH /api/v1/tenants/{t}/superagents/settings` 读写 v4 `user_setting`：GET null → PATCH 42 → 读回 42 → PATCH null → 读回 null；0/101 → 400，缺 Origin → 403，agent bearer → 401；复位写空值（无 DELETE 授权）。证据 `pg-superagent-settings-vps.json`、`pg-superagent-settings-db.txt`。
 
 ## 下一步（按序）
 
-1. **SA 读写面**：把 direct/direct_message/note/settings 的读写挂到 v4 表（`memory`/`run_plan`/`user_setting` 已建），再用 `PgSuperAgentService` 接 run/inbox；先读后写。SQLite 侧的参考实现在 `rust/crates/pharos-server-http/src/superagent_surface.rs`，PG 的订阅/运行内核在 `rust/crates/pharos-server/src/business/pg_superagent.rs`；新增 HTTP 适配器可仿照 `pg_superagent_owner.rs`，并用 agent bearer（`pha1_`）而不是 owner cookie。
+1. **SA 读写面（settings 已完成）**：按 `internal/design/2026-12-10_pg-sa-surface.md` 推进——先做 run/inbox 读与 `GET .../runs/{id}`，再做 direct 发送（`source_consent`/`source_intent`/`run_source`，Idempotency-Key = `source_intent.id`），最后做 note/memory 工具。注意 `source_consent.actions` 不含 `dispatch_task`，Web 客户端目前会发它，需先决定收窄前端还是走 v5 迁移。SQLite 参考在 `rust/crates/pharos-server-http/src/superagent_surface.rs`，PG 内核在 `rust/crates/pharos-server/src/business/pg_superagent.rs`，新增 HTTP 适配器仿照 `pg_superagent_owner.rs`/`pg_superagent_settings.rs`。
 2. **解 `pg_coordinator_human`**：`rust/crates/pharos-server/src/business/host_seam.rs` 的 `coordinator_human_catalog_measured()` 目前无条件返回 `MissingCapability`；需在真实 PG18.7 上测量 coordinator human catalog，补 schema/catalog/hash（参照 `generic_human` 的测量与 `measured_pg.rs`）。
 3. **worker/Node 投递**：PG worker 挂载、任务闭环、grant/attempt/review 迁移。
 4. **webhooks / connections / model keys**：schema + 加密（host secret 派生）+ 投递/刷新/用量。

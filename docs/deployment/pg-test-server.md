@@ -131,6 +131,13 @@ sudo docker compose --env-file /dev/null \
 - 实测（2026-12-10，测试服）：登录 200；PUT 204；重复 PUT 409 `conflict`；未知 profile 403；缺 Origin 403；带 `Bearer pha1_` 401；DELETE 204，重复 DELETE 204（幂等）。DB 行 `state=revoked`，`maxSteps=3`、`maxTools=1`、`budgetMs=60000`、`configRevision=1`。证据 `internal/evidence/2026-12-10_pg-provision/pg-superagent-owner-vps.json`、`pg-superagent-subscription-db.txt`。
 - 边界：只签发/撤销订阅。SA 的 run/inbox/direct/note/settings 表面与 PG worker 循环仍未挂载。
 
+## Super Agent 上下文设置（M3 第五步）
+
+- `GET/PATCH /api/v1/tenants/{t}/superagents/settings` 现在按真实 PG 的 `pharos_superagent.user_setting` 工作；值为 1–100，`null` 复位。
+- 复位写空值（app 角色没有 DELETE 授权），读取时空值视为未设置。
+- 实测（2026-12-10，测试服）：GET null、PATCH 42、读回 42、PATCH null、读回 null；0/101 → 400；缺 Origin → 403；agent bearer → 401。证据 `internal/evidence/2026-12-10_pg-provision/pg-superagent-settings-vps.json`、`pg-superagent-settings-db.txt`。
+- 边界：direct 发送、run/inbox 读、note/memory 仍未挂载；设计与表映射见 `internal/design/2026-12-10_pg-sa-surface.md`。
+
 ## 从开发机连接
 
 ```sh

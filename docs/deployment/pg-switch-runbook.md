@@ -14,7 +14,7 @@ summary: PG 切换的步骤与回滚已备好；但 PG Host 目前只覆盖身�
 
 | 缺口 | 影响 |
 | --- | --- |
-| Web UI 依赖但 PG 未挂载的路由：directory、sessions、settings、webhooks、connections、model keys | 切过去后这些页与能力直接 404/不可用。2026-12-10 试挂 projects/directory 返回 503；根因是两者引用的 schema 都没有定义。projects 已在 2026-12-10 补齐并本地验证；directory 仍未实现 |
+| Web UI 依赖但 PG 未挂载的路由：directory、sessions、webhooks、connections、model keys、Super Agent 的 direct/run 表面 | 切过去后这些页与能力直接 404/不可用。2026-12-10 试挂 projects/directory 返回 503；根因是两者引用的 schema 都没有定义。projects 已在 2026-12-10 补齐并本地验证；directory 仍未实现 |
 | Super Agent 运行面（订阅之外的 run/inbox/direct/note） | 订阅签发/撤销已挂载；run/inbox/direct/note 仍无 PG 表面 |
 | worker/Node 投递 | 节点执行链未在 PG 上打通 |
 | agent 重登记 + 频道重挂 | token 是哈希不可迁移；需按新身份重新登记 |
