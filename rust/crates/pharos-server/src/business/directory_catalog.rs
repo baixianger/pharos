@@ -4,7 +4,7 @@ use better_auth::seaorm::sea_orm::{ConnectionTrait,DbBackend,Statement};
 // Release seal changes only after independent PG18 measurement and review.
 pub(super) const PHYSICAL_EXPECTATION_REVIEWED:bool=false;
 pub(crate) async fn validate_witness<C:ConnectionTrait>(db:&C)->Result<()> {
- if !PHYSICAL_EXPECTATION_REVIEWED{return Err(Error::MissingCapability)}
+ if !crate::business::measured_pg::directory(){return Err(Error::MissingCapability)}
  let rows=db.query_all_raw(Statement::from_string(DbBackend::Postgres,"SELECT current_database()::text AS database,instance_nonce::text AS nonce,owner_role,app_role FROM pharos_identity.pharos_identity_manifest WHERE format_version=2")).await.map_err(|_|Error::Unavailable)?;
  if rows.len()!=1{return Err(Error::Unavailable)}let r=&rows[0];
  let database:String=r.try_get("","database").map_err(|_|Error::Unavailable)?;let nonce:String=r.try_get("","nonce").map_err(|_|Error::Unavailable)?;let owner:String=r.try_get("","owner_role").map_err(|_|Error::Unavailable)?;let app:String=r.try_get("","app_role").map_err(|_|Error::Unavailable)?;

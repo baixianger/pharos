@@ -151,6 +151,7 @@ pub(crate) enum ComponentKind {
     GenericHuman,
     GenericAgentRegistry,
     Projects,
+    Directory,
 }
 /// Borrowed only while the explicit initialization future is active.
 pub(crate) struct MigrationCredential<'a>(pub(crate) &'a str);
@@ -299,6 +300,7 @@ async fn initialize_component(
             ComponentKind::GenericHuman => "SELECT pg_catalog.pg_try_advisory_xact_lock(1346914633, 9) AS value",
             ComponentKind::GenericAgentRegistry => "SELECT pg_catalog.pg_try_advisory_xact_lock(1346914633, 10) AS value",
             ComponentKind::Projects => "SELECT pg_catalog.pg_try_advisory_xact_lock(1346914633, 11) AS value",
+            ComponentKind::Directory => "SELECT pg_catalog.pg_try_advisory_xact_lock(1346914633, 12) AS value",
         };
         if !tx.query_one_raw(stmt(lock_sql,vec![])).await.map_err(|_| E::Unavailable)?.ok_or(E::Unavailable)?.try_get::<bool>("", "value").map_err(|_| E::Unavailable)? { return Err(E::Unavailable); }
         if identity(&tx).await? != app_id || current_role(&tx).await? != app_id.1 { return Err(E::UnsupportedSchema); }
@@ -499,6 +501,17 @@ async fn initialize_component(
         let role=quoted(&app_id.2);
         exec(&tx,&format!("GRANT USAGE ON SCHEMA pharos_projects TO {role}")).await?;
         exec(&tx,&format!("GRANT SELECT, INSERT ON pharos_projects.projects, pharos_projects.checkouts, pharos_projects.create_receipts TO {role}")).await?;
+          }
+          ComponentKind::Directory => {
+        if !crate::business::measured_pg::directory() {return Err(E::Unavailable)}
+        let exists=tx.query_one_raw(stmt("SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname='pharos_directory') AS value",vec![])).await.map_err(|_|E::Unavailable)?.ok_or(E::Unavailable)?.try_get::<bool>("","value").map_err(|_|E::Unavailable)?;
+        if exists{return Err(E::AlreadyInitialized)}
+        exec(&tx,include_str!("../business/directory_schema.sql")).await?;
+        tx.execute_raw(stmt("INSERT INTO pharos_directory.manifest(format_version,identity_nonce,identity_database,owner_role,app_role) VALUES(2,$1::text::uuid,$2,$3,$4)",vec![app_id.3.clone().into(),app_id.0.clone().into(),app_id.1.clone().into(),app_id.2.clone().into()])).await.map_err(|_|E::Unavailable)?;
+        let role=quoted(&app_id.2);
+        exec(&tx,&format!("GRANT USAGE ON SCHEMA pharos_directory TO {role}")).await?;
+        exec(&tx,&format!("GRANT SELECT ON pharos_directory.manifest TO {role}")).await?;
+        exec(&tx,&format!("GRANT SELECT, INSERT, UPDATE, DELETE ON pharos_directory.presence, pharos_directory.sessions, pharos_directory.session_channels TO {role}")).await?;
           }
         }
             Ok(())
