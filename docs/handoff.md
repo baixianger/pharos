@@ -32,6 +32,7 @@ summary: 2026-12-10：M1–M3 前三步已在测试服实测通过；M4 已在�
 - **members 现在包含已入频道的 agent**：返回 `kind/actorId/memberId/role/displayName`，agent 用自身 id 作为 actorId、owner 仍是人类；测试服实测 1 人类 owner + 1 agent。证据 `internal/evidence/2026-12-10_pg-provision/pg-members-with-agent-vps.json`。证据 `internal/evidence/2026-12-10_pg-provision/pg-host-endpoint-sweep.json`。
 - `/ready` 现在覆盖七个 store 的存在性（control/business/directory/agents/nodes/projects/human），缺一即 503；本机用「删 projects → 503 → 重建 → 200」验证过，测试服同样 200。
 - **切换就绪清单**已整理成一页：`docs/deployment/pg-switch-readiness.md`（已验证项 + 四类缺失 store + 两条路线）。
+- **SA 运行面下一步（设计已定）**：① `serve-pg` 增加可选 SA profiles 文件（`{id, tenant, model, instructions, budgetMs, humanInput…, credentialRef}`），用 `worker::pg_install_profiles` 构造 `HostModelProfiles`；② SA 身份 provisioning：目前唯一会写 `pharos_agents.credentials/bindings` 的路径是 `worker_grant`（绑 Node），订阅签发需要的 agent+binding 复用它或新增一个专用 provisioning 命令；③ 挂载 `pg_superagent_owner`（worker feature），`pg_coordinator_human` 仍被硬门禁挡着；④ 之后才做 direct/note/settings 的 v4 读写。
 - **M4 切前清单**：agents 重登记 + 频道重挂；grants/attempts/reviews/outbox/receipt 重建；SA/webhook/连接器/模型密钥四项取舍；然后停旧 writers → 切流量 → 保留 SQLite 回滚。
 - **切换硬缺口（未完成）**：PG Host 已挂载身份/租户/频道/线程/消息/成员/任务/人机请求/agent 注册/projects 与 SPA；directory 已在测试服验证（`/nodes`、`/sessions` 200）；仍缺 sessions、settings、webhooks、connections、model keys 与 Super Agent 运行面。完整步骤与回滚见 [PG 切换 Runbook](deployment/pg-switch-runbook.md)。
 - `serve-pg` 现在也服务 SPA（参数为 `WEB_ROOT SECRET LOOPBACK_ADDR PRIVATE_PG_CONFIG`；Web 目录在镜像内 `/opt/pharos/web`）；`/api` 未命中仍是 JSON 404。测试服已按新签名部署，`/` 与 `/ready` 均 200。
