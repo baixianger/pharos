@@ -91,6 +91,29 @@ pub async fn router(
         identity: identity.clone(),
     });
     let origins = std::collections::HashSet::from([config.origin.clone()]);
+    // The checked authority and the Host's installed model profiles are the only
+    // inputs to owner configuration; an absent worker configuration leaves the
+    // Super Agent surface unmounted instead of guessing a profile.
+    #[cfg(feature = "worker")]
+    let profiles = match config.worker.as_ref() {
+        Some(worker_config) => {
+            worker_config
+                .validate()
+                .map_err(|_| "invalid worker configuration")?;
+            let entries: Vec<_> = worker_config
+                .bindings
+                .iter()
+                .map(|binding| (crate::worker::pg_profile_id(binding), binding.clone()))
+                .collect();
+            let profiles = Arc::new(crate::worker::pg_install_profiles(&entries)?);
+            config
+                .model_profiles
+                .set(profiles.clone())
+                .map_err(|_| "worker profiles already installed")?;
+            Some(profiles)
+        }
+        None => None,
+    };
     let writes = pharos_server_http::collaboration::postgres_human_write_router(
         authority.clone(),
         origins.clone(),
@@ -135,6 +158,19 @@ pub async fn router(
     )
     .await
     .map_err(|_| "PostgreSQL agents unavailable")?;
+    #[cfg(feature = "worker")]
+    let superagent_owner = match profiles.as_ref() {
+        Some(profiles) => Some(
+            pharos_server_http::pg_superagent_owner::postgres_superagent_owner_router(
+                authority.clone(),
+                profiles.clone(),
+                origins.clone(),
+            )
+            .await
+            .map_err(|_| "PostgreSQL Super Agent owner transport unavailable")?,
+        ),
+        None => None,
+    };
     let ready_identity = identity.clone();
     let app = Router::new()
         .route(
@@ -176,7 +212,13 @@ pub async fn router(
                 .fallback(tower_http::services::ServeFile::new(web_root.join("index.html"))),
         );
     #[cfg(feature = "worker")]
-    let app = app.merge(coordinator_human);
+    let app = {
+        let app = app.merge(coordinator_human);
+        match superagent_owner {
+            Some(router) => app.merge(router),
+            None => app,
+        }
+    };
     Ok(app)
 }
 

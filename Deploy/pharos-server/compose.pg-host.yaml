@@ -17,9 +17,11 @@ services:
       - /run/pharos/host-secret
       - 127.0.0.1:18792
       - /run/pharos/host.json
+      - /run/pharos/worker.json
     volumes:
       - /opt/pharos/web:/opt/pharos/web:ro
       - /srv/pharos/pg/config/host-secret:/run/pharos/host-secret:ro
       - /srv/pharos/pg/config/host.json:/run/pharos/host.json:ro
+      - ${PHAROS_PG_WORKER_CONFIG_FILE:?Set PHAROS_PG_WORKER_CONFIG_FILE to the absolute private worker configuration path}:/run/pharos/worker.json:ro
     tmpfs:
       - /tmp:mode=1777

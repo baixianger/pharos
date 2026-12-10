@@ -4913,3 +4913,47 @@ pub(crate) fn pg_install_profiles(bindings:&[(String,WorkerBinding)])->Result<ph
     }).collect();
     HostModelProfiles::from_host_config(entries)
 }
+
+#[cfg(test)]
+mod pg_profile_tests {
+    use super::*;
+    fn binding(model_ref: &str, model_secret: SecretRef) -> WorkerBinding {
+        WorkerBinding {
+            tenant: "tenant-0123456789abcdef0123456789abcdef".into(),
+            channel: "channel-1".into(),
+            principal: "principal-1".into(),
+            member_instance: "member-1".into(),
+            agent: "agent-1".into(),
+            model_ref: model_ref.into(),
+            model: "test-model".into(),
+            allowed_models: Vec::new(),
+            instructions: "Handle the synthetic channel.".into(),
+            max_steps: 3,
+            max_tools: 1,
+            budget_ms: 60_000,
+            human_input_allow_members: false,
+            human_input_max_wait_seconds: 3600,
+            agent_secret: SecretRef::Environment { name: "PHAROS_TEST_AGENT".into() },
+            model_secret,
+        }
+    }
+    #[test]
+    fn profiles_are_scoped_to_the_binding_and_tenant_keys_stay_rejected() {
+        let base = binding("opencode-go", SecretRef::Environment { name: "PHAROS_TEST_MODEL".into() });
+        let expected = hex::encode(Sha256::digest(
+            serde_json::json!([base.tenant, base.channel, base.principal, base.member_instance, base.agent, base.model_ref])
+                .to_string()
+                .as_bytes(),
+        ));
+        let id = pg_profile_id(&base);
+        assert_eq!(id, expected, "profile id covers the exact configured scope");
+        let profiles = pg_install_profiles(&[(id.clone(), base.clone())]).expect("install");
+        assert!(profiles.get(&id).is_some());
+        assert!(profiles.get("another-profile").is_none());
+        let mut other = base.clone();
+        other.channel = "channel-2".into();
+        assert_ne!(pg_profile_id(&other), id, "channel is part of the scope");
+        let tenant_key = binding("opencode-go", SecretRef::TenantKey { key_id: "mk_test".into() });
+        assert!(pg_install_profiles(&[(pg_profile_id(&tenant_key), tenant_key)]).is_err());
+    }
+}

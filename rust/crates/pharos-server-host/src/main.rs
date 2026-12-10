@@ -9,7 +9,7 @@ use std::{
 
 fn usage() -> ! {
     eprintln!(
-        "usage: pharos-server-host serve|serve-local DATA_ROOT WEB_ROOT SECRET_FILE LOOPBACK_ADDR [WORKER_CONFIG_FILE]\n       pharos-server-host bootstrap|bootstrap-local NEW_ROOT SECRET_FILE PASSWORD_FILE EMAIL NAME ORG_NAME ORG_SLUG\n       pharos-server-host migrate-pg-identity-v2 PRIVATE_CONFIG_FILE --old-writers-stopped\n       pharos-server-host migrate-pg-business-v9 DATA_ROOT PRIVATE_CONFIG_FILE --old-writers-stopped\n       pharos-server-host init-pg PRIVATE_CONFIG_FILE\n       pharos-server-host init-pg-component PRIVATE_CONFIG_FILE business|agents|superagent|nodes|projects|directory|generic-human|generic-agent\n       pharos-server-host migrate-sqlite-identity PRIVATE_CONFIG_FILE SQLITE_IDENTITY --old-writers-stopped\n       pharos-server-host migrate-sqlite-tenant PRIVATE_CONFIG_FILE SQLITE_ROOT --old-writers-stopped\n       pharos-server-host migrate-sqlite-collaboration PRIVATE_CONFIG_FILE SQLITE_ROOT --old-writers-stopped\n       pharos-server-host migrate-superagent-v4 PRIVATE_CONFIG_FILE --old-writers-stopped\n       pharos-server-host provision-sa-agent PRIVATE_CONFIG_FILE TENANT CHANNEL MODEL\n       pharos-server-host bootstrap-pg|bootstrap-pg-local SECRET_FILE PASSWORD_FILE EMAIL NAME ORG_NAME ORG_SLUG PRIVATE_PG_CONFIG_FILE\n       pharos-server-host serve-pg|serve-pg-local WEB_ROOT SECRET_FILE LOOPBACK_ADDR PRIVATE_PG_CONFIG_FILE\n       pharos-server-host restore-local-invitation-backup identity-v2|invitations-v1 BACKUP NEW_OUTPUT\n       pharos-server-host migrate-node-store DATA_ROOT NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host migrate-projects|migrate-collaboration-v3|migrate-collaboration-v4|migrate-collaboration-v5 DATA_ROOT TENANT_ID NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host migrate-coordinator DATA_ROOT TENANT_ID NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host migrate-feedback DATA_ROOT TENANT_ID NEW_BACKUP_FILE PRIVATE_CLASSIFICATIONS_JSON --old-binaries-stopped\n       pharos-server-host migrate-feedback-v2 DATA_ROOT TENANT_ID NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host migrate-native-human-v2 DATA_ROOT TENANT_ID NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host init-invitations DATA_ROOT\n       pharos-server-host init-collaboration|init-agent-registry|init-feedback DATA_ROOT TENANT_ID\n       pharos-server-host init-native-human|init-coordinator|init-directory|init-product-feedback DATA_ROOT TENANT_ID --old-binaries-stopped"
+        "usage: pharos-server-host serve|serve-local DATA_ROOT WEB_ROOT SECRET_FILE LOOPBACK_ADDR [WORKER_CONFIG_FILE]\n       pharos-server-host bootstrap|bootstrap-local NEW_ROOT SECRET_FILE PASSWORD_FILE EMAIL NAME ORG_NAME ORG_SLUG\n       pharos-server-host migrate-pg-identity-v2 PRIVATE_CONFIG_FILE --old-writers-stopped\n       pharos-server-host migrate-pg-business-v9 DATA_ROOT PRIVATE_CONFIG_FILE --old-writers-stopped\n       pharos-server-host init-pg PRIVATE_CONFIG_FILE\n       pharos-server-host init-pg-component PRIVATE_CONFIG_FILE business|agents|superagent|nodes|projects|directory|generic-human|generic-agent\n       pharos-server-host migrate-sqlite-identity PRIVATE_CONFIG_FILE SQLITE_IDENTITY --old-writers-stopped\n       pharos-server-host migrate-sqlite-tenant PRIVATE_CONFIG_FILE SQLITE_ROOT --old-writers-stopped\n       pharos-server-host migrate-sqlite-collaboration PRIVATE_CONFIG_FILE SQLITE_ROOT --old-writers-stopped\n       pharos-server-host migrate-superagent-v4 PRIVATE_CONFIG_FILE --old-writers-stopped\n       pharos-server-host provision-sa-agent PRIVATE_CONFIG_FILE TENANT CHANNEL MODEL\n       pharos-server-host bootstrap-pg|bootstrap-pg-local SECRET_FILE PASSWORD_FILE EMAIL NAME ORG_NAME ORG_SLUG PRIVATE_PG_CONFIG_FILE\n       pharos-server-host serve-pg|serve-pg-local WEB_ROOT SECRET_FILE LOOPBACK_ADDR PRIVATE_PG_CONFIG_FILE [WORKER_CONFIG_FILE]\n       pharos-server-host restore-local-invitation-backup identity-v2|invitations-v1 BACKUP NEW_OUTPUT\n       pharos-server-host migrate-node-store DATA_ROOT NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host migrate-projects|migrate-collaboration-v3|migrate-collaboration-v4|migrate-collaboration-v5 DATA_ROOT TENANT_ID NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host migrate-coordinator DATA_ROOT TENANT_ID NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host migrate-feedback DATA_ROOT TENANT_ID NEW_BACKUP_FILE PRIVATE_CLASSIFICATIONS_JSON --old-binaries-stopped\n       pharos-server-host migrate-feedback-v2 DATA_ROOT TENANT_ID NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host migrate-native-human-v2 DATA_ROOT TENANT_ID NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host init-invitations DATA_ROOT\n       pharos-server-host init-collaboration|init-agent-registry|init-feedback DATA_ROOT TENANT_ID\n       pharos-server-host init-native-human|init-coordinator|init-directory|init-product-feedback DATA_ROOT TENANT_ID --old-binaries-stopped"
     );
     std::process::exit(2)
 }
@@ -644,12 +644,35 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let secret_file = PathBuf::from(argument(&mut args));
             let addr: SocketAddr = argument(&mut args).to_string_lossy().parse()?;
             let config_file = PathBuf::from(argument(&mut args));
+            let worker_file = args.next();
             if args.next().is_some()
                 || !addr.ip().is_loopback()
                 || addr.port() == 0
                 || (local && !host_config.matches_local_listener(addr))
             {
                 usage();
+            }
+            #[allow(unused_mut)]
+            let mut selected_config = host_config.clone();
+            if let Some(path) = worker_file {
+                #[cfg(feature = "worker")]
+                {
+                    selected_config.worker = Some(pharos_server_host::worker::WorkerConfig::load(
+                        &PathBuf::from(path),
+                    )?);
+                }
+                #[cfg(not(feature = "worker"))]
+                {
+                    let _ = path;
+                    return Err(
+                        "worker configuration supplied but worker feature is disabled".into(),
+                    );
+                }
+            }
+            #[cfg(feature = "worker")]
+            match selected_config.worker.as_ref() {
+                None => eprintln!("superagent owner disabled: worker configuration missing"),
+                Some(_) => eprintln!("superagent owner profiles enabled"),
             }
             let private = read_private(&config_file, 2)?;
             let pg: serde_json::Value = serde_json::from_str(&private)
@@ -662,8 +685,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let secret = read_private(&secret_file, 32)?;
             let listener = tokio::net::TcpListener::bind(addr).await?;
             let lifecycle =
-                pharos_server_host::host_lifecycle::HostLifecycle::from_config(&host_config);
-            let app = pharos_server_host::pg_host::router(secret, &host_config, app_url, web)
+                pharos_server_host::host_lifecycle::HostLifecycle::from_config(&selected_config);
+            let app = pharos_server_host::pg_host::router(secret, &selected_config, app_url, web)
                 .await
                 .map_err(|_| "PostgreSQL host stores or authority unavailable")?;
             pharos_server_host::host_lifecycle::serve_host(listener, app, lifecycle)
