@@ -21,7 +21,7 @@ summary: 2026-12-10 收尾：PG Host 已挂 Super Agent 订阅签发并在测试
 
 ## 下一步（按序）
 
-1. **SA 读写面**：把 direct/direct_message/note/settings 的读写挂到 v4 表（`memory`/`run_plan`/`user_setting` 已建），再用 `PgSuperAgentService` 接 run/inbox；先读后写。
+1. **SA 读写面**：把 direct/direct_message/note/settings 的读写挂到 v4 表（`memory`/`run_plan`/`user_setting` 已建），再用 `PgSuperAgentService` 接 run/inbox；先读后写。SQLite 侧的参考实现在 `rust/crates/pharos-server-http/src/superagent_surface.rs`，PG 的订阅/运行内核在 `rust/crates/pharos-server/src/business/pg_superagent.rs`；新增 HTTP 适配器可仿照 `pg_superagent_owner.rs`，并用 agent bearer（`pha1_`）而不是 owner cookie。
 2. **解 `pg_coordinator_human`**：`rust/crates/pharos-server/src/business/host_seam.rs` 的 `coordinator_human_catalog_measured()` 目前无条件返回 `MissingCapability`；需在真实 PG18.7 上测量 coordinator human catalog，补 schema/catalog/hash（参照 `generic_human` 的测量与 `measured_pg.rs`）。
 3. **worker/Node 投递**：PG worker 挂载、任务闭环、grant/attempt/review 迁移。
 4. **webhooks / connections / model keys**：schema + 加密（host secret 派生）+ 投递/刷新/用量。
@@ -55,3 +55,4 @@ sudo docker compose --env-file /dev/null \
 - 测试服上验证时 `/srv/pharos` 属 10001，读取需 `sudo`；SQLite 只读副本要用 `immutable=1`。
 - **SA 订阅**：`provision-sa-agent` 的 `MODEL` 原样写进 binding 的 `model_ref`；签发固定要求 `opencode-go`，用别的名字建的 identity 永远 403。profile id 是 `[tenant,channel,principal,memberInstance,agent,modelRef]` 紧凑 JSON 的 SHA-256；worker 配置的 `budgetMs` 必须等于请求的 `budgetMs`。
 - worker 配置必须绝对路径、0400、属 uid 10001、非符号链接；容器以 uid 10001 只读运行。细节见 `internal/pitfalls/2026-12-10_pg-superagent-profile-scope.md`。
+- `cargo test -p pharos-server-host --features worker --lib` 有 2 个既存失败（`PHAROS_SYNTHETIC_NODE_BINARY` 未设置，product feedback fullchain）；与本车道无关，不要据此改代码。
