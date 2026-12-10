@@ -37,12 +37,13 @@ summary: 2026-12-10 收尾：PG Host 的 Super Agent 表面（direct/run/inbox/s
 21. 真实 Node enrollment：已用原生 HTTP + Ed25519 打通（owner 登录 → challenge → proof canonical bytes → 签名 → enrollments 200），节点 `ed25519:119d6d46…`、device 文件 `/srv/pharos/pg/node-test/device.json`（0600）；presence 200、session `pg-test-session` 发布 200，owner 的 `/nodes` 与 `/sessions` 可见。证据 `pg-node-enrollment-live.txt`。CLI 的 base==origin/交互式限制仍在，但 HTTP 路径可用。
 22. 配置泄露与轮换：`/srv/pharos/pg/config/*.json` 的 `app_url`/`migration_url` 内嵌角色密码，排查时误打印到会话；**已轮换** `pharos_pg_app`/`pharos_pg_migrator`、重写 5 个配置 JSON 并重建 pg-host（`/ready` 200、worker authenticated、psql `SELECT 1` 通过）。证据 `pg-password-rotation.txt`。
 23. projectRef session 已打通：`directory_pg` 门禁改为 `measured_pg::projects()`；创建项目 201、projectRef session 发布 200、owner 列表可见、attach 200。修复了一个 ACL 坑：`SELECT … FOR SHARE` 需要 projects 的 UPDATE 权限，app 角色没有，改成普通 SELECT。证据 `pg-project-session.txt`。
+24. Node 生命周期：status/peers 200；owner revoke 200 后旧 token 401、节点列表为空；同一 Ed25519 身份 re-enroll 200，presence/session 恢复，旧 session 重新可见。证据 `pg-node-lifecycle.txt`。
 
 ## 下一步（按序）
 
 1. **SA 运行面（已完成）**：direct/run/inbox/settings/note/memory/coordinator human 均已实测；worker 已消费 run 并返回 assistant 文本。剩余是 worker 按租户 key 取密钥（当前用 host 级文件 key）与 `dispatch_task` consent 的取舍。设计与表映射见 `internal/design/2026-12-10_pg-sa-surface.md`。
 2. ~~解 `pg_coordinator_human`~~：已完成（2026-12-10）。`pharos_human` 组件已测量并初始化，列表读取实测 200；view/decide 要等 worker 产生真实的 coordinator 请求后再验证。
-3. **worker/Node 投递**：SA 侧与 Node 注册/目录发布已跑通；剩下 Node 命令流/任务执行闭环、projects 门禁下的 projectRef session，以及会话绑定。
+3. **worker/Node 投递**：SA 侧、Node 注册/目录/生命周期已跑通；剩下 Node 命令流与任务执行闭环、以及会话绑定到 agent。
 4. **webhooks / connections**：schema + 加密（host secret 派生）+ 投递/刷新；model keys 的存储与 HTTP 已完成，只差 worker tenant-key 解析。
 5. **会话绑定/恢复**。
 6. **切换**：按 runbook 新空库重跑迁移 → agents 重登记 → 停旧 writers → 切流量 → 保留 SQLite 回滚。
