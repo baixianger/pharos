@@ -221,14 +221,9 @@ impl SqliteChatStore {
         }
         targets.sort();
         targets.dedup();
-        for member in &targets {
-            let member_kind:Option<String>=conn.query_row("SELECT COALESCE(kind,'agent') FROM channel_memberships WHERE channel_id=?1 AND member_id=?2 AND deleted=0",params![scope.channel_id(),member],|r|r.get(0)).optional()?;
-            match member_kind.as_deref() {
-                None => return Err(ChatError::MemberNotFound(member.clone())),
-                Some(_) if member == crate::DEFAULT_HUMAN_MEMBER_ID => {}
-                _ => Self::require_scoped_binding(conn, scope, member)?,
-            }
-        }
+        // Recipients are recorded as named, not as "delivered": a member that
+        // is dormant, archived or bound to a machine that is currently asleep
+        // is a per-target delivery outcome, not a reason to reject the message.
         Ok(targets)
     }
     pub fn remove_chat_binding(

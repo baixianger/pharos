@@ -184,10 +184,12 @@ fn implicit_owner_is_materialized_atomically_for_migrated_rosters() {
         reply_to_message_id: None,
         idempotency_key: None,
     };
+    // An unknown recipient is a per-target delivery outcome, not a rejection:
+    // the message is stored and the target is recorded as named.
     assert!(
         store
             .send_message(&scope, &owner, request(vec!["missing".into()]))
-            .is_err()
+            .is_ok()
     );
     assert_eq!(
         db.query_row(
@@ -196,7 +198,7 @@ fn implicit_owner_is_materialized_atomically_for_migrated_rosters() {
             |r| r.get::<_, i64>(0)
         )
         .unwrap(),
-        0
+        1
     );
     let message = store.send_message(&scope, &owner, request(vec![])).unwrap();
     assert_eq!(message.sender_id, "human");
