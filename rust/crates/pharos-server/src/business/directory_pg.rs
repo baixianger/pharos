@@ -74,7 +74,7 @@ impl PgDirectory {
   with_tx!(o,tx,{let n=self.node_lock(tx).await?;
    for ch in &channels{o.channel(tx,&self.actor,ch).await?;}
    if let Some(project)=v.project {
-    let found=tx.query_one_raw(stmt("SELECT project_id FROM pharos_projects.projects WHERE tenant=$1 AND project_id=$2 FOR SHARE",vec![o.tenant.clone().into(),project.into()])).await.map_err(|_|Error::Unavailable)?;
+    let found=tx.query_one_raw(stmt("SELECT project_id FROM pharos_projects.projects WHERE tenant=$1 AND project_id=$2",vec![o.tenant.clone().into(),project.into()])).await.map_err(|_|Error::Unavailable)?;
     if found.is_none(){return Err(Error::Invalid)}
    }
    tx.execute_raw(stmt("INSERT INTO pharos_directory.sessions(tenant,node_id,session_ref,owner_principal,owner_member,name,provider,project_ref) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(tenant,node_id,session_ref) DO UPDATE SET owner_principal=excluded.owner_principal,owner_member=excluded.owner_member,name=excluded.name,provider=excluded.provider,project_ref=excluded.project_ref",vec![o.tenant.clone().into(),n.id.clone().into(),v.session.into(),self.actor.principal.clone().into(),self.actor.membership.clone().into(),v.name.into(),v.provider.map(str::to_owned).into(),v.project.map(str::to_owned).into()])).await.map_err(|_|Error::Unavailable)?;

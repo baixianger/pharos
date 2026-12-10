@@ -50,7 +50,7 @@ impl PgProjects {
  pub(crate) async fn attach(&self,id:&str,location:Location)->PResult<Project>{
   if uuid::Uuid::parse_str(id).is_err()||!location_ok(&location){return Err(ProjectError::Invalid)}
   project_tx!(self,tx,{
-   let row=tx.query_one_raw(stmt("SELECT project_id FROM pharos_projects.projects WHERE tenant=$1 AND project_id=$2 FOR SHARE",vec![self.owner.tenant.clone().into(),id.into()])).await.map_err(|_|ProjectError::Unavailable)?;if row.is_none(){return Err(ProjectError::NotFound)}
+   let row=tx.query_one_raw(stmt("SELECT project_id FROM pharos_projects.projects WHERE tenant=$1 AND project_id=$2",vec![self.owner.tenant.clone().into(),id.into()])).await.map_err(|_|ProjectError::Unavailable)?;if row.is_none(){return Err(ProjectError::NotFound)}
    let prior=tx.query_one_raw(stmt("SELECT project_id FROM pharos_projects.checkouts WHERE tenant=$1 AND host_id=$2 AND path=$3",vec![self.owner.tenant.clone().into(),location.host_id.clone().into(),location.path.clone().into()])).await.map_err(|_|ProjectError::Unavailable)?;
    if let Some(row)=prior {let existing:String=row.try_get("","project_id").map_err(|_|ProjectError::Unavailable)?;if existing!=id{return Err(ProjectError::LocationConflict)}}else{tx.execute_raw(stmt("INSERT INTO pharos_projects.checkouts(tenant,host_id,path,project_id) VALUES($1,$2,$3,$4)",vec![self.owner.tenant.clone().into(),location.host_id.clone().into(),location.path.clone().into(),id.into()])).await.map_err(|_|ProjectError::Unavailable)?;}
    self.load(tx,id).await
