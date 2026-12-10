@@ -43,7 +43,7 @@ summary: PG Host 的切换就绪清单（2026-12-10）：身份/租户/频道/�
 
 2026-12-10 owner 选择**路线 1：先补齐全部能力，再切换**。按依赖顺序执行：
 
-1. **superagent v3→v4**：把已起草的 `memory` / `run_plan` 与 SA 偏好（`user_setting`）一起做成 v4 schema；在真实 PG 18.7 上测量并生成 v4 catalog；实现离线迁移函数（租约/锁/回滚），演练后再用于测试库。这是 SA 运行面与记忆/计划的前置。
+1. **superagent v3→v4（进行中，2026-12-10）**：v4 DDL（`memory` / `run_plan` / `user_setting`）已在真实 PG 18.7 上建出并测量：19 张表、154 列、90 约束、28 索引；但 SAFETY（最小 ACL 形状）为 false——新表的授权要按列收窄后才能作为门禁。测量产物在 `internal/evidence/2026-12-10_pg-provision/superagent-actual-v4.json`；schema 改动尚未提交，避免与仍按 v3 校验的 initializer 冲突。下一步：先按 SAFETY 收窄新表授权，再生成 v4 catalog、实现离线迁移与演练。
 2. **Super Agent 运行面**：`serve-pg` 加载 model profiles；`pharos_agents` 的 SA 身份 provisioning（订阅签发所需）；挂载 `pg_superagent_owner` 与 coordinator human 路由；把 direct/note/settings 的读写补齐到 v4。
 3. **worker/Node 投递**：PG worker（V4）挂载、Node 流与任务执行闭环、grant/attempt/review 的迁移与恢复。
 4. **webhooks / connections / model keys**：各自 schema + 加密（沿用 host secret 派生）+ 投递/刷新/用量。
