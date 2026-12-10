@@ -1,5 +1,5 @@
 ---
-summary: 2026-12-10：PG Host 的 M1、M2、M3 前两步（人机请求、agent 注册/撤销）已在测试服实测通过；产品仍走 SQLite，下一步 agent 发言与会话。
+summary: 2026-12-10：PG Host 的 M1、M2、M3 前三步（人机请求、agent 注册、agent 发言）已在测试服实测通过；产品仍走 SQLite，下一步会话绑定、Super Agent 与 worker。
 ---
 
 # Handoff — 2026-12-10
@@ -19,12 +19,13 @@ summary: 2026-12-10：PG Host 的 M1、M2、M3 前两步（人机请求、agent 
 4. M2：频道创建/列表、频道消息收发、Thread 创建/消息、成员列表（memberId + displayName）在测试服实测通过；错误 Origin 403、缺幂等键 400；重启后读回一致。
 5. M3 第一步：在真实 PG18.7 上测量 generic human catalog 并与仓库参考比对相等，门禁改为源码哈希；测试服人机请求创建/列表/决策全部 200。
 6. M3 第二步：同样测量并启用 generic agent registry；测试服 agent 注册（201 + 一次性 `pha1_` token）、列表、撤销均 200，错误 Origin 403。
+7. M3 第三步：agent 入频道后带 `pha1_` bearer 发言，事务内重验凭证/能力/频道成员/租户 ready；读回 `author.kind=agent`；移出频道或撤销后 403。
 5. 测试服 PG 实例只回环、独立 compose；产品 stack 与 SQLite 数据未动。证据 `internal/evidence/2026-12-10_pg-provision/`。
 
 ## 下一步（PG 车道）
 
-- **M3 续**：agent 以自身身份发消息（PG 业务层目前只接受人类 actor，`channel_members` 按 identity membership 约束）、会话绑定/恢复、Super Agent 订阅、worker/Node 投递。Node 本地仍 SQLite。
-- agent 发言要先定授权模型：用 `pharos_agent_registry.capabilities`（channel.post）+ registry channel membership，还是 `pharos_agents.bindings`；business 的 `author_kind='agent'` 检查也要纳入同一事务。
+- **M3 续**：会话绑定/恢复（agent 的 `session_ref` 目前只记录，不参与投递）、Super Agent 订阅与运行（需要 Host model profiles）、worker/Node 投递。Node 本地仍 SQLite。
+- agent 发言已定模型：`pharos_agent_registry` 的能力 + 频道成员表，事务内与业务写入同权；`pharos_agents`（AgentTx）仍是 SA worker 的独立通道。
 - `pg_superagent_owner` 需要 Host 的 model profile 注册表，而 `serve-pg` 还没加载 worker 配置。
 - 在公开入口前补 Host/Origin 前置（读请求目前只校验会话）。
 - **M4**：SQLite → PG 数据迁移与切换，保留 SQLite 回滚镜像。

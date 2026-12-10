@@ -79,6 +79,13 @@ sudo docker compose --env-file /dev/null \
 - 实测（2026-12-10，测试服）：创建 201（token 前缀 `pha1_`）、列表 200、撤销 200，列表回读 `revoked:true`；错误 Origin 403。证据 `internal/evidence/2026-12-10_pg-provision/pg-agents-vps.json`。
 - 边界：agent 现在能**被登记和撤销**，但还不能以 agent 身份发消息——PG 业务层仍只接受人类 actor，`channel_members` 也按 identity membership 约束。
 
+## Agent 发言（M3 第三步）
+
+- 频道消息的 `Authorization: Bearer pha1_…` 分支按 Agent 凭证处理，绝不当作人类会话；人类 cookie 路径不变。
+- 一个事务内重验：凭证 digest、`channel.post` capability、该 agent 在当前频道的 active membership、tenant lifecycle `ready`；写入的 `author_kind='agent'`，`author_principal/author_membership` 记所有者，`author_actor_id` 记 agent。
+- 所有者用 `PUT/DELETE /api/v1/tenants/{t}/channels/{c}/agents/{agent}`（body `{"role":"member"}`）把 agent 加入/移出频道。
+- 实测（2026-12-10，测试服）：注册 201 → 入频道 200 → agent 带 bearer 发言 200（读回 `author.kind=agent`）→ 移出后 403 → 撤销后 403。证据 `internal/evidence/2026-12-10_pg-provision/pg-agent-post-vps.json`。
+
 ## 从开发机连接
 
 ```sh
