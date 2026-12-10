@@ -114,6 +114,28 @@ pub async fn router(
         }
         None => None,
     };
+    #[cfg(feature = "worker")]
+    if let (Some(worker_config), Some(profiles)) = (config.worker.as_ref(), profiles.as_ref()) {
+        for binding in &worker_config.bindings {
+            let Ok(tenant) = TenantId::parse(&binding.tenant) else { continue };
+            let profile_id = crate::worker::pg_profile_id(binding);
+            let task = tokio::spawn(crate::worker::pg_worker_loop(
+                identity.clone(),
+                tenant,
+                binding.clone(),
+                profile_id,
+                profiles.clone(),
+                config.model_supervisor.clone(),
+                config.worker_cancelled.clone(),
+                worker_config.poll_seconds,
+            ));
+            config
+                .worker_tasks
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(task);
+        }
+    }
     let writes = pharos_server_http::collaboration::postgres_human_write_router(
         authority.clone(),
         origins.clone(),

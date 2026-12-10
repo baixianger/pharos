@@ -4957,3 +4957,87 @@ mod pg_profile_tests {
         assert!(pg_install_profiles(&[(pg_profile_id(&tenant_key), tenant_key)]).is_err());
     }
 }
+
+/// PostgreSQL worker loop for one administrative binding. It never acquires a
+/// run until both the agent token and the model credential resolve; a missing
+/// credential therefore leaves runs `ready` instead of wedging the channel.
+#[cfg(feature = "worker")]
+pub(crate) async fn pg_worker_loop(
+    identity: pharos_server::identity::PgIdentityStore,
+    tenant: pharos_server::TenantId,
+    binding: WorkerBinding,
+    profile_id: String,
+    profiles: std::sync::Arc<pharos_server::superagent::configured_model::HostModelProfiles>,
+    supervisor: std::sync::Arc<pharos_server::business::ModelSupervisor>,
+    cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    poll_seconds: u64,
+) {
+    use std::sync::atomic::Ordering;
+    eprintln!(
+        "pg worker loop started: channel {} agent {}",
+        binding.channel, binding.agent
+    );
+    let mut service: Option<pharos_server::business::PgSuperAgentService> = None;
+    let mut last: Option<&'static str> = None;
+    while !cancelled.load(Ordering::SeqCst) {
+        let state: &'static str = if binding.agent_secret.resolve().is_err() {
+            "agent credential unavailable"
+        } else if binding.model_secret.resolve().is_err() {
+            "model credential unavailable"
+        } else if service.is_none() {
+            match binding.agent_secret.resolve() {
+                Err(_) => "agent credential unavailable",
+                Ok(token) => match pharos_server::business::PgSuperAgentService::open(
+                    &identity,
+                    &tenant,
+                    &token,
+                    &binding.channel,
+                )
+                .await
+                {
+                    Ok(opened) => {
+                        service = Some(opened);
+                        "authenticated"
+                    }
+                    Err(_) => "agent authentication rejected",
+                },
+            }
+        } else {
+            match service.as_ref() {
+                Some(service) => {
+                    match pg_run_ready_once(
+                        service,
+                        &binding,
+                        &profiles,
+                        &profile_id,
+                        cancelled.clone(),
+                        &supervisor,
+                    )
+                    .await
+                    {
+                        Ok(()) => "idle",
+                        Err(_) => "run tick failed",
+                    }
+                }
+                None => "idle",
+            }
+        };
+        if last != Some(state) {
+            match state {
+                "authenticated" => eprintln!(
+                    "pg worker: authenticated for channel {}",
+                    binding.channel
+                ),
+                "idle" => eprintln!("pg worker: idle on channel {}", binding.channel),
+                other => eprintln!("pg worker: {other} (channel {})", binding.channel),
+            }
+            last = Some(state);
+        }
+        for _ in 0..poll_seconds.max(1) {
+            if cancelled.load(Ordering::SeqCst) {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        }
+    }
+}
