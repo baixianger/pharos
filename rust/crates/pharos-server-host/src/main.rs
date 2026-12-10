@@ -329,16 +329,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 Some(_) => usage(),
             };
-            let mut token_output = match token_file.as_ref() {
-                Some(path) => Some(create_token_file(path)?),
-                None => None,
-            };
             let private = read_private(&config, 2)?;
             let config: serde_json::Value = serde_json::from_str(&private).map_err(|_| "invalid private configuration")?;
             let app = config.get("app_url").and_then(|v| v.as_str()).ok_or("invalid private configuration")?;
             let identity = pharos_server::identity::PgIdentityStore::open(app).await
                 .map_err(|_| "PostgreSQL identity unavailable")?;
             let tenant = pharos_server::TenantId::parse(&tenant).map_err(|_| "invalid tenant")?;
+            let mut token_output = match token_file.as_ref() {
+                Some(path) => Some(create_token_file(path)?),
+                None => None,
+            };
             let provisioned = pharos_server::business::provision_superagent_agent(&identity, &tenant, &channel, &model, 86400).await;
             let (agent, token) = match provisioned {
                 Ok(value) => value,
