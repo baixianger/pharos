@@ -33,12 +33,13 @@ summary: 2026-12-10 收尾：PG Host 的 Super Agent 表面（direct/run/inbox/s
 17. 频道 memory：PG profile 可选开启 `remember`/`recall`，落 v4 `memory` 表；实测 remember→“done”、recall→“teal”，memory 行 `deploy_color|teal`、两个工具 terminal。`memory_tools` 进入 profile digest，开启后需重签订阅；新增固定工具要同步 advance 白名单（`5a62ae92`）。证据 `pg-memory-live.json`、`pg-memory-tools.txt`。
 18. worker 租户密钥：`modelSecret.kind=tenantKey` 时 worker 从 `pharos_model_keys` 解密，按回合交给模型；keyId 进 digest。实测创建 `mk_1cd3f302…`（ciphertext 67B）、worker idle、订阅 v4、run completed。证据 `pg-worker-tenant-key.txt`。
 19. 用量：worker 每完成一个模型回合给当月 `turns` +1（runs/tokens 未上报前为 0）；实测 0 → 1。证据 `pg-model-usage.txt`。
+20. Node 注册入口：`pg_nodes_router` 已挂到 PG Host（challenge/enrollment/status/peers/revoke）；owner challenge 200、缺 Origin 403、agent bearer 401、伪造 enrollment 400、`GET /nodes` 200 空。证据 `pg-node-enrollment.json`。
 
 ## 下一步（按序）
 
 1. **SA 运行面（已完成）**：direct/run/inbox/settings/note/memory/coordinator human 均已实测；worker 已消费 run 并返回 assistant 文本。剩余是 worker 按租户 key 取密钥（当前用 host 级文件 key）与 `dispatch_task` consent 的取舍。设计与表映射见 `internal/design/2026-12-10_pg-sa-surface.md`。
 2. ~~解 `pg_coordinator_human`~~：已完成（2026-12-10）。`pharos_human` 组件已测量并初始化，列表读取实测 200；view/decide 要等 worker 产生真实的 coordinator 请求后再验证。
-3. **worker/Node 投递**：SA 侧（含租户 key）已跑通；剩下 Node 投递/任务闭环与 model-key 用量写回。
+3. **worker/Node 投递**：SA 侧（含租户 key 与用量）已跑通，Node 注册入口已挂载；剩下真实签名 enrollment、Node 命令流/任务执行闭环与会话绑定。
 4. **webhooks / connections**：schema + 加密（host secret 派生）+ 投递/刷新；model keys 的存储与 HTTP 已完成，只差 worker tenant-key 解析。
 5. **会话绑定/恢复**。
 6. **切换**：按 runbook 新空库重跑迁移 → agents 重登记 → 停旧 writers → 切流量 → 保留 SQLite 回滚。
@@ -72,3 +73,4 @@ sudo docker compose --env-file /dev/null \
 - worker 配置必须绝对路径、0400、属 uid 10001、非符号链接；容器以 uid 10001 只读运行。细节见 `internal/pitfalls/2026-12-10_pg-superagent-profile-scope.md`。
 - `cargo test -p pharos-server-host --features worker --lib` 有 2 个既存失败（`PHAROS_SYNTHETIC_NODE_BINARY` 未设置，product feedback fullchain）；与本车道无关，不要据此改代码。
 - 改 `control/initializer.rs` 后必须跑 `python3 Scripts/update_measured_hashes.py`，否则所有 measured 门禁失效、`init-pg-component` 只报一句 `component initialization rejected`（本轮又踩了一次）。
+- Server Image 工作流的 “Push verified image” 步骤偶尔报 `digest ... not found`（GHCR 传播竞态），但 sha tag 往往已经推上；先用 `docker pull ghcr.io/baixianger/pharos-server:sha-<12>` 确认再决定是否重跑。

@@ -153,6 +153,12 @@ sudo docker compose --env-file /dev/null \
 - 实测（2026-12-10，测试服）：用 host 级 key 文件创建租户 key `mk_1cd3f302…`（ciphertext 67 字节、active），worker 启动后 `idle`（说明解密成功），订阅重签到 `sa-worker` v4，direct run `e07d32aa…` completed。证据 `pg-worker-tenant-key.txt`。
 - 用量：worker 每完成一个模型回合就给当前租户当月 `turns` +1（runs/tokens 在 provider 未上报前保持 0）；实测 `turns` 0 → 1。证据 `pg-model-usage.txt`。
 
+## Node 注册入口（M3 第十三步）
+
+- `pg_nodes_router` 已挂到 PG Host：`POST /api/v1/tenants/{t}/nodes/challenges`、`/nodes/enrollments`、`GET /nodes/me`、`/nodes/me/peers`、`DELETE /nodes/{id}`，与目录的 `GET /nodes`、presence/session 路由共用同一 checked authority 与 Origin。
+- 实测（2026-12-10）：owner 会话创建 challenge 200；缺 Origin 403；agent bearer 401；伪造 enrollment 400；`GET /nodes` 200 空列表。证据 `pg-node-enrollment.json`。
+- 边界：还没有用真实 Node CLI 完成签名 enrollment（需要 owner 登录态与 Ed25519 proof），也没有 Node 命令流/任务投递；这些是 Node 投递的后续步骤。
+
 ## PG worker 循环（M3 第九步）
 
 - `serve-pg` 为每个 worker binding 启动一个循环：先解析 `agentSecret` 与 `modelSecret`，两者都可用才打开 `PgSuperAgentService` 并调用 `pg_run_ready_once`；任一缺失只记录一次状态、不取 run，避免把频道锁在 `active_run`。任务进入 Host 生命周期，随 `worker_cancelled` 退出并被 drain。
