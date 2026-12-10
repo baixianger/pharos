@@ -9,7 +9,7 @@ pub(crate) struct PgProjects {owner:CheckedTenant,actor:Actor}
 fn text_ok(s:&str,max:usize)->bool {!s.is_empty()&&s.len()<=max&&!s.trim().is_empty()&&!s.chars().any(char::is_control)}
 fn location_ok(x:&Location)->bool {text_ok(&x.host_id,256)&&text_ok(&x.path,4096)&&x.path.starts_with('/')&&(x.path=="/"||!x.path.ends_with('/'))&&!x.path.contains("//")&&!x.path.split('/').any(|p|p=="."||p=="..")} 
 fn auth_error(e:Error)->ProjectError {match e {Error::Invalid=>ProjectError::Invalid,Error::Denied=>ProjectError::Denied,Error::UnknownCommit=>ProjectError::UnknownCommit,_=>ProjectError::Unavailable}}
-fn catalog_measured_gate()->PResult<()> {Err(ProjectError::Unavailable)}
+fn catalog_measured_gate()->PResult<()> {if crate::business::measured_pg::projects() {Ok(())} else {Err(ProjectError::Unavailable)}}
 macro_rules! project_tx {($self:expr,$tx:ident,$body:block)=>{{
  let owned=tokio::time::timeout(std::time::Duration::from_secs(10),$self.owner.db.begin()).await.map_err(|_|ProjectError::Unavailable)?.map_err(|_|ProjectError::Unavailable)?;
  let $tx=&owned;

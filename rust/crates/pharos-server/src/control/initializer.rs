@@ -150,6 +150,7 @@ pub(crate) enum ComponentKind {
     Human,
     GenericHuman,
     GenericAgentRegistry,
+    Projects,
 }
 /// Borrowed only while the explicit initialization future is active.
 pub(crate) struct MigrationCredential<'a>(pub(crate) &'a str);
@@ -297,6 +298,7 @@ async fn initialize_component(
             ComponentKind::Human => "SELECT pg_catalog.pg_try_advisory_xact_lock(1346914633, 8) AS value",
             ComponentKind::GenericHuman => "SELECT pg_catalog.pg_try_advisory_xact_lock(1346914633, 9) AS value",
             ComponentKind::GenericAgentRegistry => "SELECT pg_catalog.pg_try_advisory_xact_lock(1346914633, 10) AS value",
+            ComponentKind::Projects => "SELECT pg_catalog.pg_try_advisory_xact_lock(1346914633, 11) AS value",
         };
         if !tx.query_one_raw(stmt(lock_sql,vec![])).await.map_err(|_| E::Unavailable)?.ok_or(E::Unavailable)?.try_get::<bool>("", "value").map_err(|_| E::Unavailable)? { return Err(E::Unavailable); }
         if identity(&tx).await? != app_id || current_role(&tx).await? != app_id.1 { return Err(E::UnsupportedSchema); }
@@ -488,6 +490,15 @@ async fn initialize_component(
         exec(&tx,&format!("GRANT UPDATE (revoked) ON pharos_nodes.credentials TO {role}")).await?;
         mark_phase!("catalog");
         crate::nodes::pg_node::catalog::validate(&tx,&app_id.1,&app_id.2,&app_id.0,&app_id.3).await.map_err(|_| E::UnsupportedSchema)?;
+          }
+          ComponentKind::Projects => {
+        if !crate::business::measured_pg::projects() {return Err(E::Unavailable)}
+        let exists=tx.query_one_raw(stmt("SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname='pharos_projects') AS value",vec![])).await.map_err(|_|E::Unavailable)?.ok_or(E::Unavailable)?.try_get::<bool>("","value").map_err(|_|E::Unavailable)?;
+        if exists{return Err(E::AlreadyInitialized)}
+        exec(&tx,include_str!("../business/projects_schema.sql")).await?;
+        let role=quoted(&app_id.2);
+        exec(&tx,&format!("GRANT USAGE ON SCHEMA pharos_projects TO {role}")).await?;
+        exec(&tx,&format!("GRANT SELECT, INSERT ON pharos_projects.projects, pharos_projects.checkouts, pharos_projects.create_receipts TO {role}")).await?;
           }
         }
             Ok(())

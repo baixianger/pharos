@@ -122,6 +122,10 @@ pub async fn router(
         )
         .await
         .map_err(|_| "PostgreSQL coordinator human requests unavailable")?;
+    let projects = pharos_server_http::tenant_projects_pg::pg_tenant_projects_router(
+        authority.clone(),
+        origins.clone(),
+    );
     let agents = pharos_server_http::pg_agents::postgres_agents_router(
         authority.clone(),
         origins.clone(),
@@ -167,6 +171,7 @@ pub async fn router(
         .merge(members)
         .merge(human_requests)
         .merge(agents)
+        .merge(projects)
         .route("/api", axum::routing::any(pg_host_api_not_found))
         .route("/api/{*path}", axum::routing::any(pg_host_api_not_found))
         .fallback_service(

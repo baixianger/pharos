@@ -75,6 +75,10 @@ pub async fn migrate_collaboration_into_tenant(checked:&crate::identity::PgIdent
 
 /// Explicit fresh-schema setup only; production remains closed until independent
 /// physical PG catalog measurement. Existing coordinator data is not migrated.
+/// Explicit fresh-schema setup for the PostgreSQL project registry.
+pub async fn initialize_projects(checked:&crate::identity::PgIdentityStore, migration_url:&str)->Result<(),BusinessError>{
+    crate::control::initializer::initialize(crate::control::initializer::ComponentKind::Projects,checked,crate::control::initializer::MigrationCredential(migration_url)).await.map_err(|_|BusinessError::Unavailable)
+}
 /// Explicit fresh-schema setup for the generic Agent registry; production stays
 /// closed until the measured catalog gate passes.
 pub async fn initialize_generic_agent(checked:&crate::identity::PgIdentityStore, migration_url:&str)->Result<(),BusinessError>{
