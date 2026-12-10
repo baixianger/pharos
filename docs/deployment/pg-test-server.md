@@ -135,7 +135,10 @@ sudo docker compose --env-file /dev/null \
 
 - `serve-pg` 为每个 worker binding 启动一个循环：先解析 `agentSecret` 与 `modelSecret`，两者都可用才打开 `PgSuperAgentService` 并调用 `pg_run_ready_once`；任一缺失只记录一次状态、不取 run，避免把频道锁在 `active_run`。任务进入 Host 生命周期，随 `worker_cancelled` 退出并被 drain。
 - 测试服 worker 绑定 agent `75a56833…`（token 文件 `/run/sa/agent-token`），订阅切到 `sa-worker`；`sa-direct` / `sa-owner-http` 已撤销。
-- 实测（2026-12-10）：上线后日志 `pg worker loop started…` 与 `pg worker: model credential unavailable…`；轮询多个周期后 run `f40a00c3…` 仍是 `ready`、`steps=0`、`active_run=none`、`model_turns=0`。证据 `internal/evidence/2026-12-10_pg-provision/pg-worker-loop-failclosed.txt`。
+- 实测（2026-12-10）：上线后日志 `pg worker loop started…`；下一轮 `pg worker: authenticated…`（token 文件有效）；随后 `model credential unavailable`。轮询多个周期后 run `f40a00c3…` 从 `ready` 被过期清理为 `expired`（`steps=0`、`active_run=none`、`model_turns=0`）。证据 `pg-worker-loop-failclosed.txt`、`pg-worker-auth-expiry.txt`。
+- 过期清理：循环在每次 tick 用 agent proof 调 `expire_ready`，清掉超过 deadline 的 `ready` run；没有模型密钥时它仍会工作，避免陈旧 run 永久可认领。
+- 恢复：`GET /api/v1/tenants/{t}/channels/{c}/superagent/requests/{requestKey}` 从 `source_intent` 找回第一次提交的 run。实测：发送 202 → request/run 均 `accepted`；70 秒后 run 与 request 均 `failed`；未知 key 404；agent bearer 401。证据 `pg-superagent-recovery-vps.json`。
+- 注意：没有模型凭据时，direct send 的 run 会在 `budgetMs`（测试绑定 60 秒）后被过期清理，UI 显示 failed；这是当前 fail-closed 的预期表现。
 - 边界：模型凭据就绪前不会消费任何 run；产品 worker 的 `tenantKey`（`mk_…`）仍被 PG profile 路径拒绝，需要 host 级 env/file 密钥或 PG model keys。
 
 ## Super Agent token 私有交付（worker 前置）

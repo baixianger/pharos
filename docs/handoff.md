@@ -6,7 +6,7 @@ summary: 2026-12-10 收尾：PG Host 已挂 Super Agent 订阅、设置、直接
 
 ## 位置
 
-- `origin/main` 含本轮提交；测试服 `pharos-server-pg-host-1` 镜像 `sha256:a0a925c05b12…`（`c9ce42e7`），命令第五个参数为 `/run/pharos/worker.json`，只监听 `127.0.0.1:18792`，`/ready` 200。worker 绑定 agent `75a56833…`、token 文件 `/run/sa/agent-token`；active 订阅是 `sa-worker`，旧订阅已撤销。
+- `origin/main` 含本轮提交；测试服 `pharos-server-pg-host-1` 镜像 `sha256:9eb8a5b7c870…`（`ff7b1683`），命令第五个参数为 `/run/pharos/worker.json`，只监听 `127.0.0.1:18792`，`/ready` 200。worker 绑定 agent `75a56833…`、token 文件 `/run/sa/agent-token`；active 订阅是 `sa-worker`，旧订阅已撤销。
 - `pharos-pg`（postgres:18.7）与产品 SQLite stack 未动，产品仍由 SQLite 服务。
 - 工作分支 `fix/tui-review-execution-20261207`，其 HEAD 与 `origin/main` 同源；提交后用 `git push origin HEAD:main` 触发 Server Image 构建。
 - 备份 `/srv/pharos/pg/backups/sa-v3-20261210.dump`；清单 `docs/deployment/pg-switch-readiness.md`；runbook `docs/deployment/pg-switch-runbook.md`；PG 运维 `docs/deployment/pg-test-server.md`。
@@ -24,6 +24,7 @@ summary: 2026-12-10 收尾：PG Host 已挂 Super Agent 订阅、设置、直接
 8. Super Agent 清单：`GET /superagents`、`GET .../channels/{c}/superagent` 返回 active 订阅的 channel/agent；availability 与 schedulerHealth 诚实为 `unknown`。实测 200 / `{"superagent":null}` / 401。证据 `pg-superagent-list-vps.json`。
 9. worker 前置：`provision-sa-agent --token-file` 把一次性 token 写成 0600 私有文件；测试服 `/srv/pharos/pg/sa/agent-token` 的 SHA-256 与 `pharos_agents.credentials.digest` 一致（agent `75a56833…`），worker 配置已指向它。证据 `pg-superagent-token-delivery.txt`。
 10. worker 循环：每个 binding 一个循环，先解析 agent token 与模型密钥；缺失时只记录状态、不取 run。上线后日志显示 `model credential unavailable`，run `f40a00c3…` 在多个轮询周期后仍是 `ready`/`steps=0`/`active_run=none`。订阅已切到 `sa-worker`（agent `75a56833…`），旧订阅撤销。证据 `pg-worker-loop-failclosed.txt`。
+11. worker 认证与清理：循环用文件 token 成功 `authenticated`，并在每个 tick 过期清理超过 deadline 的 `ready` run（`f40a00c3…` → `expired`）；新增 `GET .../superagent/requests/{requestKey}` 恢复：发送 202 → request/run `accepted`，70 秒后均 `failed`，未知 key 404。证据 `pg-worker-auth-expiry.txt`、`pg-superagent-recovery-vps.json`。
 
 ## 下一步（按序）
 
