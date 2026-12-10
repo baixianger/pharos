@@ -178,6 +178,13 @@ pub async fn router(
         authority.clone(),
         origins.clone(),
     );
+    let nodes = pharos_server_http::pg_node_http::nodes::pg_nodes_router(
+        authority.clone(),
+        config.origin.clone(),
+        origins.clone(),
+    )
+    .await
+    .map_err(|_| "PostgreSQL node enrollment unavailable")?;
     let directory = pharos_server_http::pg_node_http::directory::pg_directory_router(authority.clone())
         .await
         .map_err(|_| "PostgreSQL directory unavailable; initialize the node and directory stores")?;
@@ -274,6 +281,7 @@ pub async fn router(
         .merge(human_requests)
         .merge(agents)
         .merge(directory)
+        .merge(nodes)
         .merge(projects)
         .merge(superagent_settings)
         .merge(superagent_direct)
