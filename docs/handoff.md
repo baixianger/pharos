@@ -1,12 +1,12 @@
 ---
-summary: 2026-12-10 收尾：PG Host 已挂 Super Agent 订阅、设置、直接对话与 coordinator human 组件，并在测试服实测；下一步是 note/memory 工具与 PG worker 循环，随后 webhooks/connections/model keys、会话绑定，最后切换。
+summary: 2026-12-10 收尾：PG Host 已跑通真实模型回合（direct run completed + assistant 文本），并新增 model keys 存储、coordinator human 与 direct 恢复；下一步是 worker 的租户 key 路径、Node 投递、webhooks/connections 与会话绑定，最后切换。
 ---
 
 # Handoff — 2026-12-10（PG Host 车道，第二轮）
 
 ## 位置
 
-- `origin/main` 含本轮提交；测试服 `pharos-server-pg-host-1` 镜像 `sha256:9eb8a5b7c870…`（`ff7b1683`），命令第五个参数为 `/run/pharos/worker.json`，只监听 `127.0.0.1:18792`，`/ready` 200。worker 绑定 agent `75a56833…`、token 文件 `/run/sa/agent-token`；active 订阅是 `sa-worker`，旧订阅已撤销。
+- `origin/main` 含本轮提交；测试服 `pharos-server-pg-host-1` 镜像 `sha256:6b20d84587b4…`（`48384bd8`），命令第五个参数为 `/run/pharos/worker.json`，只监听 `127.0.0.1:18792`，`/ready` 200。worker 绑定 agent `75a56833…`，token `/run/sa/agent-token`，模型 key `/run/sa/opencode-key`（host 级，0400），model `glm-5.3-flash`；active 订阅是 `sa-worker` v2，旧版本已撤销。
 - `pharos-pg`（postgres:18.7）与产品 SQLite stack 未动，产品仍由 SQLite 服务。
 - 工作分支 `fix/tui-review-execution-20261207`，其 HEAD 与 `origin/main` 同源；提交后用 `git push origin HEAD:main` 触发 Server Image 构建。
 - 备份 `/srv/pharos/pg/backups/sa-v3-20261210.dump`；清单 `docs/deployment/pg-switch-readiness.md`；runbook `docs/deployment/pg-switch-runbook.md`；PG 运维 `docs/deployment/pg-test-server.md`。
@@ -25,13 +25,16 @@ summary: 2026-12-10 收尾：PG Host 已挂 Super Agent 订阅、设置、直接
 9. worker 前置：`provision-sa-agent --token-file` 把一次性 token 写成 0600 私有文件；测试服 `/srv/pharos/pg/sa/agent-token` 的 SHA-256 与 `pharos_agents.credentials.digest` 一致（agent `75a56833…`），worker 配置已指向它。证据 `pg-superagent-token-delivery.txt`。
 10. worker 循环：每个 binding 一个循环，先解析 agent token 与模型密钥；缺失时只记录状态、不取 run。上线后日志显示 `model credential unavailable`，run `f40a00c3…` 在多个轮询周期后仍是 `ready`/`steps=0`/`active_run=none`。订阅已切到 `sa-worker`（agent `75a56833…`），旧订阅撤销。证据 `pg-worker-loop-failclosed.txt`。
 11. worker 认证与清理：循环用文件 token 成功 `authenticated`，并在每个 tick 过期清理超过 deadline 的 `ready` run（`f40a00c3…` → `expired`）；新增 `GET .../superagent/requests/{requestKey}` 恢复：发送 202 → request/run `accepted`，70 秒后均 `failed`，未知 key 404。证据 `pg-worker-auth-expiry.txt`、`pg-superagent-recovery-vps.json`。
+12. 租户 model keys：新组件 `pharos_model_keys`（4 表）与 CRUD/usage/providers 路由，AES-GCM + 后端域 AAD，撤销覆盖 ciphertext；创建 201、列表 200、撤销 204、缺 Origin 403、非法 provider 400、agent bearer 401，DB 密文 ≠ 明文。证据 `pg-model-keys-vps.json`、`pg-model-keys-delete.json`。
+13. 真实模型回合：用 owner 授权的 host 级 opencode-go key（0400 文件）与 `glm-5.3-flash`，重新签发 `sa-worker` v2；direct run `accepted → running → completed`（约 9 秒），assistant 文本落库并经 `/messages` 返回。证据 `pg-worker-live.json`、`pg-worker-live-logs.txt`、`pg-worker-live-plain.txt`。
+14. assistant 显示修正：`model_turns.assistant` 是 rig envelope，读取时只提取可见文本，不再把 JSON 直接展示给 owner。
 
 ## 下一步（按序）
 
 1. **SA 运行面（剩余）**：note/memory 工具（`memory` 表已有授权，但入口是模型工具，会牵动 `CHANNEL_TOOL_POLICY_VERSION` 与两条路径的测试）；PG worker 循环（`worker::pg_run_ready_once` 尚未在 `pg_host` 启动，direct run 会停在 `ready`/`accepted`）。另需决定 `dispatch_task`：PG `source_consent` CHECK 不含它，Web 客户端会发，当前返回 400——前端收窄还是走 v5 迁移。设计与表映射见 `internal/design/2026-12-10_pg-sa-surface.md`。
 2. ~~解 `pg_coordinator_human`~~：已完成（2026-12-10）。`pharos_human` 组件已测量并初始化，列表读取实测 200；view/decide 要等 worker 产生真实的 coordinator 请求后再验证。
-3. **worker/Node 投递**：循环与订阅切换已完成（fail-closed 已验证）；下一步是让 run 真正被消费。模型凭据是硬前提：产品 worker 用 `tenantKey`（`mk_…`），PG profile 路径明确拒绝；需要 host 级 env/file 密钥或先做 PG model keys（见第 4 项）。拿到凭据后：注入 env/file → 重启 → 发一条 direct → 观察 run `ready→running→completed` 与 assistant 消息落库。
-4. **webhooks / connections / model keys**：schema + 加密（host secret 派生）+ 投递/刷新/用量。
+3. **worker/Node 投递（SA 侧已跑通）**：真实模型回合已验证；剩下的是 worker 按租户 key（`mk_…`）取密钥的路径，以及 Node 投递/任务闭环。
+4. **webhooks / connections**：schema + 加密（host secret 派生）+ 投递/刷新；model keys 的存储与 HTTP 已完成，只差 worker tenant-key 解析。
 5. **会话绑定/恢复**。
 6. **切换**：按 runbook 新空库重跑迁移 → agents 重登记 → 停旧 writers → 切流量 → 保留 SQLite 回滚。
 
@@ -63,3 +66,4 @@ sudo docker compose --env-file /dev/null \
 - **SA 订阅**：`provision-sa-agent` 的 `MODEL` 原样写进 binding 的 `model_ref`；签发固定要求 `opencode-go`，用别的名字建的 identity 永远 403。profile id 是 `[tenant,channel,principal,memberInstance,agent,modelRef]` 紧凑 JSON 的 SHA-256；worker 配置的 `budgetMs` 必须等于请求的 `budgetMs`。
 - worker 配置必须绝对路径、0400、属 uid 10001、非符号链接；容器以 uid 10001 只读运行。细节见 `internal/pitfalls/2026-12-10_pg-superagent-profile-scope.md`。
 - `cargo test -p pharos-server-host --features worker --lib` 有 2 个既存失败（`PHAROS_SYNTHETIC_NODE_BINARY` 未设置，product feedback fullchain）；与本车道无关，不要据此改代码。
+- 改 `control/initializer.rs` 后必须跑 `python3 Scripts/update_measured_hashes.py`，否则所有 measured 门禁失效、`init-pg-component` 只报一句 `component initialization rejected`（本轮又踩了一次）。
