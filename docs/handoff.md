@@ -28,6 +28,7 @@ summary: 2026-12-10 收尾：PG Host 已跑通真实模型回合（direct run co
 12. 租户 model keys：新组件 `pharos_model_keys`（4 表）与 CRUD/usage/providers 路由，AES-GCM + 后端域 AAD，撤销覆盖 ciphertext；创建 201、列表 200、撤销 204、缺 Origin 403、非法 provider 400、agent bearer 401，DB 密文 ≠ 明文。证据 `pg-model-keys-vps.json`、`pg-model-keys-delete.json`。
 13. 真实模型回合：用 owner 授权的 host 级 opencode-go key（0400 文件）与 `glm-5.3-flash`，重新签发 `sa-worker` v2；direct run `accepted → running → completed`（约 9 秒），assistant 文本落库并经 `/messages` 返回。证据 `pg-worker-live.json`、`pg-worker-live-logs.txt`、`pg-worker-live-plain.txt`。
 14. assistant 显示修正：`model_turns.assistant` 是 rig envelope，读取时只提取可见文本，不再把 JSON 直接展示给 owner。
+15. coordinator 探针的边界：direct run 的 `request_human_input` 被 `authorize_persisted_run()` 以 `MissingCapability` 拒绝（只支持 webhook 来源的 run）；卡住的 run 已置 expired、释放频道，随后健康 run 正常完成。要做 coordinator 的 view/decide，必须先有 webhook-origin run（第 4 项 webhooks admission）。证据 `pg-coordinator-human-fence.txt`。
 
 ## 下一步（按序）
 

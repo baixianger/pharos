@@ -21,7 +21,7 @@ summary: PG Host 的切换就绪清单（2026-12-10）：身份/租户/频道/�
 | Super Agent 订阅签发/撤销（owner 会话 + installed profile） | `pg-superagent-owner-vps.json`、`pg-superagent-subscription-db.txt` |
 | Super Agent 上下文设置（`user_setting`） | `pg-superagent-settings-vps.json`、`pg-superagent-settings-db.txt` |
 | Super Agent 直接对话发送/读取（direct run + source_intent/consent） | `pg-superagent-direct-vps.json`、`pg-superagent-direct-db.txt` |
-| Coordinator human 组件初始化与读取（view/decide 待真实请求） | `pg-coordinator-human-init.txt`、`pg-coordinator-human-vps.json` |
+| Coordinator human 组件初始化与读取；view/decide 需 webhook 来源的 run | `pg-coordinator-human-init.txt`、`pg-coordinator-human-vps.json`、`pg-coordinator-human-fence.txt` |
 | Super Agent 清单/单频道读取（availability 诚实为 unknown） | `pg-superagent-list-vps.json` |
 | Worker 前置：agent token 私有文件交付（摘要与 DB 一致） | `pg-superagent-token-delivery.txt` |
 | Worker 循环启动 + 凭据缺失时 fail-closed（不消费 run） | `pg-worker-loop-failclosed.txt` |

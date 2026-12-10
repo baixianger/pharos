@@ -4979,6 +4979,7 @@ pub(crate) async fn pg_worker_loop(
     );
     let mut service: Option<pharos_server::business::PgSuperAgentService> = None;
     let mut last: Option<&'static str> = None;
+    let mut last_detail: Option<String> = None;
     while !cancelled.load(Ordering::SeqCst) {
         let state: &'static str = if binding.agent_secret.resolve().is_err() {
             "agent credential unavailable"
@@ -5017,8 +5018,20 @@ pub(crate) async fn pg_worker_loop(
                 )
                 .await
                 {
-                    Ok(()) => "idle",
-                    Err(_) => "run tick failed",
+                    Ok(()) => {
+                        last_detail = None;
+                        "idle"
+                    }
+                    Err(error) => {
+                        // The error enum carries no secret; log only when it
+                        // changes so a wedged run does not spam every tick.
+                        let detail = format!("run tick failed: {error:?}");
+                        if last_detail.as_deref() != Some(detail.as_str()) {
+                            eprintln!("pg worker: {detail} (channel {})", binding.channel);
+                            last_detail = Some(detail);
+                        }
+                        "run tick failed"
+                    }
                 }
             }
         } else {
