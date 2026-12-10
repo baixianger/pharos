@@ -104,6 +104,23 @@ sudo docker compose --env-file /dev/null \
 - 任务随后一并迁移：`hosted_tasks → pharos_business.tasks`（state 白名单、review_policy、按频道 created_cursor）。outbox/receipts/grants/attempts/reviews 仍未迁移。
 - 本机演练（2026-12-10，PG18.7）：先在合成 SQLite Host 建 1 频道 + 1 线程 + 3 条消息，迁移后计数 1/1/1/3；PG Host 读回频道、线程、频道消息与线程消息全部 200，作者 id 正确。后续在新库 `pharos8` 上完整链演练：identity → tenant → collaboration（含 1 个任务），PG Host 读回任务列表与单任务均 200。证据 `internal/evidence/2026-12-10_pg-provision/pg-collab-migration-verify.json`。
 
+## 测试服切换演练（2026-12-10，真实数据）
+
+在测试服上新建空库 `pharos_switch`，用已发布镜像的离线迁移命令，从**只读副本**（`/srv/pharos/switch-src`，演练后已删除）迁移真实数据：
+
+| 步骤 | 结果 |
+| --- | --- |
+| `init-pg` | 七套 store 初始化通过 |
+| `migrate-sqlite-identity` | user 1 / account 1 / organization 1 / member 1 / team 1 / teamMember 1 |
+| `migrate-sqlite-tenant` | `tenant-e191fee3…`，lifecycle ready |
+| `migrate-sqlite-collaboration` | channels 4 / members 4 / threads 20 / messages 30 / tasks 15 |
+
+与 SQLite 底数逐项一致（channels/threads/messages/tasks）；差异只有两处且都是设计内的：
+- `channel_memberships` 6 → `channel_members` 4：两个 agent 成员与人类 owner 共享同一 principal/membership，在 PG 主键上去重；agent 不迁移（token 是哈希，需切换后重新登记）。
+- `agents` 0：同上；但有 9 条 agent 作者的消息按 `author_kind='agent'` 保留。
+
+任务状态分布 `ready 3 / completed 6 / cancelled 3 / cancel_requested 1 / failed 1 / uncertain 1` 全部合法。证据 `internal/evidence/2026-12-10_pg-provision/pg-switch-rehearsal-20261210.json`。现网全程只读副本、无写入。
+
 ## 从开发机连接
 
 ```sh
