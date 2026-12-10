@@ -534,10 +534,14 @@ mod tests {
 
     #[test]
     fn node_policy_path_follows_the_node_home() {
-        let home = std::ffi::OsStr::new("/opt/node-home");
+        // An absolute home on this platform, not a POSIX-only literal: a Windows
+        // path without a drive prefix is not absolute and falls back to the user
+        // profile, which is a different code path.
+        let home = std::env::temp_dir();
+        let expected = home.join("config").join("pharos").join("node-policy.json");
         assert_eq!(
-            default_node_policy_path_for(Some(home)).unwrap(),
-            std::path::PathBuf::from("/opt/node-home/config/pharos/node-policy.json")
+            default_node_policy_path_for(Some(home.as_os_str())).unwrap(),
+            expected
         );
         let relative = std::ffi::OsStr::new("node-home");
         assert!(default_node_policy_path_for(Some(relative)).unwrap().ends_with(".config/pharos/node-policy.json"));
