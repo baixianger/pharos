@@ -1,5 +1,5 @@
 ---
-summary: 2026-12-10：PG Host 的 M1、M2、M3 前三步（人机请求、agent 注册、agent 发言）已在测试服实测通过；产品仍走 SQLite，下一步会话绑定、Super Agent 与 worker。
+summary: 2026-12-10：PG Host 的 M1–M3 前三步已在测试服实测通过；M4 底数已盘点——SA 历史/webhook/连接器/模型密钥在 PG 侧没有 store，全量切换前要补或明确舍弃。
 ---
 
 # Handoff — 2026-12-10
@@ -25,6 +25,8 @@ summary: 2026-12-10：PG Host 的 M1、M2、M3 前三步（人机请求、agent 
 ## 下一步（PG 车道）
 
 - **M3 续**：会话绑定/恢复（agent 的 `session_ref` 目前只记录，不参与投递）、Super Agent 订阅与运行（需要 Host model profiles）、worker/Node 投递。Node 本地仍 SQLite。
+- **M4 底数（已盘点，2026-12-10）**：见 `internal/design/2026-12-10_m4-migration-plan.md` 与 `internal/evidence/2026-12-10_pg-provision/sqlite-inventory-20261210.json`。身份/映射/频道/线程/消息/任务/agent 可脚本迁移；**SA direct/note/settings、webhook、connections、model_keys 在 PG 侧没有 store**，切换前必须补或明确舍弃。
+- 决策点：SA/worker 身份走 AgentTx（`pharos_agents`）还是现在的 generic registry；这决定 M3 剩余项和 M4 的 agent 迁移形态。
 - agent 发言已定模型：`pharos_agent_registry` 的能力 + 频道成员表，事务内与业务写入同权；`pharos_agents`（AgentTx）仍是 SA worker 的独立通道。
 - `pg_superagent_owner` 需要 Host 的 model profile 注册表，而 `serve-pg` 还没加载 worker 配置。
 - 在公开入口前补 Host/Origin 前置（读请求目前只校验会话）。
