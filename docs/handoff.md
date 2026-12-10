@@ -6,9 +6,21 @@ summary: 2026-12-09 收尾：缺口盘点与 P0/P1 修复已完成并发版验�
 
 ## 当前位置
 
-- `main` = `b4dfd805`；客户端 **2.0.27**（公证 Accepted、tap `65610d3`）在 mini 与 Pro 上都已安装，节点在线。
-- Server 镜像 **`f0857bc3`**（digest `403782ae…`）已部署，`/ready` 200。
-- 最后复验（2.0.27）：两节点 online；discovered Claude 发送仍返回 **403**（明确拒绝）。
+- `main` = `418ee3cb`；客户端 **2.0.27** 在 mini 与 Pro 上都已安装，节点在线。
+- Server 镜像 **`418ee3cb`**（含成员 `memberId`）已部署，`/ready` 200。
+- 定向投递进度：入口不再 501、`targetMemberIds` 能进 chat store、`/members` 现在返回 `memberId`；用正确的 `memberId` 发送仍返回 **400**，因为目标成员**没有会话绑定**（`sessionRef=null`）。
+
+## 下一步（定向投递）
+
+1. 给目标 agent 建立会话绑定（或换一个已有绑定成员的频道），用 `memberId` 发送，确认 200 且读回 `targetMemberIds`。
+2. 再做逐目标回执（每个 (message, member) 独立状态）与防循环（速率/去重/链深）。
+3. 之后是 SA 记忆/计划（SQLite 两张表 + 四个工具）、Web 目视、opencode、收尾发版。
+
+## 已知坑
+
+- 部署中的 Server 是 **SQLite**（`/srv/pharos/data/.../collaboration.sqlite3`），不是 PG；PG 那套迁移 runbook 与它无关。
+- 写路径要求目标是**可投递成员**（有绑定会话），不是任意成员。
+- 本机 `cargo check -p pharos-server-host --features worker` 需要 `RUST_ICU_MAJOR_VERSION_NUMBER=72`，否则 ICU 编译失败；这是复现 CI 的正确方式。
 - 盘点全文：`internal/audits/2026-12-09_gap-audit.md`；设计：`internal/design/2026-12-09_targeted-delivery.md`、`2026-12-09_sa-memory-plan.md`、`2026-12-09_migration-runbook.md`。
 
 ## 今天完成并验证的
