@@ -273,6 +273,23 @@ impl PgModelKeysStore {
         })
     }
 
+    /// Add one turn to the tenant's current month. Runs/tokens stay zero until
+    /// the provider reports them; the published usage view only exposes turns.
+    pub async fn record_turn(&self, tenant: &str, now_ms: i64) -> Res<()> {
+        if !plain(tenant, 256) {
+            return Err(ModelKeysError::Invalid("tenant"));
+        }
+        self.identity
+            .database()
+            .execute_raw(stmt(
+                "INSERT INTO pharos_model_keys.usage(tenant_id,month,runs,turns,input_tokens,output_tokens) VALUES($1,$2,0,1,0,0) ON CONFLICT(tenant_id,month) DO UPDATE SET turns=pharos_model_keys.usage.turns+1",
+                vec![tenant.into(), month_of(now_ms).into()],
+            ))
+            .await
+            .map_err(|_| ModelKeysError::Unavailable)?;
+        Ok(())
+    }
+
     pub async fn usage(&self, tenant: &str, now_ms: i64) -> Res<Usage> {
         if !plain(tenant, 256) {
             return Err(ModelKeysError::Invalid("tenant"));
