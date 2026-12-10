@@ -115,6 +115,10 @@ impl HumanBusiness {
     pub async fn list_channels(&self)->Result<Vec<HumanChannel>,HumanBusinessError> {
         Ok(self.tenant.list_channels(&self.actor).await?.into_iter().map(|(id,name)|HumanChannel{id,name}).collect())
     }
+    /// Active channel members whose membership instance is still current.
+    pub async fn list_channel_members(&self,channel:&str)->Result<Vec<HumanChannelMember>,HumanBusinessError> {
+        Ok(self.tenant.list_channel_members(&self.actor,channel).await?.into_iter().map(|(principal_id,membership_id,role,display_name)|HumanChannelMember{principal_id,membership_id,role,display_name}).collect())
+    }
     pub async fn list_threads(&self,channel:&str)->Result<Vec<HumanThread>,HumanBusinessError> {
         Ok(self.tenant.list_threads(&self.actor,channel).await?.into_iter().map(|(id,channel_id,title,root_message_id)|HumanThread{id,channel_id,title,root_message_id}).collect())
     }
@@ -200,6 +204,14 @@ pub struct HumanMessage {
 pub struct HumanChannel {
     pub id: String,
     pub name: String,
+}
+/// Exact fields in the channel-member projection; display name is optional.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HumanChannelMember {
+    pub principal_id: String,
+    pub membership_id: String,
+    pub role: String,
+    pub display_name: Option<String>,
 }
 /// Exact fields in the existing create-thread response.
 #[derive(Clone, Debug, PartialEq, Eq)]

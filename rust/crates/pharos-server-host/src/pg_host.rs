@@ -86,6 +86,24 @@ pub async fn router(
         sessions: BetterAuthSessions(auth.clone()),
         identity: identity.clone(),
     });
+    let origins = std::collections::HashSet::from([config.origin.clone()]);
+    let writes = pharos_server_http::collaboration::postgres_human_write_router(
+        authority.clone(),
+        origins.clone(),
+    )
+    .await
+    .map_err(|_| "PostgreSQL collaboration writes unavailable")?;
+    let stream = pharos_server_http::pg_channel_stream::postgres_channel_stream_router(
+        authority.clone(),
+        origins.clone(),
+    )
+    .await
+    .map_err(|_| "PostgreSQL channel stream unavailable")?;
+    let members = pharos_server_http::pg_channel_members::postgres_channel_members_router(
+        authority.clone(),
+    )
+    .await
+    .map_err(|_| "PostgreSQL channel members unavailable")?;
     let ready_identity = identity.clone();
     Ok(Router::new()
         .route(
@@ -119,5 +137,8 @@ pub async fn router(
         )
         .nest("/auth", auth.clone().axum_router())
         .with_state(auth)
-        .merge(server_identity_router(bridge)))
+        .merge(server_identity_router(bridge))
+        .merge(writes)
+        .merge(stream)
+        .merge(members))
 }

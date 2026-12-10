@@ -425,12 +425,20 @@ mod local_effect_tests {
 
 /// PG Channel-main DTO. Guest origin is intentionally unavailable in this slice.
 #[derive(Clone,Debug,PartialEq,Eq)]
+pub struct BusinessMember {pub principal_id:String,pub membership_id:String,pub role:String,pub display_name:Option<String>}
 pub struct BusinessChannelMessage {pub id:String,pub channel_id:String,pub author:BusinessAuthor,pub body:String,pub reply_to_message_id:Option<String>,pub created_at_ms:i64}
 fn pg_channel_message(x:super::store::channel_stream_domain::ChannelMessage)->BusinessChannelMessage {
     BusinessChannelMessage{id:x.id,channel_id:x.channel,body:x.body,reply_to_message_id:x.reply,created_at_ms:x.created_at_ms,author:BusinessAuthor{kind:if x.kind=="human"{"user".into()}else{"agent".into()},actor_id:x.actor,owner_principal_id:x.owner,session_ref:x.session,origin:"local".into(),home_tenant_id:None}}
 }
 impl BusinessScope {
     /// PG-only same-tenant human Session slice. `None` from storage means missing cursor.
+    /// Active channel members with a still-current membership instance.
+    pub async fn pg_channel_members(&self,ch:&str)->Result<Vec<BusinessMember>,BusinessError>{
+        match &self.inner {
+            Scoped::Postgres{business,..}=>business.list_channel_members(ch).await.map(|rows|rows.into_iter().map(|m|BusinessMember{principal_id:m.principal_id,membership_id:m.membership_id,role:m.role,display_name:m.display_name}).collect()).map_err(BusinessError::from),
+            _=>Err(BusinessError::Unavailable),
+        }
+    }
     pub async fn pg_channel_page(&self,ch:&str,before:Option<&str>,after:Option<&str>,limit:u32)->Result<Vec<BusinessChannelMessage>,BusinessError>{
         self.authorize_capability(Some("channel.read"))?;
         match &self.inner {Scoped::Postgres{business,..}=>Ok(business.channel_page(ch,before,after,limit).await?.ok_or(BusinessError::NotFound)?.into_iter().map(pg_channel_message).collect()),_=>Err(BusinessError::MissingCapability)}

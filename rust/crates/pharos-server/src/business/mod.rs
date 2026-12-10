@@ -23,7 +23,7 @@ mod catalog_v1;
 #[cfg(test)]
 mod v1_rejection_tests;
 mod ledger;
-pub use ledger::{BusinessLedger,BusinessScope,BusinessError,BusinessChannel,BusinessThread,BusinessMessage,BusinessAuthor,BusinessChannelMessage};
+pub use ledger::{BusinessLedger,BusinessScope,BusinessError,BusinessChannel,BusinessThread,BusinessMessage,BusinessAuthor,BusinessChannelMessage,BusinessMember};
 #[cfg(test)]
 mod v1_strong_rejection_tests;
 

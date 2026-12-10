@@ -353,6 +353,18 @@ impl CheckedTenant {
             let mut result=Vec::with_capacity(rows.len());for r in rows {result.push((r.try_get("","channel_id").map_err(|_|Error::Unavailable)?,r.try_get("","title").map_err(|_|Error::Unavailable)?));}Ok(result)
         })
     }
+    /// Active members whose membership row is still current for this tenant.
+    pub(super) async fn list_channel_members(&self,a:&Actor,ch:&str)->Result<Vec<(String,String,String,Option<String>)>> {
+        if !valid(ch){return Err(Error::Invalid)}
+        with_tx!(self,tx,{
+            self.authorize(tx,a).await?;
+            self.channel(tx,a,ch).await?;
+            let rows=tx.query_all_raw(stmt("SELECT m.principal_id,m.membership_id,m.role,u.name FROM pharos_business.channel_members m JOIN pharos_identity.member i ON i.id=m.membership_id AND i.\"userId\"=m.principal_id AND i.\"organizationId\"=$3 JOIN pharos_identity.\"user\" u ON u.id=m.principal_id WHERE m.tenant_id=$1 AND m.channel_id=$2 AND m.active ORDER BY m.role COLLATE \"C\", m.principal_id COLLATE \"C\"",vec![self.tenant.clone().into(),ch.into(),self.org.clone().into()])).await.map_err(|_|Error::Unavailable)?;
+            let mut out=Vec::with_capacity(rows.len());
+            for r in rows {out.push((r.try_get("","principal_id").map_err(|_|Error::Unavailable)?,r.try_get("","membership_id").map_err(|_|Error::Unavailable)?,r.try_get("","role").map_err(|_|Error::Unavailable)?,r.try_get("","name").ok()));}
+            Ok(out)
+        })
+    }
     pub(super) async fn list_threads(&self,a:&Actor,ch:&str)->Result<Vec<(String,String,String,Option<String>)>> {
         if !valid(ch){return Err(Error::Invalid)}
         with_tx!(self,tx,{
