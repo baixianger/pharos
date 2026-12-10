@@ -420,7 +420,7 @@ async fn initialize_component(
         let exists=tx.query_one_raw(stmt("SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname='pharos_superagent') AS value",vec![])).await.map_err(|_|E::Unavailable)?.ok_or(E::Unavailable)?.try_get::<bool>("","value").map_err(|_|E::Unavailable)?;
         if exists{return Err(E::AlreadyInitialized)}
         exec(&tx,include_str!("../business/superagent_schema.sql")).await?;
-        tx.execute_raw(stmt("INSERT INTO pharos_superagent.manifest(format_version,identity_nonce,identity_database,owner_role,app_role) VALUES(3,$1::text::uuid,$2,$3,$4)",vec![app_id.3.clone().into(),app_id.0.clone().into(),app_id.1.clone().into(),app_id.2.clone().into()])).await.map_err(|_|E::Unavailable)?;
+        tx.execute_raw(stmt("INSERT INTO pharos_superagent.manifest(format_version,identity_nonce,identity_database,owner_role,app_role) VALUES(4,$1::text::uuid,$2,$3,$4)",vec![app_id.3.clone().into(),app_id.0.clone().into(),app_id.1.clone().into(),app_id.2.clone().into()])).await.map_err(|_|E::Unavailable)?;
         let role=quoted(&app_id.2);
         exec(&tx,&format!("GRANT USAGE ON SCHEMA pharos_superagent TO {role}")).await?;
         exec(&tx,&format!("GRANT SELECT ON pharos_superagent.manifest TO {role}")).await?;
@@ -437,6 +437,10 @@ async fn initialize_component(
         exec(&tx,&format!("GRANT SELECT, INSERT ON pharos_superagent.source_consent, pharos_superagent.source_intent, pharos_superagent.run_source, pharos_superagent.run_thread, pharos_superagent.local_message_provenance TO {role}")).await?;
         exec(&tx,&format!("GRANT UPDATE(revoked) ON pharos_superagent.source_consent TO {role}")).await?;
         exec(&tx,&format!("GRANT UPDATE(lock_marker) ON pharos_superagent.source_intent, pharos_superagent.run_source, pharos_superagent.local_message_provenance TO {role}")).await?;
+        exec(&tx,&format!("GRANT SELECT, INSERT ON pharos_superagent.memory, pharos_superagent.run_plan, pharos_superagent.user_setting TO {role}")).await?;
+        exec(&tx,&format!("GRANT UPDATE(value,updated_at,updated_by) ON pharos_superagent.memory TO {role}")).await?;
+        exec(&tx,&format!("GRANT UPDATE(text,state) ON pharos_superagent.run_plan TO {role}")).await?;
+        exec(&tx,&format!("GRANT UPDATE(value,updated_at) ON pharos_superagent.user_setting TO {role}")).await?;
         crate::business::superagent_catalog::validate(&tx,&app_id.1,&app_id.2).await.map_err(|_|E::UnsupportedSchema)?;
         crate::business::superagent_catalog::validate_manifest(&tx,&app_id.1,&app_id.2,&app_id.0,&app_id.3).await.map_err(|_|E::UnsupportedSchema)?;
           }

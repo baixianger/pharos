@@ -1,6 +1,6 @@
 -- Candidate fresh synthetic schema only. No migration/initializer/catalog/ACL proof.
 CREATE SCHEMA pharos_superagent;
-CREATE TABLE pharos_superagent.manifest(format_version integer NOT NULL CHECK(format_version=3),identity_nonce uuid NOT NULL,identity_database text NOT NULL,owner_role text NOT NULL,app_role text NOT NULL,PRIMARY KEY(format_version));
+CREATE TABLE pharos_superagent.manifest(format_version integer NOT NULL CHECK(format_version=4),identity_nonce uuid NOT NULL,identity_database text NOT NULL,owner_role text NOT NULL,app_role text NOT NULL,PRIMARY KEY(format_version));
 CREATE TABLE pharos_superagent.channel(tenant text NOT NULL,channel text NOT NULL,epoch bigint NOT NULL DEFAULT 0 CHECK(epoch>=0),active_run text,PRIMARY KEY(tenant,channel));
 CREATE TABLE pharos_superagent.subscription_head(tenant text NOT NULL,id text NOT NULL,lock_marker integer NOT NULL DEFAULT 0 CHECK(lock_marker=0),PRIMARY KEY(tenant,id));
 CREATE TABLE pharos_superagent.subscription(tenant text NOT NULL,id text NOT NULL,version bigint NOT NULL CHECK(version>0),config_revision text NOT NULL,model_config_digest text NOT NULL CHECK(model_config_digest ~ '^[0-9a-f]{64}$'),human_allow_members boolean NOT NULL,human_max_wait_seconds integer NOT NULL CHECK(human_max_wait_seconds BETWEEN 60 AND 604800),state text NOT NULL CHECK(state IN ('active','revoked')),max_steps integer NOT NULL,max_tools integer NOT NULL,budget_ms bigint NOT NULL,channel text NOT NULL,principal text NOT NULL,member text NOT NULL,agent text NOT NULL,model_ref text NOT NULL,PRIMARY KEY(tenant,id,version),FOREIGN KEY(tenant,id) REFERENCES pharos_superagent.subscription_head(tenant,id),FOREIGN KEY(tenant,channel) REFERENCES pharos_superagent.channel(tenant,channel));
@@ -69,3 +69,7 @@ CREATE TABLE pharos_superagent.local_message_provenance (
  PRIMARY KEY(tenant,channel,message)
 );
 CREATE UNIQUE INDEX source_intent_channel_message_once ON pharos_superagent.source_intent(tenant,channel,agent,source_message) WHERE kind='channel_main';
+
+CREATE TABLE pharos_superagent.memory(tenant text NOT NULL,channel text NOT NULL,key text NOT NULL CHECK(length(key) BETWEEN 1 AND 128),value text NOT NULL CHECK(length(value) BETWEEN 1 AND 8192),updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),updated_by text NOT NULL,PRIMARY KEY(tenant,channel,key),FOREIGN KEY(tenant,channel) REFERENCES pharos_superagent.channel(tenant,channel));
+CREATE TABLE pharos_superagent.run_plan(tenant text NOT NULL,run text NOT NULL,ordinal integer NOT NULL CHECK(ordinal>=0),text text NOT NULL CHECK(length(text) BETWEEN 1 AND 512),state text NOT NULL CHECK(state IN ('pending','in_progress','completed')),PRIMARY KEY(tenant,run,ordinal),FOREIGN KEY(tenant,run) REFERENCES pharos_superagent.run(tenant,id));
+CREATE TABLE pharos_superagent.user_setting(tenant text COLLATE "C" NOT NULL,principal text COLLATE "C" NOT NULL,key text COLLATE "C" NOT NULL CHECK(key IN ('context_compression_percent')),value text NOT NULL,updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),PRIMARY KEY(tenant,principal,key));
