@@ -403,11 +403,7 @@ impl LockedTool {
     fn channel_main_source(&self)->Option<&str>{self.source.as_deref()}
 }
 impl PgAgentTx<'_> {
-    pub(super) async fn authorize_persisted_run(&mut self,proof:&PgAgentProof,lease:&Epoch)->Result<PgAgentScope>{
-        let (scope,source)=self.authorize_checked_run(proof,lease).await?;
-        if source.is_some(){return Err(Error::MissingCapability)} Ok(scope)
-    }
-    async fn authorize_checked_run(&mut self,proof:&PgAgentProof,lease:&Epoch)->Result<(PgAgentScope,Option<CheckedSource>)>{
+    pub(super) async fn authorize_checked_run(&mut self,proof:&PgAgentProof,lease:&Epoch)->Result<(PgAgentScope,Option<CheckedSource>)>{
         let discovered=self.tx.query_one_raw(stmt("SELECT r.source_kind,x.intent FROM pharos_superagent.run r LEFT JOIN pharos_superagent.run_source x ON (x.tenant,x.channel,x.run)=(r.tenant,r.channel,r.id) WHERE r.tenant=$1 AND r.channel=$2 AND r.id=$3",vec![proof.tenant.clone().into(),proof.channel.clone().into(),lease.run.clone().into()])).await.map_err(|_|Error::Unavailable)?.ok_or(Error::Conflict)?;
         let kind:String=discovered.try_get("","source_kind").map_err(|_|Error::Unavailable)?;let intent:Option<String>=discovered.try_get("","intent").map_err(|_|Error::Unavailable)?;
         let (scope,source)=match (kind.as_str(),intent) {
@@ -482,7 +478,7 @@ impl PgAgentTx<'_> {
                 let authority=self.authority;
                 if state=="pending" {
                     let mut reservation=self;
-                    let scope=reservation.authorize_persisted_run(proof,lease).await?;
+                    let (scope,_source)=reservation.authorize_checked_run(proof,lease).await?;
                     let n=reservation.tx.execute_raw(stmt("UPDATE pharos_superagent.model_tools SET state='unknown' WHERE tenant=$1 AND run=$2 AND call_id=$3 AND state='pending'",vec![scope.tenant.into(),lease.run.clone().into(),call.clone().into()])).await.map_err(|_|Error::Unavailable)?.rows_affected();
                     if n!=1{reservation.rollback().await?;return Err(Error::Conflict)}
                     reservation.commit().await?;

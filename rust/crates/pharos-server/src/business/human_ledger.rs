@@ -10,7 +10,7 @@ impl PgAgentTx<'_> {
     /// Policy is read from the locked owner-issued subscription and run snapshot.
     /// This entry is only for a previously persisted, uniquely identified model call.
     pub(super) async fn request_human(mut self, proof:&PgAgentProof, lease:&Epoch, call_id:&str)->Result<String> {
-        let scope=self.authorize_persisted_run(proof,lease).await?;
+        let (scope,_source)=self.authorize_checked_run(proof,lease).await?;
         human_guard_from_agent(&self.tx,&self.authority.tenant).await?;
         let policy=self.human_policy(&scope,lease).await?;
         let tool=self.lock_persisted_fixed_tool(&scope,lease,call_id).await?;

@@ -116,7 +116,7 @@ impl<'db> PgAgentTx<'db> {
 }
 impl PgAgentTx<'_> {
     /// Called after the exact HumanRequest and immutable intent have been
-    /// inserted in this transaction, under authorize_persisted_run's locks.
+    /// inserted in this transaction, under authorize_checked_run's locks.
     /// Any error rolls back both writes; this never extends the deadline.
     pub(super) async fn mark_waiting_human(
         &mut self,
