@@ -511,7 +511,11 @@ async fn initialize_component(
         let role=quoted(&app_id.2);
         exec(&tx,&format!("GRANT USAGE ON SCHEMA pharos_directory TO {role}")).await?;
         exec(&tx,&format!("GRANT SELECT ON pharos_directory.manifest TO {role}")).await?;
-        exec(&tx,&format!("GRANT SELECT, INSERT, UPDATE, DELETE ON pharos_directory.presence, pharos_directory.sessions, pharos_directory.session_channels TO {role}")).await?;
+        exec(&tx,&format!("GRANT SELECT, INSERT ON pharos_directory.presence, pharos_directory.sessions, pharos_directory.session_channels TO {role}")).await?;
+        exec(&tx,&format!("GRANT DELETE ON pharos_directory.sessions, pharos_directory.session_channels TO {role}")).await?;
+        exec(&tx,&format!("GRANT UPDATE(lock_marker,owner_principal,owner_member,display_name,last_seen) ON pharos_directory.presence TO {role}")).await?;
+        exec(&tx,&format!("GRANT UPDATE(lock_marker,owner_principal,owner_member,name,provider,project_ref) ON pharos_directory.sessions TO {role}")).await?;
+        exec(&tx,&format!("GRANT UPDATE(lock_marker) ON pharos_directory.session_channels TO {role}")).await?;
           }
         }
             Ok(())
