@@ -41,6 +41,7 @@ impl PgDirectoryScope {
  pub async fn publish(&self,v:DirectoryPublish<'_>)->Result<DirectorySessionView,DirectoryError>{Ok(view(self.0.publish(directory_pg::Publish{session:v.session,name:v.name,provider:v.provider,project:v.project,channels:v.channels}).await.map_err(derr)?))}
  pub async fn remove(&self,session:&str)->Result<(),DirectoryError>{self.0.remove(session).await.map_err(derr)}
  pub async fn list_sessions(&self)->Result<Vec<DirectorySessionView>,DirectoryError>{Ok(self.0.list_sessions().await.map_err(derr)?.into_iter().map(view).collect())}
+ pub async fn node_sessions(&self)->Result<Vec<DirectorySessionView>,DirectoryError>{Ok(self.0.node_sessions().await.map_err(derr)?.into_iter().map(view).collect())}
  pub async fn list_nodes(&self)->Result<Vec<DirectoryNodeView>,DirectoryError>{Ok(self.0.list_nodes().await.map_err(derr)?.into_iter().map(|n|DirectoryNodeView{id:n.id,display_name:n.display_name,owner:n.owner,presence:n.presence,last_seen:n.last_seen}).collect())}
 }
 /// Offline operator entry; caller must stop legacy writers separately.

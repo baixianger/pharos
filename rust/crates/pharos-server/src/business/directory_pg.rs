@@ -112,6 +112,22 @@ impl PgDirectory {
   let row=tx.query_one_raw(stmt("SELECT role FROM pharos_identity.member WHERE \"organizationId\"=$1 AND \"userId\"=$2 AND id=$3",vec![o.org.clone().into(),self.actor.principal.clone().into(),self.actor.membership.clone().into()])).await.map_err(|_|Error::Unavailable)?.ok_or(Error::Denied)?;
   let role:String=row.try_get("","role").map_err(|_|Error::Unavailable)?;Ok(role.split(',').map(str::trim).any(|r|matches!(r,"owner"|"admin")))
  }
+ pub(crate) async fn node_sessions(&self)->Result<Vec<SessionView>>{
+  let o=&self.owner;
+  with_tx!(o,tx,{let n=self.node_lock(tx).await?;
+   let rows=tx.query_all_raw(stmt("SELECT s.node_id,s.session_ref,s.owner_principal,s.name,s.provider,s.project_ref,floor(extract(epoch FROM p.last_seen))::bigint AS seen,floor(extract(epoch FROM clock_timestamp()))::bigint AS now FROM pharos_directory.sessions s LEFT JOIN pharos_directory.presence p ON (p.tenant,p.node_id)=(s.tenant,s.node_id) WHERE s.tenant=$1 AND s.node_id=$2 ORDER BY s.session_ref LIMIT 201",vec![o.tenant.clone().into(),n.id.clone().into()])).await.map_err(|_|Error::Unavailable)?;
+   if rows.len()>200{return Err(Error::Unavailable)}
+   let mut out=Vec::new();
+   for r in rows {
+    let session:String=r.try_get("","session_ref").map_err(|_|Error::Unavailable)?;
+    let channels=tx.query_all_raw(stmt("SELECT channel_id FROM pharos_directory.session_channels WHERE tenant=$1 AND node_id=$2 AND session_ref=$3 ORDER BY channel_id",vec![o.tenant.clone().into(),n.id.clone().into(),session.clone().into()])).await.map_err(|_|Error::Unavailable)?;
+    let mut list=Vec::new();for c in channels{list.push(c.try_get("","channel_id").map_err(|_|Error::Unavailable)?);}
+    let seen:Option<i64>=r.try_get("","seen").map_err(|_|Error::Unavailable)?;let now:i64=r.try_get("","now").map_err(|_|Error::Unavailable)?;
+    out.push(SessionView{node:r.try_get("","node_id").map_err(|_|Error::Unavailable)?,session,owner:r.try_get("","owner_principal").map_err(|_|Error::Unavailable)?,name:r.try_get("","name").map_err(|_|Error::Unavailable)?,provider:r.try_get("","provider").map_err(|_|Error::Unavailable)?,project:r.try_get("","project_ref").map_err(|_|Error::Unavailable)?,channels:list,presence:freshness(seen,now),last_seen:seen});
+   }
+   Ok(out)
+  })
+ }
  pub(crate) async fn list_sessions(&self)->Result<Vec<SessionView>>{
   let o=&self.owner;with_tx!(o,tx,{self.human_lock(tx).await?;
    let rows=tx.query_all_raw(stmt(r#"WITH active AS (

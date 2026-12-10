@@ -28,6 +28,7 @@ pub async fn pg_directory_router(auth:PgSessionAuthority)->Result<Router,pharos_
  Ok(Router::new().route("/api/v1/tenants/{tenant}/nodes",get(list_nodes))
   .route("/api/v1/tenants/{tenant}/nodes/me/presence",put(heartbeat))
   .route("/api/v1/tenants/{tenant}/nodes/me/sessions/{session}",put(publish).delete(remove))
+  .route("/api/v1/tenants/{tenant}/nodes/me/sessions",get(own_sessions))
   .route("/api/v1/tenants/{tenant}/sessions",get(list_sessions)).with_state(state))
 }
 async fn list_nodes(State(s):State<Arc<Data>>,Path(raw):Path<String>,h:HeaderMap)->Response {
@@ -37,6 +38,10 @@ async fn list_nodes(State(s):State<Arc<Data>>,Path(raw):Path<String>,h:HeaderMap
 async fn list_sessions(State(s):State<Arc<Data>>,Path(raw):Path<String>,h:HeaderMap)->Response {
  let tenant=match t(&raw){Ok(v)=>v,Err(e)=>return e};let scope=match human(&s,&h,&tenant).await{Ok(v)=>v,Err(e)=>return e};
  match scope.list_sessions().await {Ok(v)=>ok(json!({"sessions":v.into_iter().map(session_wire).collect::<Vec<_>>()})),Err(e)=>failure(e)}
+}
+async fn own_sessions(State(s):State<Arc<Data>>,Path(raw):Path<String>,h:HeaderMap)->Response {
+ let tenant=match t(&raw){Ok(v)=>v,Err(e)=>return e};let scope=match node(&s,&h,&tenant).await{Ok(v)=>v,Err(e)=>return e};
+ match scope.node_sessions().await{Ok(v)=>ok(json!({"sessions":v.into_iter().map(session_wire).collect::<Vec<_>>()})),Err(e)=>failure(e)}
 }
 async fn heartbeat(State(s):State<Arc<Data>>,Path(raw):Path<String>,h:HeaderMap,b:Body)->Response {
  let tenant=match t(&raw){Ok(v)=>v,Err(e)=>return e};let scope=match node(&s,&h,&tenant).await{Ok(v)=>v,Err(e)=>return e};
