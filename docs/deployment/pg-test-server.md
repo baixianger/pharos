@@ -155,6 +155,9 @@ sudo docker compose --env-file /dev/null \
 
 ## Node 注册入口（M3 第十三步）
 
+- 真实 Node CLI enrollment 目前被两个条件挡住：CLI 要求 `--base-url` 与 `--origin` 同 origin，而 PG Host 只监听回环、公开 origin 走 Cloudflare 隧道（`constpi-com.l.ink`）当前不可达；并且 `node connect` 首次 enrollment 需要交互式登录与 TTY 确认。因此本轮只验证到 challenge 路由，签名 enrollment 留给下一轮解决（本地回环 origin 方案或隧道恢复）。
+
+
 - `pg_nodes_router` 已挂到 PG Host：`POST /api/v1/tenants/{t}/nodes/challenges`、`/nodes/enrollments`、`GET /nodes/me`、`/nodes/me/peers`、`DELETE /nodes/{id}`，与目录的 `GET /nodes`、presence/session 路由共用同一 checked authority 与 Origin。
 - 实测（2026-12-10）：owner 会话创建 challenge 200；缺 Origin 403；agent bearer 401；伪造 enrollment 400；`GET /nodes` 200 空列表。证据 `pg-node-enrollment.json`。
 - 边界：还没有用真实 Node CLI 完成签名 enrollment（需要 owner 登录态与 Ed25519 proof），也没有 Node 命令流/任务投递；这些是 Node 投递的后续步骤。

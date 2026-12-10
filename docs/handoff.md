@@ -34,6 +34,8 @@ summary: 2026-12-10 收尾：PG Host 的 Super Agent 表面（direct/run/inbox/s
 18. worker 租户密钥：`modelSecret.kind=tenantKey` 时 worker 从 `pharos_model_keys` 解密，按回合交给模型；keyId 进 digest。实测创建 `mk_1cd3f302…`（ciphertext 67B）、worker idle、订阅 v4、run completed。证据 `pg-worker-tenant-key.txt`。
 19. 用量：worker 每完成一个模型回合给当月 `turns` +1（runs/tokens 未上报前为 0）；实测 0 → 1。证据 `pg-model-usage.txt`。
 20. Node 注册入口：`pg_nodes_router` 已挂到 PG Host（challenge/enrollment/status/peers/revoke）；owner challenge 200、缺 Origin 403、agent bearer 401、伪造 enrollment 400、`GET /nodes` 200 空。证据 `pg-node-enrollment.json`。
+21. 真实 Node enrollment 的阻塞：CLI 要求 `--base-url` 与 `--origin` 同 origin，而 PG Host 只监听回环、公开 origin 的 Cloudflare 隧道当前不可达；`node connect` 首次 enrollment 还需要交互式登录与 TTY 确认。下一轮要选：本地回环 origin 方案（临时改 origin 并重签）或修复隧道，或在 CLI 增加仅测试用的 loopback-base 选项。
+22. 配置泄露教训：`/srv/pharos/pg/config/*.json` 的 `app_url`/`migration_url` 内嵌角色密码，排查时误打印到会话；已记录到 `internal/pitfalls/2026-12-10_pg-config-url-passwords.md`。若 owner 决定轮换，需要同步 host/components/switch 配置并重启 pg-host。
 
 ## 下一步（按序）
 
