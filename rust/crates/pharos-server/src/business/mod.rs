@@ -118,6 +118,9 @@ pub struct DirectChatReceipt { pub message_id: String, pub run_id: String }
 #[cfg(feature = "superagent")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SuperAgentRunView { pub run_id: String, pub status: String }
+#[cfg(feature = "superagent")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SuperAgentBinding { pub channel_id: String, pub agent_id: String }
 
 mod directory_witness;
 pub(crate) use directory_witness::check_session_channel;

@@ -497,6 +497,12 @@ impl BusinessScope {
 #[cfg(feature="superagent")]
 #[cfg(feature = "superagent")]
 impl BusinessScope {
+    pub async fn pg_superagent_list(&self)->Result<Vec<crate::business::SuperAgentBinding>,BusinessError>{
+        match &self.inner {Scoped::Postgres{business,..}=>Ok(business.superagent_list().await?),_=>Err(BusinessError::MissingCapability)}
+    }
+    pub async fn pg_superagent_single(&self,channel:&str)->Result<Option<crate::business::SuperAgentBinding>,BusinessError>{
+        match &self.inner {Scoped::Postgres{business,..}=>Ok(business.superagent_single(channel).await?),_=>Err(BusinessError::MissingCapability)}
+    }
     pub async fn pg_superagent_direct_send(&self,channel:&str,key:&str,body:&str,actions:&[String],threads:&[String])->Result<crate::business::DirectChatReceipt,BusinessError>{
         match &self.inner {Scoped::Postgres{business,..}=>Ok(business.superagent_direct_send(channel,key,body,actions,threads).await?),_=>Err(BusinessError::MissingCapability)}
     }

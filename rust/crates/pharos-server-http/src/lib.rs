@@ -60,6 +60,8 @@ pub mod pg_superagent_owner;
 pub mod pg_superagent_settings;
 #[cfg(feature = "superagent-surface")]
 pub mod pg_superagent_direct;
+#[cfg(feature = "superagent-surface")]
+pub mod pg_superagent_list;
 
 #[cfg(feature = "server-identity")]
 pub mod tenant_projects_pg;

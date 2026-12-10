@@ -262,6 +262,23 @@ impl CheckedTenant {
         })
     }
     #[cfg(feature = "superagent")]
+    pub(super) async fn superagent_list(&self,a:&Actor)->Result<Vec<super::SuperAgentBinding>> {
+        with_tx!(self,tx,{
+            self.authorize(tx,a).await?;
+            let rows=tx.query_all_raw(stmt("SELECT s.channel,s.agent FROM pharos_superagent.subscription s JOIN pharos_business.channel_members m ON m.tenant_id=$1 AND m.channel_id=s.channel AND m.principal_id=$2 AND m.membership_id=$3 AND m.active JOIN pharos_business.channels c ON c.tenant_id=$1 AND c.channel_id=s.channel AND NOT c.deleted WHERE s.tenant=$1 AND s.state='active' ORDER BY s.channel,s.agent",vec![self.tenant.clone().into(),a.principal.clone().into(),a.membership.clone().into()])).await.map_err(|_|Error::Unavailable)?;
+            rows.iter().map(|r|Ok(super::SuperAgentBinding{channel_id:r.try_get("","channel").map_err(|_|Error::Unavailable)?,agent_id:r.try_get("","agent").map_err(|_|Error::Unavailable)?})).collect()
+        })
+    }
+    #[cfg(feature = "superagent")]
+    pub(super) async fn superagent_single(&self,a:&Actor,channel:&str)->Result<Option<super::SuperAgentBinding>> {
+        if !valid(channel){return Err(Error::Invalid)}
+        with_tx!(self,tx,{
+            self.authorize(tx,a).await?;
+            let row=tx.query_one_raw(stmt("SELECT s.channel,s.agent FROM pharos_superagent.subscription s JOIN pharos_business.channel_members m ON m.tenant_id=$1 AND m.channel_id=s.channel AND m.principal_id=$2 AND m.membership_id=$3 AND m.active JOIN pharos_business.channels c ON c.tenant_id=$1 AND c.channel_id=s.channel AND NOT c.deleted WHERE s.tenant=$1 AND s.channel=$4 AND s.state='active' ORDER BY s.agent LIMIT 1",vec![self.tenant.clone().into(),a.principal.clone().into(),a.membership.clone().into(),channel.into()])).await.map_err(|_|Error::Unavailable)?;
+            match row {None=>Ok(None),Some(r)=>Ok(Some(super::SuperAgentBinding{channel_id:r.try_get("","channel").map_err(|_|Error::Unavailable)?,agent_id:r.try_get("","agent").map_err(|_|Error::Unavailable)?}))}
+        })
+    }
+    #[cfg(feature = "superagent")]
     pub(super) async fn superagent_run_status(&self,a:&Actor,channel:&str,run:&str)->Result<Option<super::SuperAgentRunView>> {
         if !valid(run){return Err(Error::Invalid)}
         with_tx!(self,tx,{

@@ -258,6 +258,14 @@ impl HumanBusiness {
         let (run_id,message_id)=self.tenant.superagent_direct_send(&self.actor,channel,key,body,actions,threads).await?;
         Ok(super::DirectChatReceipt{message_id,run_id})
     }
+    pub(crate) async fn superagent_list(&self)->Result<Vec<super::SuperAgentBinding>,HumanBusinessError>{
+        self.superagent_surface_gate().await?;
+        Ok(self.tenant.superagent_list(&self.actor).await?)
+    }
+    pub(crate) async fn superagent_single(&self,channel:&str)->Result<Option<super::SuperAgentBinding>,HumanBusinessError>{
+        self.superagent_surface_gate().await?;
+        Ok(self.tenant.superagent_single(&self.actor,channel).await?)
+    }
     pub(crate) async fn superagent_direct_messages(&self,channel:&str,latest:bool,position:Option<i64>,limit:u32)->Result<super::DirectChatPage,HumanBusinessError>{
         self.superagent_surface_gate().await?;
         Ok(self.tenant.superagent_direct_messages(&self.actor,channel,latest,position,limit).await?)
