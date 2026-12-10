@@ -171,6 +171,7 @@ pub async fn host_readiness(checked:&crate::identity::PgIdentityStore)->Vec<(&'s
         ("nodes","pharos_nodes.credentials"),
         ("projects","pharos_projects.projects"),
         ("human","pharos_human_thread.requests"),
+        ("superagent","pharos_superagent.manifest"),
     ] {
         let sql=format!("SELECT to_regclass('{relation}') IS NOT NULL AS value");
         let ok=db.query_one_raw(better_auth::seaorm::sea_orm::Statement::from_string(better_auth::seaorm::sea_orm::DbBackend::Postgres,sql)).await.ok().flatten().and_then(|r|r.try_get::<bool>("","value").ok()).unwrap_or(false);
