@@ -7,7 +7,7 @@ summary: PG 切换的步骤与回滚已备好；但 PG Host 目前只覆盖身�
 ## 现在与目标
 
 - 现网（产品）：SQLite stack，镜像 `sha-5d86bef5e6b6`，`/srv/pharos/data`。
-- 并行 PG：`pharos-pg`（18.7，回环）+ `pharos-server-pg-host-1`（只回环 18792）。
+- 并行 PG：`pharos-pg`（18.7，回环）+ `pharos-server-pg-host-1`（只回环 18792）。`/ready` 现在会检查 control/business/directory/agents/nodes/projects/human 七个 store 是否存在；缺一个即 503（2026-12-10 起）。
 - 切换目标：产品入口 `https://pharos.constpi.com` 由 PG Host 提供，SQLite 镜像保留可回滚。
 
 ## 切换前必须解决（尚未完成）
