@@ -14,7 +14,7 @@ summary: 2026-12-10 收尾：PG Host 的协作面、projects/directory、迁移�
 
 ## 已在测试服验证（真 PG 18.7 + 实际请求）
 
-身份/登录、tenants、channels、threads、频道与线程消息、members（含 agent 成员）、tasks、人机请求、agents 注册/撤销、agent 发言（移出/撤销即 403）、projects、directory（nodes/sessions）、SPA 与 API 404 分离、七 store `/ready`。证据在 `internal/evidence/2026-12-10_pg-provision/`。
+身份/登录、tenants、channels、threads、频道与线程消息、members（含 agent 成员）、tasks、人机请求、agents 注册/撤销、agent 发言（移出/撤销即 403）、projects、directory（nodes/sessions）、SPA 与 API 404 分离、八 store `/ready`（含 superagent）。证据在 `internal/evidence/2026-12-10_pg-provision/`。
 
 迁移（离线）：`migrate-sqlite-identity` → `migrate-sqlite-tenant` → `migrate-sqlite-collaboration`（频道/成员/线程/消息/任务）；测试服真实数据演练 4 频道/20 线程/30 消息/15 任务逐项一致。
 
