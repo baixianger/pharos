@@ -9,7 +9,7 @@ use std::{
 
 fn usage() -> ! {
     eprintln!(
-        "usage: pharos-server-host serve|serve-local DATA_ROOT WEB_ROOT SECRET_FILE LOOPBACK_ADDR [WORKER_CONFIG_FILE]\n       pharos-server-host bootstrap|bootstrap-local NEW_ROOT SECRET_FILE PASSWORD_FILE EMAIL NAME ORG_NAME ORG_SLUG\n       pharos-server-host migrate-pg-identity-v2 PRIVATE_CONFIG_FILE --old-writers-stopped\n       pharos-server-host migrate-pg-business-v9 DATA_ROOT PRIVATE_CONFIG_FILE --old-writers-stopped\n       pharos-server-host init-pg PRIVATE_CONFIG_FILE\n       pharos-server-host init-pg-component PRIVATE_CONFIG_FILE business|agents|superagent|human|nodes|projects|directory|generic-human|generic-agent\n       pharos-server-host migrate-sqlite-identity PRIVATE_CONFIG_FILE SQLITE_IDENTITY --old-writers-stopped\n       pharos-server-host migrate-sqlite-tenant PRIVATE_CONFIG_FILE SQLITE_ROOT --old-writers-stopped\n       pharos-server-host migrate-sqlite-collaboration PRIVATE_CONFIG_FILE SQLITE_ROOT --old-writers-stopped\n       pharos-server-host migrate-superagent-v4 PRIVATE_CONFIG_FILE --old-writers-stopped\n       pharos-server-host provision-sa-agent PRIVATE_CONFIG_FILE TENANT CHANNEL MODEL\n       pharos-server-host bootstrap-pg|bootstrap-pg-local SECRET_FILE PASSWORD_FILE EMAIL NAME ORG_NAME ORG_SLUG PRIVATE_PG_CONFIG_FILE\n       pharos-server-host serve-pg|serve-pg-local WEB_ROOT SECRET_FILE LOOPBACK_ADDR PRIVATE_PG_CONFIG_FILE [WORKER_CONFIG_FILE]\n       pharos-server-host restore-local-invitation-backup identity-v2|invitations-v1 BACKUP NEW_OUTPUT\n       pharos-server-host migrate-node-store DATA_ROOT NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host migrate-projects|migrate-collaboration-v3|migrate-collaboration-v4|migrate-collaboration-v5 DATA_ROOT TENANT_ID NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host migrate-coordinator DATA_ROOT TENANT_ID NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host migrate-feedback DATA_ROOT TENANT_ID NEW_BACKUP_FILE PRIVATE_CLASSIFICATIONS_JSON --old-binaries-stopped\n       pharos-server-host migrate-feedback-v2 DATA_ROOT TENANT_ID NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host migrate-native-human-v2 DATA_ROOT TENANT_ID NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host init-invitations DATA_ROOT\n       pharos-server-host init-collaboration|init-agent-registry|init-feedback DATA_ROOT TENANT_ID\n       pharos-server-host init-native-human|init-coordinator|init-directory|init-product-feedback DATA_ROOT TENANT_ID --old-binaries-stopped"
+        "usage: pharos-server-host serve|serve-local DATA_ROOT WEB_ROOT SECRET_FILE LOOPBACK_ADDR [WORKER_CONFIG_FILE]\n       pharos-server-host bootstrap|bootstrap-local NEW_ROOT SECRET_FILE PASSWORD_FILE EMAIL NAME ORG_NAME ORG_SLUG\n       pharos-server-host migrate-pg-identity-v2 PRIVATE_CONFIG_FILE --old-writers-stopped\n       pharos-server-host migrate-pg-business-v9 DATA_ROOT PRIVATE_CONFIG_FILE --old-writers-stopped\n       pharos-server-host init-pg PRIVATE_CONFIG_FILE\n       pharos-server-host init-pg-component PRIVATE_CONFIG_FILE business|agents|superagent|human|nodes|projects|directory|generic-human|generic-agent\n       pharos-server-host migrate-sqlite-identity PRIVATE_CONFIG_FILE SQLITE_IDENTITY --old-writers-stopped\n       pharos-server-host migrate-sqlite-tenant PRIVATE_CONFIG_FILE SQLITE_ROOT --old-writers-stopped\n       pharos-server-host migrate-sqlite-collaboration PRIVATE_CONFIG_FILE SQLITE_ROOT --old-writers-stopped\n       pharos-server-host migrate-superagent-v4 PRIVATE_CONFIG_FILE --old-writers-stopped\n       pharos-server-host provision-sa-agent PRIVATE_CONFIG_FILE TENANT CHANNEL MODEL [--token-file PATH]\n       pharos-server-host bootstrap-pg|bootstrap-pg-local SECRET_FILE PASSWORD_FILE EMAIL NAME ORG_NAME ORG_SLUG PRIVATE_PG_CONFIG_FILE\n       pharos-server-host serve-pg|serve-pg-local WEB_ROOT SECRET_FILE LOOPBACK_ADDR PRIVATE_PG_CONFIG_FILE [WORKER_CONFIG_FILE]\n       pharos-server-host restore-local-invitation-backup identity-v2|invitations-v1 BACKUP NEW_OUTPUT\n       pharos-server-host migrate-node-store DATA_ROOT NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host migrate-projects|migrate-collaboration-v3|migrate-collaboration-v4|migrate-collaboration-v5 DATA_ROOT TENANT_ID NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host migrate-coordinator DATA_ROOT TENANT_ID NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host migrate-feedback DATA_ROOT TENANT_ID NEW_BACKUP_FILE PRIVATE_CLASSIFICATIONS_JSON --old-binaries-stopped\n       pharos-server-host migrate-feedback-v2 DATA_ROOT TENANT_ID NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host migrate-native-human-v2 DATA_ROOT TENANT_ID NEW_BACKUP_FILE --old-binaries-stopped\n       pharos-server-host init-invitations DATA_ROOT\n       pharos-server-host init-collaboration|init-agent-registry|init-feedback DATA_ROOT TENANT_ID\n       pharos-server-host init-native-human|init-coordinator|init-directory|init-product-feedback DATA_ROOT TENANT_ID --old-binaries-stopped"
     );
     std::process::exit(2)
 }
@@ -38,6 +38,17 @@ fn read_private(path: &Path, minimum: usize) -> Result<String, Box<dyn std::erro
         return Err("invalid private credential file".into());
     }
     Ok(secret.to_owned())
+}
+
+fn create_token_file(path:&Path)->Result<std::fs::File,Box<dyn std::error::Error>>{
+    use std::os::unix::fs::{MetadataExt,OpenOptionsExt,PermissionsExt};
+    if !path.is_absolute(){return Err("token file path must be absolute".into())}
+    let file=std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(path)?;
+    let m=file.metadata()?;
+    if !m.file_type().is_file()||m.permissions().mode()&0o077!=0||m.uid()!=unsafe{libc::geteuid()}{
+        return Err("token file must be a new owned private regular file".into())
+    }
+    Ok(file)
 }
 
 fn read_classifications(
@@ -309,16 +320,42 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let tenant = argument(&mut args).into_string().map_err(|_| "invalid tenant")?;
             let channel = argument(&mut args).into_string().map_err(|_| "invalid channel")?;
             let model = argument(&mut args).into_string().map_err(|_| "invalid model")?;
-            if args.next().is_some() { usage(); }
+            let token_file = match args.next() {
+                None => None,
+                Some(flag) if flag == "--token-file" => {
+                    let path = PathBuf::from(argument(&mut args));
+                    if args.next().is_some() { usage(); }
+                    Some(path)
+                }
+                Some(_) => usage(),
+            };
+            let mut token_output = match token_file.as_ref() {
+                Some(path) => Some(create_token_file(path)?),
+                None => None,
+            };
             let private = read_private(&config, 2)?;
             let config: serde_json::Value = serde_json::from_str(&private).map_err(|_| "invalid private configuration")?;
             let app = config.get("app_url").and_then(|v| v.as_str()).ok_or("invalid private configuration")?;
             let identity = pharos_server::identity::PgIdentityStore::open(app).await
                 .map_err(|_| "PostgreSQL identity unavailable")?;
             let tenant = pharos_server::TenantId::parse(&tenant).map_err(|_| "invalid tenant")?;
-            let (agent, token) = pharos_server::business::provision_superagent_agent(&identity, &tenant, &channel, &model, 86400).await
-                .map_err(|_| "Super Agent provisioning rejected")?;
-            println!("{}", serde_json::json!({"agent":agent,"tokenPrefix":"pha1_","tokenLength":token.len()}));
+            let provisioned = pharos_server::business::provision_superagent_agent(&identity, &tenant, &channel, &model, 86400).await;
+            let (agent, token) = match provisioned {
+                Ok(value) => value,
+                Err(_) => {
+                    if let Some(path) = token_file.as_ref() { let _ = std::fs::remove_file(path); }
+                    return Err("Super Agent provisioning rejected".into());
+                }
+            };
+            if let Some(mut file) = token_output.take() {
+                use std::io::Write;
+                if file.write_all(token.as_bytes()).and_then(|_| file.sync_all()).is_err() {
+                    drop(file);
+                    if let Some(path) = token_file.as_ref() { let _ = std::fs::remove_file(path); }
+                    return Err("Super Agent token file could not be written; revoke the agent before retrying".into());
+                }
+            }
+            println!("{}", serde_json::json!({"agent":agent,"tokenPrefix":"pha1_","tokenLength":token.len(),"tokenFile":token_file.as_ref().map(|p| p.display().to_string())}));
         }
         Some("migrate-pg-identity-v2") => {
             let config = PathBuf::from(argument(&mut args));
