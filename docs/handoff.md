@@ -28,6 +28,7 @@ summary: 2026-12-10：M1–M3 前三步已在测试服实测通过；M4 已在�
 
 ## 下一步（PG 车道）
 
+- **2026-12-10 端点盘点（测试服，登录态）**：health/ready/me/tenants/channels/threads/频道消息/线程消息/members/tasks/人机请求/agents/projects/nodes/sessions 共 15 项全部 200；`/superagents/settings` 与 `/webhooks` 仍是 404（未实现）。证据 `internal/evidence/2026-12-10_pg-provision/pg-host-endpoint-sweep.json`。
 - **M4 切前清单**：agents 重登记 + 频道重挂；grants/attempts/reviews/outbox/receipt 重建；SA/webhook/连接器/模型密钥四项取舍；然后停旧 writers → 切流量 → 保留 SQLite 回滚。
 - **切换硬缺口（未完成）**：PG Host 已挂载身份/租户/频道/线程/消息/成员/任务/人机请求/agent 注册/projects 与 SPA；directory 已在测试服验证（`/nodes`、`/sessions` 200）；仍缺 sessions、settings、webhooks、connections、model keys 与 Super Agent 运行面。完整步骤与回滚见 [PG 切换 Runbook](deployment/pg-switch-runbook.md)。
 - `serve-pg` 现在也服务 SPA（参数为 `WEB_ROOT SECRET LOOPBACK_ADDR PRIVATE_PG_CONFIG`；Web 目录在镜像内 `/opt/pharos/web`）；`/api` 未命中仍是 JSON 404。测试服已按新签名部署，`/` 与 `/ready` 均 200。
