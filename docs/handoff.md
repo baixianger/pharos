@@ -1,5 +1,5 @@
 ---
-summary: 2026-12-10 收尾：PG Host 已跑通真实模型回合（direct run completed + assistant 文本），并新增 model keys 存储、coordinator human 与 direct 恢复；下一步是 worker 的租户 key 路径、Node 投递、webhooks/connections 与会话绑定，最后切换。
+summary: 2026-12-10 收尾：PG Host 的 Super Agent 表面（direct/run/inbox/settings/note/coordinator human）已全部跑通真实回合，model keys 与 worker 也已在测试服验证；下一步是 worker 租户 key 路径、Node 投递、webhooks/connections 与会话绑定，最后切换。
 ---
 
 # Handoff — 2026-12-10（PG Host 车道，第二轮）
@@ -30,10 +30,11 @@ summary: 2026-12-10 收尾：PG Host 已跑通真实模型回合（direct run co
 14. assistant 显示修正：`model_turns.assistant` 是 rig envelope，读取时只提取可见文本，不再把 JSON 直接展示给 owner。
 15. coordinator human 端到端：direct run 调 `request_human_input` → run `waiting` → owner 列表/view/decide → run `completed`，助手回复 “Yes — the PG coordinator probe is approved.”。DB 里 request `decided/revision 2`、decision + outbox 两条事件齐全。证据 `pg-coordinator-human-live.json`、`pg-coordinator-human-e2e.txt`。
 16. direct 固定工具：`create_thread` 实测 `terminal`、`run_thread` 绑定新线程、business thread open；`request_human_input` 同样通过。修复点有两个：`authorize_persisted_run()` 的对 source 拒绝改为 `authorize_checked_run()`（`4e5b270b`），以及 `direct_consent` 的版本键必须是 `version`（`94de19bf`）。
+17. 频道 memory：PG profile 可选开启 `remember`/`recall`，落 v4 `memory` 表；实测 remember→“done”、recall→“teal”，memory 行 `deploy_color|teal`、两个工具 terminal。`memory_tools` 进入 profile digest，开启后需重签订阅；新增固定工具要同步 advance 白名单（`5a62ae92`）。证据 `pg-memory-live.json`、`pg-memory-tools.txt`。
 
 ## 下一步（按序）
 
-1. **SA 运行面（剩余）**：note/memory 工具（`memory` 表已有授权，但入口是模型工具，会牵动 `CHANNEL_TOOL_POLICY_VERSION` 与两条路径的测试）；PG worker 循环（`worker::pg_run_ready_once` 尚未在 `pg_host` 启动，direct run 会停在 `ready`/`accepted`）。另需决定 `dispatch_task`：PG `source_consent` CHECK 不含它，Web 客户端会发，当前返回 400——前端收窄还是走 v5 迁移。设计与表映射见 `internal/design/2026-12-10_pg-sa-surface.md`。
+1. **SA 运行面（已完成）**：direct/run/inbox/settings/note/memory/coordinator human 均已实测；worker 已消费 run 并返回 assistant 文本。剩余是 worker 按租户 key 取密钥（当前用 host 级文件 key）与 `dispatch_task` consent 的取舍。设计与表映射见 `internal/design/2026-12-10_pg-sa-surface.md`。
 2. ~~解 `pg_coordinator_human`~~：已完成（2026-12-10）。`pharos_human` 组件已测量并初始化，列表读取实测 200；view/decide 要等 worker 产生真实的 coordinator 请求后再验证。
 3. **worker/Node 投递（SA 侧已跑通）**：真实模型回合已验证；剩下的是 worker 按租户 key（`mk_…`）取密钥的路径，以及 Node 投递/任务闭环。
 4. **webhooks / connections**：schema + 加密（host secret 派生）+ 投递/刷新；model keys 的存储与 HTTP 已完成，只差 worker tenant-key 解析。

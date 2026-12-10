@@ -139,6 +139,13 @@ sudo docker compose --env-file /dev/null \
 - 实测（2026-12-10，测试服）：创建 201、列表 200、usage 200（free/2026-12）、providers 200、缺 Origin 403、非法 provider 400、agent bearer 401；DB 里 nonce 12 字节、ciphertext 38 字节且不等于明文；撤销 204 后 ciphertext 长度 0、revoked=true。证据 `pg-model-keys-vps.json`、`pg-model-keys-delete.json`。
 - 边界：worker 目前仍用 host 级文件密钥 `/run/sa/opencode-key`，还没有按租户 key 取密钥；tenant-key 的 worker 路径是后续步骤。
 
+## 频道 memory 工具（M3 第十一步）
+
+- PG profile 可选开启 `remember` / `recall` 两个模型工具（`ModelConfig.memory_tools`），落在 v4 的 `memory` 表；SQLite 路径的工具契约不变。
+- `remember` 按 `(tenant,channel,key)` upsert，`updated_by` 记 agent；`recall` 读同频道的值，缺失返回 null。两者都是固定工具，走 parse → advance 白名单 → execute 的完整链路。
+- 实测（2026-12-10，测试服）：第一轮 `remember deploy_color=teal` → run completed、助手 “done”；第二轮 `recall deploy_color` → 助手 “teal”；`memory` 行 `deploy_color|teal|75a56833…`，两个 `model_tools` 均 `terminal`。证据 `pg-memory-live.json`、`pg-memory-tools.txt`。
+- 注意：开启 `memory_tools` 会改变 profile digest，必须重新签发订阅；新增工具时 advance 白名单也要同步（见 `internal/pitfalls/2026-12-10_fixed-tool-triple-wiring.md`）。
+
 ## PG worker 循环（M3 第九步）
 
 - `serve-pg` 为每个 worker binding 启动一个循环：先解析 `agentSecret` 与 `modelSecret`，两者都可用才打开 `PgSuperAgentService` 并调用 `pg_run_ready_once`；任一缺失只记录一次状态、不取 run，避免把频道锁在 `active_run`。任务进入 Host 生命周期，随 `worker_cancelled` 退出并被 drain。

@@ -23,6 +23,7 @@ summary: PG Host 的切换就绪清单（2026-12-10）：身份/租户/频道/�
 | Super Agent 直接对话发送/读取（direct run + source_intent/consent） | `pg-superagent-direct-vps.json`、`pg-superagent-direct-db.txt` |
 | Coordinator human 创建/view/decide 端到端（direct run） | `pg-coordinator-human-live.json`、`pg-coordinator-human-e2e.txt` |
 | direct run 的固定工具（create_thread 实测；request_human_input 实测） | `pg-coordinator-human-e2e.txt` |
+| 频道 memory 工具（remember/recall 落 v4 memory） | `pg-memory-live.json`、`pg-memory-tools.txt` |
 | Super Agent 清单/单频道读取（availability 诚实为 unknown） | `pg-superagent-list-vps.json` |
 | Worker 前置：agent token 私有文件交付（摘要与 DB 一致） | `pg-superagent-token-delivery.txt` |
 | Worker 循环启动 + 凭据缺失时 fail-closed（不消费 run） | `pg-worker-loop-failclosed.txt` |
@@ -36,7 +37,7 @@ summary: PG Host 的切换就绪清单（2026-12-10）：身份/租户/频道/�
 
 | 缺什么 | 需要什么 | 粗估 |
 | --- | --- | --- |
-| Super Agent 运行面：note/tool 与 tenant-key worker 路径 | 订阅、settings、direct、coordinator human、worker 消费与 model keys 存储已就绪；仍需 note/memory 工具、worker 按租户 key 取密钥，以及 dispatch_task consent 的取舍 | 数周 |
+| Super Agent 运行面：tenant-key worker 路径与 dispatch_task | 订阅、settings、direct、run/inbox、note/memory、coordinator human、worker 消费与 model keys 存储已就绪；仍需 worker 按租户 key 取密钥，以及 dispatch_task consent 的取舍 | 数周 |
 | webhooks（4 订阅、8 事件、23 审计） | `pharos_webhooks` schema（含加密密钥派生）+ 投递 worker | 数天–1 周 |
 | connections（4 条） | 连接器 store + token 加密 + 刷新/撤销 | 数天 |
 | model keys（1 条 + 用量） | 租户密钥 store + worker tenant-key 路径 | 数天 |
