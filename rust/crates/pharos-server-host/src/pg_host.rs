@@ -83,6 +83,11 @@ pub async fn router(
         .await
         .map_err(|_| "PostgreSQL business unavailable")?;
     let model_key = pharos_server::model_keys_store::ModelKeyEncryptionKey::derive_from_host_secret(&secret);
+    let model_keys = Arc::new(
+        pharos_server::model_keys_pg::PgModelKeysStore::open(&identity, model_key)
+            .await
+            .map_err(|_| "PostgreSQL model keys unavailable; initialize the model-keys component")?,
+    );
     let authority = PgSessionAuthority::new(crate::auth_config(secret, config), &identity)
         .await
         .map_err(|_| "PostgreSQL session authority unavailable")?;
@@ -106,7 +111,7 @@ pub async fn router(
                 .iter()
                 .map(|binding| (crate::worker::pg_profile_id(binding), binding.clone()))
                 .collect();
-            let profiles = Arc::new(crate::worker::pg_install_profiles(&entries, true)?);
+            let profiles = Arc::new(crate::worker::pg_install_profiles(&entries, true, true)?);
             config
                 .model_profiles
                 .set(profiles.clone())
@@ -127,6 +132,7 @@ pub async fn router(
                 profile_id,
                 profiles.clone(),
                 config.model_supervisor.clone(),
+                model_keys.clone(),
                 config.worker_cancelled.clone(),
                 worker_config.poll_seconds,
             ));
@@ -215,11 +221,6 @@ pub async fn router(
         )
         .await
         .map_err(|_| "PostgreSQL Super Agent inventory unavailable")?;
-    let model_keys = Arc::new(
-        pharos_server::model_keys_pg::PgModelKeysStore::open(&identity, model_key)
-            .await
-            .map_err(|_| "PostgreSQL model keys unavailable; initialize the model-keys component")?,
-    );
     #[cfg(feature = "worker")]
     let model_providers: Vec<pharos_server_http::pg_model_keys_manage::ProviderView> =
         crate::worker::MODEL_PROVIDERS
@@ -234,7 +235,7 @@ pub async fn router(
     let model_keys_router =
         pharos_server_http::pg_model_keys_manage::postgres_model_keys_router(
             authority.clone(),
-            model_keys,
+            model_keys.clone(),
             origins.clone(),
             model_providers,
         )

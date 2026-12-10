@@ -4864,6 +4864,7 @@ pub(crate) async fn pg_run_ready_once(
     profile_id: &str,
     cancelled: Arc<std::sync::atomic::AtomicBool>,
     supervisor: &pharos_server::business::ModelSupervisor,
+    credential: Option<&str>,
 ) -> Result<(), pharos_server::business::PgSuperAgentError> {
     use pharos_server::business::PgToolDispatch;
     let profile=profiles.get(profile_id).ok_or(pharos_server::business::PgSuperAgentError::Denied)?;
@@ -4877,7 +4878,7 @@ pub(crate) async fn pg_run_ready_once(
                 let _ = service.settle_next(&lease).await?;
             }
             PgToolDispatch::None => {
-                service.run_turn(&lease, supervisor, &profile, cancelled.clone()).await?;
+                service.run_turn(&lease, supervisor, &profile, cancelled.clone(), credential).await?;
             }
         }
         return Ok(());
@@ -4885,7 +4886,7 @@ pub(crate) async fn pg_run_ready_once(
     for run in service.ready(20).await? {
         if cancelled.load(std::sync::atomic::Ordering::SeqCst) { break; }
         let lease = service.acquire(&run).await?;
-        service.run_turn(&lease, supervisor, &profile, cancelled.clone()).await?;
+        service.run_turn(&lease, supervisor, &profile, cancelled.clone(), credential).await?;
         // One active run per channel; subsequent ticks resume that exact run.
         break;
     }
@@ -4900,15 +4901,15 @@ pub(crate) fn pg_profile_id(binding:&WorkerBinding)->String {
 }
 /// Called only by Host bootstrap with its administrative worker bindings.
 #[allow(dead_code)]
-pub(crate) fn pg_install_profiles(bindings:&[(String,WorkerBinding)],memory_tools:bool)->Result<pharos_server::superagent::configured_model::HostModelProfiles,&'static str> {
+pub(crate) fn pg_install_profiles(bindings:&[(String,WorkerBinding)],memory_tools:bool,allow_tenant_keys:bool)->Result<pharos_server::superagent::configured_model::HostModelProfiles,&'static str> {
     use pharos_server::superagent::configured_model::{HostModelProfiles,ModelConfig};
     // Tenant model keys are wired into the SQLite worker path only; the
     // PostgreSQL profile path has no per-turn store lookup yet.
-    if bindings.iter().any(|(_,b)| matches!(b.model_secret, SecretRef::TenantKey{..})) {
+    if !allow_tenant_keys && bindings.iter().any(|(_,b)| matches!(b.model_secret, SecretRef::TenantKey{..})) {
         return Err("tenant model keys are not supported on this path");
     }
     let entries=bindings.iter().map(|(id,binding)|{
-        let (kind,reference)=match &binding.model_secret {SecretRef::Environment{name}=>("environment",name.clone()),SecretRef::File{path}=>("file",path.clone()),SecretRef::TenantKey{..}=>unreachable!("rejected above")};
+        let (kind,reference)=match &binding.model_secret {SecretRef::Environment{name}=>("environment",name.clone()),SecretRef::File{path}=>("file",path.clone()),SecretRef::TenantKey{key_id}=>("tenantKey",key_id.clone())};
         (id.clone(),ModelConfig{tenant:binding.tenant.clone(),model:binding.model.clone(),instructions:binding.instructions.clone(),budget_ms:binding.budget_ms,human_input_allow_members:binding.human_input_allow_members,human_input_max_wait_seconds:binding.human_input_max_wait_seconds,credential_ref_kind:kind.into(),credential_ref:reference,memory_tools})
     }).collect();
     HostModelProfiles::from_host_config(entries)
@@ -4947,14 +4948,15 @@ mod pg_profile_tests {
         ));
         let id = pg_profile_id(&base);
         assert_eq!(id, expected, "profile id covers the exact configured scope");
-        let profiles = pg_install_profiles(&[(id.clone(), base.clone())], false).expect("install");
+        let profiles = pg_install_profiles(&[(id.clone(), base.clone())], false, false).expect("install");
         assert!(profiles.get(&id).is_some());
         assert!(profiles.get("another-profile").is_none());
         let mut other = base.clone();
         other.channel = "channel-2".into();
         assert_ne!(pg_profile_id(&other), id, "channel is part of the scope");
         let tenant_key = binding("opencode-go", SecretRef::TenantKey { key_id: "mk_test".into() });
-        assert!(pg_install_profiles(&[(pg_profile_id(&tenant_key), tenant_key)], false).is_err());
+        assert!(pg_install_profiles(&[(pg_profile_id(&tenant_key), tenant_key.clone())], false, false).is_err());
+        assert!(pg_install_profiles(&[(pg_profile_id(&tenant_key), tenant_key)], false, true).is_ok());
     }
 }
 
@@ -4969,6 +4971,7 @@ pub(crate) async fn pg_worker_loop(
     profile_id: String,
     profiles: std::sync::Arc<pharos_server::superagent::configured_model::HostModelProfiles>,
     supervisor: std::sync::Arc<pharos_server::business::ModelSupervisor>,
+    model_keys: std::sync::Arc<pharos_server::model_keys_pg::PgModelKeysStore>,
     cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
     poll_seconds: u64,
 ) {
@@ -5005,16 +5008,35 @@ pub(crate) async fn pg_worker_loop(
             // Expiry needs only the agent proof; stale ready runs must not stay
             // claimable while the model credential is missing.
             let _ = service.expire_ready().await;
-            if binding.model_secret.resolve().is_err() {
-                "model credential unavailable"
-            } else {
-                match pg_run_ready_once(
+            let credential: Result<Option<zeroize::Zeroizing<String>>, &'static str> =
+                match &binding.model_secret {
+                    SecretRef::TenantKey { key_id } => {
+                        match model_keys.load_key(&binding.tenant, key_id).await {
+                            Ok((provider, key)) if provider == "opencode-go" => Ok(Some(
+                                zeroize::Zeroizing::new(key.expose().to_owned()),
+                            )),
+                            Ok(_) => Err("tenant key provider mismatch"),
+                            Err(_) => Err("tenant key unavailable"),
+                        }
+                    }
+                    _ => {
+                        if binding.model_secret.resolve().is_ok() {
+                            Ok(None)
+                        } else {
+                            Err("model credential unavailable")
+                        }
+                    }
+                };
+            match credential {
+                Err(state) => state,
+                Ok(credential) => match pg_run_ready_once(
                     service,
                     &binding,
                     &profiles,
                     &profile_id,
                     cancelled.clone(),
                     &supervisor,
+                    credential.as_ref().map(|value| value.as_str()),
                 )
                 .await
                 {
@@ -5032,7 +5054,7 @@ pub(crate) async fn pg_worker_loop(
                         }
                         "run tick failed"
                     }
-                }
+                },
             }
         } else {
             "idle"

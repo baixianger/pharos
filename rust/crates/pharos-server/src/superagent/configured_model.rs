@@ -32,6 +32,7 @@ pub struct ConfiguredModel {
     config: ModelConfig,
     digest: String,
     cancelled: Arc<AtomicBool>,
+    credential_override: Option<zeroize::Zeroizing<String>>,
     session: Option<String>,
     last_usage: Option<super::ModelUsage>,
     approved_skills: Vec<String>,
@@ -76,6 +77,17 @@ impl InstalledModel {
     ) -> Result<ConfiguredModel, &'static str> {
         ConfiguredModel::new(self.config.clone(), cancelled)
     }
+    pub(crate) fn create_with_credential(
+        &self,
+        cancelled: Arc<AtomicBool>,
+        credential: Option<&str>,
+    ) -> Result<ConfiguredModel, &'static str> {
+        let model = ConfiguredModel::new(self.config.clone(), cancelled)?;
+        match credential {
+            Some(secret) => model.with_credential(secret).map_err(|_| "invalid credential"),
+            None => Ok(model),
+        }
+    }
     pub(crate) fn digest(&self) -> Result<String, &'static str> {
         Ok(self
             .create(Arc::new(AtomicBool::new(false)))?
@@ -95,7 +107,7 @@ impl ConfiguredModel {
             || config.model.is_empty()
             || config.instructions.is_empty()
             || !(1..=3_600_000).contains(&config.budget_ms)
-            || !matches!(config.credential_ref_kind.as_str(), "environment" | "file")
+            || !matches!(config.credential_ref_kind.as_str(), "environment" | "file" | "tenantKey")
             || config.credential_ref.is_empty()
             || config.credential_ref.len() > 4096
             || config.credential_ref.chars().any(char::is_control)
@@ -107,13 +119,15 @@ impl ConfiguredModel {
                         .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')))
             || (config.credential_ref_kind == "file"
                 && !std::path::Path::new(&config.credential_ref).is_absolute())
+            || (config.credential_ref_kind == "tenantKey"
+                && (config.credential_ref.len() > 256 || !config.credential_ref.starts_with("mk_")))
         {
             return Err("invalid model configuration");
         }
-        let credential = if config.credential_ref_kind == "environment" {
-            serde_json::json!({"kind":"environment","name":config.credential_ref})
-        } else {
-            serde_json::json!({"kind":"file","path":config.credential_ref})
+        let credential = match config.credential_ref_kind.as_str() {
+            "environment" => serde_json::json!({"kind":"environment","name":config.credential_ref}),
+            "tenantKey" => serde_json::json!({"kind":"tenantKey","keyId":config.credential_ref}),
+            _ => serde_json::json!({"kind":"file","path":config.credential_ref}),
         };
         let value=serde_json::json!({"version":1,"provider":"opencode-go","endpoint":"https://opencode.ai/inference/go/openai/v1","model":config.model,"instructions":config.instructions,"tools":CHANNEL_TOOL_POLICY_VERSION,"memoryTools":config.memory_tools,"humanInputAllowMembers":config.human_input_allow_members,"humanInputMaxWaitSeconds":config.human_input_max_wait_seconds,"credentialRef":credential,"budgetMs":config.budget_ms}).to_string();
         let digest = hex::encode(Sha256::digest(value.as_bytes()));
@@ -121,11 +135,21 @@ impl ConfiguredModel {
             config,
             digest,
             cancelled,
+            credential_override: None,
             session: None,
             last_usage: None,
             approved_skills: Vec::new(),
             summary_mode: false,
         })
+    }
+    /// The worker may resolve a tenant key asynchronously before a turn; the
+    /// decrypted value is owned here and never logged.
+    pub(crate) fn with_credential(mut self, secret: &str) -> Result<Self, String> {
+        if secret.is_empty() || secret.len() > 8192 || secret.contains(['\r', '\n', '\0']) {
+            return Err("invalid credential".into());
+        }
+        self.credential_override = Some(zeroize::Zeroizing::new(secret.to_owned()));
+        Ok(self)
     }
     pub(crate) fn matches_issuer(&self, tenant: &str, model_ref: &str, budget_ms: i64) -> bool {
         self.config.tenant == tenant
@@ -136,6 +160,12 @@ impl ConfiguredModel {
         &self.digest
     }
     fn resolve_credential(&self) -> Result<String, String> {
+        if let Some(secret) = self.credential_override.as_ref() {
+            return Ok(secret.to_string());
+        }
+        if self.config.credential_ref_kind == "tenantKey" {
+            return Err("tenant key was not resolved for this turn".into());
+        }
         use std::io::Read;
         use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
         let value = if self.config.credential_ref_kind == "environment" {

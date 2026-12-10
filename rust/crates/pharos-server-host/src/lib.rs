@@ -579,7 +579,7 @@ async fn router_inner(
             .filter(|binding| postgres || !matches!(binding.model_secret, worker::SecretRef::TenantKey { .. }))
             .map(|binding| (worker::pg_profile_id(binding), binding.clone()))
             .collect();
-        let profiles = Arc::new(worker::pg_install_profiles(&entries, false)?);
+        let profiles = Arc::new(worker::pg_install_profiles(&entries, false, false)?);
         config.model_profiles.set(profiles).map_err(|_| "worker profiles already installed")?;
     }
     let selected_backend = match config.postgres_url.as_ref() {

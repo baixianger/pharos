@@ -147,9 +147,10 @@ impl PgSuperAgentService {
         supervisor: &ModelSupervisor,
         profile: &InstalledModel,
         cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        credential: Option<&str>,
     ) -> Result<(), PgSuperAgentError> {
         let model = profile
-            .create(cancelled)
+            .create_with_credential(cancelled, credential)
             .map_err(|_| PgSuperAgentError::Invalid)?;
         let model_digest = model.digest().to_owned();
         self.authority

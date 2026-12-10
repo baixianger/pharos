@@ -186,6 +186,7 @@ impl SyntheticOwnerFixture {
                     human_input_max_wait_seconds: 60,
                     credential_ref_kind: "environment".into(),
                     credential_ref: "SYNTHETIC_MODEL_KEY".into(),
+                    memory_tools: false,
                 },
             )])
             .map_err(|_| "fixture unavailable")?,
