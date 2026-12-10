@@ -118,6 +118,44 @@ pub(crate) mod measured_pg;
 /// Never accepts DDL or an arbitrary component name.
 #[derive(Clone, Copy)]
 pub enum MeasuredComponent { Business, Agents, SuperAgent }
+/// Offline provisioning of a Super Agent identity: one credential and one
+/// channel binding in pharos_agents, owned by the tenant's owner member.
+/// The returned token is shown once and never stored in clear text.
+pub async fn provision_superagent_agent(checked:&crate::identity::PgIdentityStore,tenant:&crate::TenantId,channel:&str,model:&str,ttl_seconds:i64)->Result<(String,zeroize::Zeroizing<String>),BusinessError>{
+    use rand::RngCore;
+    use sha2::Digest;
+    use crate::tenant_access::MembershipAuthority;
+    if channel.is_empty()||channel.len()>256||model.is_empty()||model.len()>256||!(60..=90*86400).contains(&ttl_seconds){return Err(BusinessError::Invalid)}
+    let control=crate::control::PgControlStore::open(checked).await.map_err(|_|BusinessError::Unavailable)?;
+    let mapping=control.list_reservations(&tenant_owner_principal(checked,tenant).await?,None,64).await.map_err(|_|BusinessError::Unavailable)?;
+    let org=mapping.mappings.iter().find(|m|&m.tenant_id==tenant).map(|m|m.organization_id.clone()).ok_or(BusinessError::Denied)?;
+    let owner=tenant_owner_principal(checked,tenant).await?;
+    let membership=crate::identity::IdentityMembership::new(&checked.clone().into()).membership_id(&owner,&org).await.map_err(|_|BusinessError::Unavailable)?.ok_or(BusinessError::Denied)?;
+    let agent=uuid::Uuid::new_v4().to_string();
+    let mut random=zeroize::Zeroizing::new([0u8;32]);rand::rngs::OsRng.fill_bytes(random.as_mut());
+    let token=zeroize::Zeroizing::new(format!("pha1_{}",hex::encode(random.as_ref())));
+    let digest=sha2::Sha256::digest(token.as_bytes()).to_vec();
+    let db=checked.database();
+    use better_auth::seaorm::sea_orm::{ConnectionTrait,TransactionTrait};
+    let tx=db.begin().await.map_err(|_|BusinessError::Unavailable)?;
+    let outcome:Result<(),BusinessError>=async {
+        let sql1="INSERT INTO pharos_agents.credentials(tenant_id,agent_id,principal_id,membership_id,digest,expires_at) VALUES($1,$2,$3,$4,$5,clock_timestamp()+($6::bigint * interval '1 second'))";
+        tx.execute_raw(better_auth::seaorm::sea_orm::Statement::from_sql_and_values(better_auth::seaorm::sea_orm::DbBackend::Postgres,sql1,vec![tenant.as_str().into(),agent.clone().into(),owner.into(),membership.into(),digest.into(),ttl_seconds.into()])).await.map_err(|_|BusinessError::Unavailable)?;
+        let sql2="INSERT INTO pharos_agents.bindings(tenant_id,agent_id,channel_id,model_ref,config_revision) VALUES($1,$2,$3,$4,1)";
+        tx.execute_raw(better_auth::seaorm::sea_orm::Statement::from_sql_and_values(better_auth::seaorm::sea_orm::DbBackend::Postgres,sql2,vec![tenant.as_str().into(),agent.clone().into(),channel.into(),model.into()])).await.map_err(|_|BusinessError::Unavailable)?;
+        Ok(())
+    }.await;
+    match outcome {
+        Ok(())=>{tx.commit().await.map_err(|_|BusinessError::UnknownCommit)?;Ok((agent,token))}
+        Err(e)=>{let _=tx.rollback().await;Err(e)}
+    }
+}
+async fn tenant_owner_principal(checked:&crate::identity::PgIdentityStore,tenant:&crate::TenantId)->Result<String,BusinessError>{
+    use better_auth::seaorm::sea_orm::{ConnectionTrait,DbBackend,Statement};
+    let sql=format!("SELECT m.\"userId\" AS principal FROM pharos_identity.member m JOIN pharos_control.tenant_mappings t ON m.\"organizationId\"=t.organization_id WHERE t.tenant_id=$1 AND m.role='owner' ORDER BY m.id LIMIT 1");
+    let row=checked.database().query_one_raw(Statement::from_sql_and_values(DbBackend::Postgres,sql,vec![tenant.as_str().into()])).await.map_err(|_|BusinessError::Unavailable)?.ok_or(BusinessError::Denied)?;
+    row.try_get("","principal").map_err(|_|BusinessError::Unavailable)
+}
 /// Presence readiness for every mounted capability. This proves the store
 /// exists and is reachable, not that its catalog matches; the per-request
 /// validators still run on use.
