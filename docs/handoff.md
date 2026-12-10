@@ -1,45 +1,57 @@
 ---
-summary: 2026-12-10 收尾：PG Host 的协作面、projects/directory、迁移工具与 superagent v4 均已在测试服验证；剩余为 SA 运行面、worker、webhooks/connections/model keys 与会话绑定，随后才是切换。
+summary: 2026-12-10 收尾：PG Host 已挂 Super Agent 订阅签发并在测试服实测（issue 204 / 重复 409 / 撤销 204 幂等）；下一步是 SA 读写面与 coordinator human 门禁，随后 worker/Node、webhooks/connections/model keys、会话绑定，最后切换。
 ---
 
-# Handoff — 2026-12-10（PG Host 车道）
+# Handoff — 2026-12-10（PG Host 车道，第二轮）
 
 ## 位置
 
-- `origin/main` = `299df455`。产品 Server 镜像 `sha-5d86bef5e6b6`（SQLite），`/ready` 200，**未切换**。
-- PG：容器 `pharos-pg`（`postgres:18.7`，回环）；库 `pharos` 已有 identity/control/business/agents/superagent(v4)/nodes/projects/directory/generic-human/generic-agent。
-- PG Host：容器 `pharos-server-pg-host-1`（镜像 `3241db28…`），只监听 `127.0.0.1:18792`，`/ready` 200；`serve-pg` 现在同时服务 SPA。
-- 备份：`/srv/pharos/pg/backups/sa-v3-20261210.dump`（superagent v3 升级前）。
-- 就绪清单：`docs/deployment/pg-switch-readiness.md`；切换步骤：`docs/deployment/pg-switch-runbook.md`；PG 实例运维：`docs/deployment/pg-test-server.md`。
+- `origin/main` 含本轮提交；测试服 `pharos-server-pg-host-1` 镜像 `sha256:36254f21d81a…`（由 `0f614654b500` 构建，含 `b55e25f5` 的严格 `/ready`），命令第五个参数为 `/run/pharos/worker.json`，只监听 `127.0.0.1:18792`，`/ready` 200。
+- `pharos-pg`（postgres:18.7）与产品 SQLite stack 未动，产品仍由 SQLite 服务。
+- 工作分支 `fix/tui-review-execution-20261207`，其 HEAD 与 `origin/main` 同源；提交后用 `git push origin HEAD:main` 触发 Server Image 构建。
+- 备份 `/srv/pharos/pg/backups/sa-v3-20261210.dump`；清单 `docs/deployment/pg-switch-readiness.md`；runbook `docs/deployment/pg-switch-runbook.md`；PG 运维 `docs/deployment/pg-test-server.md`。
+- 证据 `internal/evidence/2026-12-10_pg-provision/`：新增 `pg-superagent-owner-vps.json`、`pg-superagent-subscription-db.txt`、`pg-host-owner-deploy.txt`。
 
-## 已在测试服验证（真 PG 18.7 + 实际请求）
+## 本轮完成并实测
 
-身份/登录、tenants、channels、threads、频道与线程消息、members（含 agent 成员）、tasks、人机请求、agents 注册/撤销、agent 发言（移出/撤销即 403）、projects、directory（nodes/sessions）、SPA 与 API 404 分离、八 store `/ready`（含 superagent）。证据在 `internal/evidence/2026-12-10_pg-provision/`。
-
-迁移（离线）：`migrate-sqlite-identity` → `migrate-sqlite-tenant` → `migrate-sqlite-collaboration`（频道/成员/线程/消息/任务）；测试服真实数据演练 4 频道/20 线程/30 消息/15 任务逐项一致。
-
-superagent：v4 schema（memory/run_plan/user_setting）catalog 已测量（19 表/154 列/90 约束/28 索引，safe=true）；`migrate-superagent-v4` 已在手工 v3 库验证并**在测试服执行成功**（manifest 4、19 表）。
-
-## 本轮新增
-
-- `provision-sa-agent PRIVATE_CONFIG TENANT CHANNEL MODEL`：在 `pharos_agents` 建一条凭证（32 字节 token 哈希、一次性 `pha1_`）与一条 active binding（owner 成员、revision 1）。**已部署并在测试服执行**（镜像 `76d3a45b…`）：agent `3e19342f…`、owner `o1FVbQuS…`、频道 `e5a1d384…`、`test-model`、revision 1、active。
+1. 部署 `b55e25f5`：`/ready` 把 `pharos_superagent.manifest` 纳入严格检查。
+2. `serve-pg` 接受与 `serve` 相同的可选第五参数 `WORKER_CONFIG_FILE`：bindings 经 `worker::pg_install_profiles` 成为 Host profiles，并挂载 `pg_superagent_owner` 的订阅 `PUT/DELETE`。无配置时表面不挂载（API 404），日志 `superagent owner disabled: worker configuration missing`；有配置时 `superagent owner profiles enabled`。
+3. 测试服 worker 配置 `/srv/pharos/pg/config/worker.json`（0400、uid 10001）绑定 agent `a4ac49c9-87b4-467d-b5c7-1689a8318946`（`provision-sa-agent … opencode-go`），profile `af5159e5…`。
+4. 实测（`https://pgtest.constpi.com` origin、真实 PG18.7）：登录 200；PUT 204；重复 PUT 409 `conflict`；未知 profile 403；缺 Origin 403；`Bearer pha1_` 401；DELETE 204；重复 DELETE 204（幂等）。DB 行 `state=revoked`、`model_ref=opencode-go`、`max_steps=3`、`max_tools=1`、`budget_ms=60000`、`config_revision=1`。
 
 ## 下一步（按序）
 
-1. 部署新镜像，在测试服 `provision-sa-agent` 建一个 SA 身份。
-2. `serve-pg` 加载 SA profiles（`worker::pg_install_profiles`），挂载 `pg_superagent_owner`；验证第一条订阅 issue/revoke。
-3. SA 读写面：direct/note/settings 落到 v4 表；`pg_coordinator_human` 目前仍被硬门禁挡住。
-4. worker/Node 投递（PG worker 挂载、任务闭环、grant/attempt/review 迁移）。
-5. webhooks / connections / model keys：schema + 加密 + 投递/刷新/用量。
-6. 会话绑定/恢复；最后按 runbook 切换（新空库重跑迁移 → agents 重登记 → 停旧 writers → 切流量 → 保留 SQLite 回滚）。
+1. **SA 读写面**：把 direct/direct_message/note/settings 的读写挂到 v4 表（`memory`/`run_plan`/`user_setting` 已建），再用 `PgSuperAgentService` 接 run/inbox；先读后写。
+2. **解 `pg_coordinator_human`**：`rust/crates/pharos-server/src/business/host_seam.rs` 的 `coordinator_human_catalog_measured()` 目前无条件返回 `MissingCapability`；需在真实 PG18.7 上测量 coordinator human catalog，补 schema/catalog/hash（参照 `generic_human` 的测量与 `measured_pg.rs`）。
+3. **worker/Node 投递**：PG worker 挂载、任务闭环、grant/attempt/review 迁移。
+4. **webhooks / connections / model keys**：schema + 加密（host secret 派生）+ 投递/刷新/用量。
+5. **会话绑定/恢复**。
+6. **切换**：按 runbook 新空库重跑迁移 → agents 重登记 → 停旧 writers → 切流量 → 保留 SQLite 回滚。
+
+## 重新部署
+
+```sh
+# 推送后由 .github/workflows/server-image.yml 构建 linux/amd64
+ssh nearto-staging 'sudo docker pull ghcr.io/baixianger/pharos-server:sha-<12位提交>'
+# 在 /opt/pharos/operations/production/compose.pg-host.yaml 里换成新 digest，然后：
+sudo docker compose --env-file /dev/null \
+  -f /opt/pharos/releases/review-fixes-5fee2610/source/Deploy/pharos-server/compose.yaml \
+  -f /opt/pharos/operations/production/compose.all-images-locked.yaml \
+  -f /opt/pharos/operations/production/compose.backend-fixes-worker.yaml \
+  -f /opt/pharos/operations/production/compose.server-20261210-recipients.yaml \
+  -f /opt/pharos/operations/production/compose.pg-host.yaml \
+  up -d --no-build --pull never pg-host
+```
 
 ## 已知坑
 
 - PG 必须精确 **18.7**（`server_version_num=180007`）。
-- 本机构建 host：`LIBRARY_PATH=/opt/homebrew/opt/icu4c/lib`（运行再加 `DYLD_LIBRARY_PATH`）。
-- `measured_pg` 哈希覆盖 `initializer.rs` 与各 schema/catalog：改这些文件必须同步哈希，否则所有能力静默变 `MissingCapability`。
-- PG 里 `ORDER BY 1 COLLATE "C"` 非法（序号不能带 COLLATE）；已踩两次。
+- 本机构建/测试 host 需 `RUST_ICU_MAJOR_VERSION_NUMBER=79`、`LIBRARY_PATH=/opt/homebrew/opt/icu4c@79/lib`，`PATH` 加 `/opt/homebrew/opt/icu4c@79/bin`，否则 `rust_icu_sys` 编译失败；运行再加 `DYLD_FALLBACK_LIBRARY_PATH`。
+- `measured_pg` 哈希覆盖 `initializer.rs` 与各 schema/catalog：改这些文件必须同步哈希，否则能力静默变 `MissingCapability`。
+- PG 里 `ORDER BY 1 COLLATE "C"` 非法。
 - `pharos-server-http` 里任何用 `pharos-server` 的模块都要 `#[cfg(feature = "server-identity")]`。
-- 新增 member crate 依赖必须同时提交 `Cargo.lock`（CI `--locked`）。
-- **授权形状是门禁的一部分**：目录/超代理的 SAFETY 检查要求“表级 SELECT+INSERT、列级 UPDATE、指定表才 DELETE”，过宽会被判不安全。
-- 测试服上验证时：`/srv/pharos` 属 10001，读取需 `sudo`；SQLite 只读副本要用 `immutable=1`。
+- 新增 member crate 依赖必须同时提交 `Cargo.lock`。
+- 授权形状是门禁的一部分：目录/超代理的 SAFETY 检查要求“表级 SELECT+INSERT、列级 UPDATE、指定表才 DELETE”，过宽会被判不安全。
+- 测试服上验证时 `/srv/pharos` 属 10001，读取需 `sudo`；SQLite 只读副本要用 `immutable=1`。
+- **SA 订阅**：`provision-sa-agent` 的 `MODEL` 原样写进 binding 的 `model_ref`；签发固定要求 `opencode-go`，用别的名字建的 identity 永远 403。profile id 是 `[tenant,channel,principal,memberInstance,agent,modelRef]` 紧凑 JSON 的 SHA-256；worker 配置的 `budgetMs` 必须等于请求的 `budgetMs`。
+- worker 配置必须绝对路径、0400、属 uid 10001、非符号链接；容器以 uid 10001 只读运行。细节见 `internal/pitfalls/2026-12-10_pg-superagent-profile-scope.md`。
