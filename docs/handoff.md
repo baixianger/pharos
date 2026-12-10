@@ -6,7 +6,7 @@ summary: 2026-12-10 收尾：PG Host 已挂 Super Agent 订阅、设置、直接
 
 ## 位置
 
-- `origin/main` 含本轮提交；测试服 `pharos-server-pg-host-1` 镜像 `sha256:f9f37eeca289…`（`efcfec2e`），命令第五个参数为 `/run/pharos/worker.json`，只监听 `127.0.0.1:18792`，`/ready` 200。活跃订阅是 `sa-direct` v1（`sa-owner-http` 已在验证中撤销）。
+- `origin/main` 含本轮提交；测试服 `pharos-server-pg-host-1` 镜像 `sha256:31789bad0f50…`（`04cd5bfb`），命令第五个参数为 `/run/pharos/worker.json`，只监听 `127.0.0.1:18792`，`/ready` 200。活跃订阅是 `sa-direct` v1（`sa-owner-http` 已在验证中撤销）。
 - `pharos-pg`（postgres:18.7）与产品 SQLite stack 未动，产品仍由 SQLite 服务。
 - 工作分支 `fix/tui-review-execution-20261207`，其 HEAD 与 `origin/main` 同源；提交后用 `git push origin HEAD:main` 触发 Server Image 构建。
 - 备份 `/srv/pharos/pg/backups/sa-v3-20261210.dump`；清单 `docs/deployment/pg-switch-readiness.md`；runbook `docs/deployment/pg-switch-runbook.md`；PG 运维 `docs/deployment/pg-test-server.md`。
@@ -21,6 +21,7 @@ summary: 2026-12-10 收尾：PG Host 已挂 Super Agent 订阅、设置、直接
 5. `GET/PATCH /api/v1/tenants/{t}/superagents/settings` 读写 v4 `user_setting`：GET null → PATCH 42 → 读回 42 → PATCH null → 读回 null；0/101 → 400，缺 Origin → 403，agent bearer → 401；复位写空值（无 DELETE 授权）。证据 `pg-superagent-settings-vps.json`、`pg-superagent-settings-db.txt`。
 6. direct 对话：`POST/GET .../superagent/messages`、`GET .../runs/{id}` 落到 `source_consent`/`source_intent`/`run`/`run_source`/`inbox`/`message`。发送 202、同 key 同 body 重放同 run、同 key 改 body 409、`dispatch_task` 400、缺 Origin 403、agent bearer 401、run `accepted`；latest/before/default 取页与坏游标 400 均实测。消息体取 `inbox.body`（原文），不是 `message` 的 rig envelope。证据 `pg-superagent-direct-vps.json`、`pg-superagent-direct-db.txt`。
 7. coordinator human：`pharos_human` 组件改为按源码哈希门禁，`init-pg` / `init-pg-component human` 可创建；测试服初始化成功（manifest 1、5 表、重复初始化被拒），`superagent-human-requests` 列表 200 空、无 cookie/agent bearer 401。view/decide 仍要真实 coordinator 请求（依赖 worker）。证据 `pg-coordinator-human-init.txt`、`pg-coordinator-human-vps.json`。
+8. Super Agent 清单：`GET /superagents`、`GET .../channels/{c}/superagent` 返回 active 订阅的 channel/agent；availability 与 schedulerHealth 诚实为 `unknown`。实测 200 / `{"superagent":null}` / 401。证据 `pg-superagent-list-vps.json`。
 
 ## 下一步（按序）
 

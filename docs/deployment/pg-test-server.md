@@ -131,6 +131,12 @@ sudo docker compose --env-file /dev/null \
 - 实测（2026-12-10，测试服）：登录 200；PUT 204；重复 PUT 409 `conflict`；未知 profile 403；缺 Origin 403；带 `Bearer pha1_` 401；DELETE 204，重复 DELETE 204（幂等）。DB 行 `state=revoked`，`maxSteps=3`、`maxTools=1`、`budgetMs=60000`、`configRevision=1`。证据 `internal/evidence/2026-12-10_pg-provision/pg-superagent-owner-vps.json`、`pg-superagent-subscription-db.txt`。
 - 边界：只签发/撤销订阅。SA 的 run/inbox/direct/note/settings 表面与 PG worker 循环仍未挂载。
 
+## Super Agent 清单（M3 第八步）
+
+- `GET /api/v1/tenants/{t}/superagents` 与 `GET /api/v1/tenants/{t}/channels/{c}/superagent` 由 active 订阅 + 当前频道成员关系生成 Web 的 `ServerSuperAgent` 形状。
+- `availability` 固定 `unknown`、`schedulerHealth.progress` 也 `unknown`：PG 还没有 worker 循环上报健康；这不是假装 ready。
+- 实测（2026-12-10，测试服）：清单 200 返回 `sa-direct` 的 channel/agent；单频道 200；未知频道 `{"superagent":null}`；无 cookie / agent bearer 401。证据 `internal/evidence/2026-12-10_pg-provision/pg-superagent-list-vps.json`。
+
 ## Coordinator human 组件（M3 第七步）
 
 - `pharos_human`（coordinator-origin 人机请求的 store）此前被 `human_component_measured() == false` 永久关闭；现在改为按源码哈希校验（`human_schema.sql` / `human_catalog.rs` / `human_catalog_v1.json`，并同步 `control/initializer.rs` 的 `initializer()` 哈希）。
