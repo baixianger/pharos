@@ -131,6 +131,14 @@ sudo docker compose --env-file /dev/null \
 - 实测（2026-12-10，测试服）：登录 200；PUT 204；重复 PUT 409 `conflict`；未知 profile 403；缺 Origin 403；带 `Bearer pha1_` 401；DELETE 204，重复 DELETE 204（幂等）。DB 行 `state=revoked`，`maxSteps=3`、`maxTools=1`、`budgetMs=60000`、`configRevision=1`。证据 `internal/evidence/2026-12-10_pg-provision/pg-superagent-owner-vps.json`、`pg-superagent-subscription-db.txt`。
 - 边界：只签发/撤销订阅。SA 的 run/inbox/direct/note/settings 表面与 PG worker 循环仍未挂载。
 
+## Super Agent token 私有交付（worker 前置）
+
+- `provision-sa-agent … --token-file PATH` 在事务提交后把一次性 token 写进**新建的**私有文件：绝对路径、`create_new`、`O_NOFOLLOW`、0600、属主为进程 euid；配置读取或 provisioning 失败会删除空文件。输出只含 `agent`、token 前缀/长度和文件路径。
+- 测试服：`/srv/pharos/pg/sa/agent-token`（0600、uid 10001、69 字节、`pha1_` 前缀），其 SHA-256 与 `pharos_agents.credentials.digest` 一致；agent 为 `75a56833…`。
+- `/srv/pharos/pg/config/worker.json` 已指向该 agent，`agentSecret` 改为 file `/run/sa/agent-token`，compose override 挂了只读卷；`/ready` 仍 200。
+- 边界：worker 循环还没启动；active 订阅仍是旧 agent `a4ac49c9…` 的 `sa-direct`，新 profile 要等新订阅签发后才会被使用。
+- 证据 `internal/evidence/2026-12-10_pg-provision/pg-superagent-token-delivery.txt`。
+
 ## Super Agent 清单（M3 第八步）
 
 - `GET /api/v1/tenants/{t}/superagents` 与 `GET /api/v1/tenants/{t}/channels/{c}/superagent` 由 active 订阅 + 当前频道成员关系生成 Web 的 `ServerSuperAgent` 形状。

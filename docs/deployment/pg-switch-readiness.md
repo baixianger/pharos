@@ -23,6 +23,7 @@ summary: PG Host 的切换就绪清单（2026-12-10）：身份/租户/频道/�
 | Super Agent 直接对话发送/读取（direct run + source_intent/consent） | `pg-superagent-direct-vps.json`、`pg-superagent-direct-db.txt` |
 | Coordinator human 组件初始化与读取（view/decide 待真实请求） | `pg-coordinator-human-init.txt`、`pg-coordinator-human-vps.json` |
 | Super Agent 清单/单频道读取（availability 诚实为 unknown） | `pg-superagent-list-vps.json` |
+| Worker 前置：agent token 私有文件交付（摘要与 DB 一致） | `pg-superagent-token-delivery.txt` |
 | SPA 与 API 404 分离；`/ready` 覆盖七个 store | 端点盘点 `pg-host-endpoint-sweep.json` |
 | 离线迁移：身份 → 租户 → 频道/成员/线程/消息/任务 | 测试服真实数据演练 `pg-switch-rehearsal-20261210.json`（4 频道/20 线程/30 消息/15 任务逐项一致） |
 
