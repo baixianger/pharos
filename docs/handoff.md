@@ -1,5 +1,5 @@
 ---
-summary: 2026-12-11：PG Host 的 webhooks/routines/会话绑定/真实 CLI session.send 执行都已跑通；只剩 connections 正向 create 需要有效 token，切换由 owner 决定。
+summary: 2026-12-11 收尾：PG Host 的五步（SA 表面、coordinator human、worker/Node 投递含真实 CLI 执行、webhooks/routines/connections/model keys、会话绑定）全部有测试服真实证据；superagent v5 放开了 dispatch_task consent；切换由 owner 决定。
 ---
 
 # Handoff — 2026-12-10（PG Host 车道，第二轮）
@@ -65,7 +65,9 @@ summary: 2026-12-11：PG Host 的 webhooks/routines/会话绑定/真实 CLI sess
 53. connections 正向 create：用 `gh auth token`（用户 baixianger，gho_，未落盘/未打印）对真实仓库 `baixianger/macbeth` 创建连接 → 201，identity 为真实 GitHub 账户/仓库；DB 密文 56B、nonce 12；list 200；撤销后 revoked=true 且密文 0B。证据 `pg-connections-create.txt`、`pg-connections-create.json`。
 54. 最终审计（镜像 `f72ec071…`）：direct run completed、webhook run completed、cron routine 槽位产生 run 并 completed、session binding（403/恢复/new epoch）、CLI session.send 执行、connections 201 全部在最终镜像复测。证据 `pg-final-audit-2.txt` 与各 json。
 55. **唯一未决的产品等价性**：PG v4 `source_consent` CHECK 不含 `dispatch_task`，Web 直聊有该开关（PG 上 400）。需要 owner 选 v5 迁移放开或收窄前端动作；在此之前不宣称完全等价。
-56. 密码二次轮换：`tunnel.json` 被误 cat，两个 PG 角色密码已轮换、5 个配置 JSON 与 secrets 重写、pg-host 重启后 `/ready` 200、worker authenticated、签名投递再次完成（run `af5c5e99…`）。证据 `pg-password-rotation-2.txt`。
+57. superagent v5（dispatch_task consent）：`source_consent` CHECK 放开到四个动作、`cardinality<=4`；新增 `migrate-superagent-v5`（先备份 `sa-v4-20261211.dump`，事务内改约束+manifest 5+catalog v5 校验）。实测：manifest 5、`/ready` 200、direct consent 202（无 thread 400、四动作 202）、模型真实调用 `dispatch_task`（task queued|2）。
+58. failed 派发结算：节点 failed 回执过去让 tool 停在 `dispatched`、run/频道永久占用；现在结算为 terminal tool 错误，模型可继续，过期 run 自动 expired 并释放 fence。worker 的 agent token 24h TTL 已过期，测试服把其 `expires_at` 延长 7 天继续验证。
+59. 密码二次轮换：`tunnel.json` 被误 cat，两个 PG 角色密码已轮换、5 个配置 JSON 与 secrets 重写、pg-host 重启后 `/ready` 200、worker authenticated、签名投递再次完成（run `af5c5e99…`）。证据 `pg-password-rotation-2.txt`。
 
 ## 下一步（按序）
 
@@ -109,9 +111,9 @@ sudo docker compose --env-file /dev/null \
 
 ## 剩余工作（下一会话从这里开始）
 
-当前运行镜像 `sha256:f72ec071…`（`e58cca24`），`origin/main` = `e58cca24`；PG 18.7 容器 + PG Host 回环 18792，产品流量未切。
+当前运行镜像 `sha256:aec07d35…`（`b5a91316`），`origin/main` = `b5a91316`；PG 18.7 容器 + PG Host 回环 18792，产品流量未切。
 
-1. **direct consent 的 dispatch_task 取舍**：PG v4 CHECK 禁止（`superagent_schema.sql`），Web 开关会 400；v5 测量迁移 vs 前端收窄，等 owner 决定。
+1. ~~direct consent 的 dispatch_task 取舍~~：已完成 v5 测量迁移（2026-12-11），见 `pg-consent-v5.txt`。
 2. ~~CLI 的 session.send 执行~~：已完成（2026-12-11），见 `pg-cli-exec.txt`。owner API 属于 Node 侧 daemon，不在 PG Server 上。
 3. **会话绑定**：grant.session_ref 已绑定目录 session；下一步是在 dispatch/agent 执行上下文里使用它，并在断线重连后按 session_ref 恢复未完成任务。
 
@@ -119,7 +121,7 @@ sudo docker compose --env-file /dev/null \
 
 ## 终审状态（2026-12-11）
 
-- 运行镜像 `sha256:f72ec071…`（`e58cca24`），`origin/main` = `e58cca24`，`/ready` 200。
+- 运行镜像 `sha256:aec07d35…`（`b5a91316`），`origin/main` = `b5a91316`，`/ready` 200。
 - 本轮新增：签名 webhook → SA run；cron routines；工具/租约卡死修复；dispatch 重验目录 session + 租约恢复；真实 CLI session.send 执行（Node 侧 owner daemon + codex 适配器）；PG 角色密码二次轮换。
-- 唯一未决：direct consent 的 dispatch_task 产品等价性；切换动作由 owner 决定。
+- 全部五步与 v5 consent 均已验证；切换动作由 owner 决定。
 - 证据：`internal/evidence/2026-12-10_pg-provision/pg-webhook-run.txt`、`pg-password-rotation-2.txt`、`pg-final-closeout.txt`。

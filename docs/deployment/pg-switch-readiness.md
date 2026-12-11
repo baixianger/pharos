@@ -34,6 +34,7 @@ summary: PG Host 的切换就绪清单（2026-12-11）：身份/租户/频道/�
 | Node 注册/目录/流：enrollment、presence、session、生命周期、会话恢复、握手、在线 hub、帧投递、worker grant 签发 | `pg-node-enrollment*.txt`、`pg-project-session.txt`、`pg-node-lifecycle.txt`、`pg-node-session-recovery.txt`、`pg-node-stream-slice1.txt`、`pg-node-stream-online.txt` |
 | 签名 webhook 投递 → Super Agent run（source_kind=webhook）→ worker 完成；重放去重；无 worker 的频道保持 `admission_pending` | `pg-webhook-run.txt`、`pg-webhook-run.json`、`pg-webhook-run-rotated.json` |
 | cron routines：owner CRUD、IANA 时区 next-fire、worker 按槽位唤醒 run 并推进下一次、校验/禁用/删除 | `pg-routines.txt`、`pg-routines.json`、`pg-routines-final.json` |
+| superagent v5：direct consent 允许 dispatch_task（实测 202/400/四动作 + 工具真实派发）；failed 派发结算为 tool 错误 | `pg-consent-v5.txt`、`pg-consent-v5.json`、`pg-consent-dispatch.json` |
 | 不支持的固定工具调用不再卡住频道：pending 工具落 `terminal` 错误结果、模型继续；过期 running lease 在无外部副作用时自动 `expired` 并释放 fence | `pg-tool-settle.txt`、`pg-tool-settle.json`、`pg-tool-wedge-repair.txt` |
 | grant.session_ref ↔ 目录 session：dispatch 时在任务事务内重验；session 撤下后 dispatch 403 且任务不变；重新发布后可派发；租约过期重连 claim 拿到新 epoch、同一 sessionRef；started 后不再被重 claim | `pg-session-binding.txt`、`pg-session-binding.json` |
 | 真实 CLI `session.send` 执行：dispatch → WS Dispatch（已连接也可即时收到）→ journal → 本地 owner daemon（codex 适配器）真实回合 → started/completed 回执 → task completed，结果为模型回答 | `pg-cli-exec.txt`、`pg-cli-exec-journal.json` |
@@ -73,7 +74,7 @@ summary: PG Host 的切换就绪清单（2026-12-11）：身份/租户/频道/�
 
 ## 切换结论（2026-12-11）
 
-**切换就绪度：五步全部有真实证据；仍有一个产品等价性决策（direct consent 的 dispatch_task）留给 owner。** 当前镜像 `sha256:f72ec071…`（`e58cca24`）在测试服通过：
+**切换就绪度：五步全部有真实证据，且最后一个产品等价性决策（direct consent 的 dispatch_task）已按 owner 选择完成 v5 测量迁移。** 当前镜像 `sha256:aec07d35…`（`b5a91316`）在测试服通过：
 
 - 签名 webhook 202 → run `source_kind=webhook` → worker 完成（pre/post 密码轮换各一次）；重放同 delivery 不产生第二个 run；无 worker 的频道保持 `accepted/admission_pending`。
 - cron routine 创建后由 worker 在槽位唤醒 run 并完成，下一槽位自动推进；PATCH/禁用/时区重置/删除均实测。
