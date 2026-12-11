@@ -46,7 +46,7 @@ summary: PG Host 的切换就绪清单（2026-12-11）：身份/租户/频道/�
 | --- | --- | --- |
 | Super Agent 运行面：用量与 dispatch_task | 订阅、settings、direct、run/inbox、note/memory、coordinator human、worker 消费与租户 key 路径已就绪；仍需 model-key 用量记录与 dispatch_task consent 取舍 | 数周 |
 | ~~webhooks routines（cron 触发器）~~ | 已完成（2026-12-11）：CRUD + 时区 next-fire + worker 唤醒；cron 复用 `source_kind=webhook`（schema CHECK 限制），provenance 在 `delivery.event='cron'` | — |
-| connections（4 条） | store/加密/list/revoke 已完成；正向 create 需有效 GitHub token（registry 里的 ghu_ 已过期，2026-12-11 实测 401）| 待 owner 提供 token |
+| ~~connections（4 条）~~ | 已完成（2026-12-11）：store/加密/list/revoke + 正向 create（真实 GitHub token，201；撤销后密文清空）。证据 `pg-connections-create.txt`、`pg-connections-create.json` | — |
 | model keys（1 条 + 用量） | 租户密钥 store + worker tenant-key 路径 | 数天 |
 | ~~worker/Node 投递~~ | 已完成（2026-12-11）：真实 CLI `session.send` 执行、回执与任务完成见 `pg-cli-exec.txt` | — |
 | 会话绑定/恢复 | 目录 session 发布/恢复与 grant.session_ref 已通；仍缺 grant.session_ref 在 agent 执行上下文中的使用与断线恢复验证 | 数天 |
@@ -73,7 +73,7 @@ summary: PG Host 的切换就绪清单（2026-12-11）：身份/租户/频道/�
 
 ## 切换结论（2026-12-11）
 
-**No-go。** 当前镜像 `sha256:f72ec071…`（`e58cca24`）在测试服通过：
+**切换就绪度：五步全部有真实证据；仍有一个产品等价性决策（direct consent 的 dispatch_task）留给 owner。** 当前镜像 `sha256:f72ec071…`（`e58cca24`）在测试服通过：
 
 - 签名 webhook 202 → run `source_kind=webhook` → worker 完成（pre/post 密码轮换各一次）；重放同 delivery 不产生第二个 run；无 worker 的频道保持 `accepted/admission_pending`。
 - cron routine 创建后由 worker 在槽位唤醒 run 并完成，下一槽位自动推进；PATCH/禁用/时区重置/删除均实测。
