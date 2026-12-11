@@ -59,7 +59,9 @@ summary: 2026-12-11：PG Host 的签名 webhook 与 cron routines 都能产生 S
 42. webhook 投递→SA run：`PgSuperAgentService::wake_webhook` 用 worker 绑定的真实 agent token 取 proof，在同一个锁事务里解析该频道最新的 active 订阅并复用 `admit` 核；HTTP 接收回调实现 `DeliveryWake`，事件状态写 `woken`/`admission_pending`。实测：create 201 → 签名投递 202 → run `webhook/ready→completed`（assistant 文本落 `model_turns`）→ 同 delivery 重放仍是同一个 run；无 worker 频道 202 但 0 run、`admission_pending`。证据 `pg-webhook-run.txt`、`pg-webhook-run.json`、`pg-webhook-run-rotated.json`。
 44. cron routines：`pharos_webhooks.channel_routines` 上的 owner CRUD（create/list/patch/delete）与 worker 槽位唤醒。时区/next-fire 复用 `webhooks_store::next_fire_ms_in_tz`；worker 每 tick 先 `pg_wake_due_routines` 再跑 run，唤醒成功才 CAS 推进 `next_run_at_ms`。实测：每日 09:00 Europe/Copenhagen 的 next 是 08:00Z；每分钟 routine 在槽位产生 `delivery.event=cron` 的 run 并 `completed`，下一槽位推进；坏 cron/时区/linear 400、外来 Origin 403、禁用清空 next、timezone null 复位 UTC、DELETE 200。**边界**：cron run 复用 `source_kind=webhook`（schema CHECK 限制），provenance 在 `delivery.event='cron'`。证据 `pg-routines.txt`、`pg-routines.json`。
 46. 工具/租约卡死修复：模型若在本表面调用不支持的固定工具（如 `list_channel_messages`），旧代码会让 run 永远 `running`、`channel.active_run` 永久占住。现把 pending 的未知工具写成 `terminal` + `tool_not_supported_on_this_surface` 错误结果，模型下一回合继续；running/modeling 的过期 run 在没有 `unknown/dispatched` 工具时自动 `expired` 并释放 fence。实测：工具回合 `completed`（steps 2、tools 1），被卡住的 `befc6641…` 上线后一个 tick 内变 `expired`、`active_run` 清空。证据 `pg-tool-settle.txt`、`pg-tool-settle.json`；坑 `internal/pitfalls/2026-12-11_pg-unsupported-tool-wedges.md`。
-47. 密码二次轮换：`tunnel.json` 被误 cat，两个 PG 角色密码已轮换、5 个配置 JSON 与 secrets 重写、pg-host 重启后 `/ready` 200、worker authenticated、签名投递再次完成（run `af5c5e99…`）。证据 `pg-password-rotation-2.txt`。
+48. 会话绑定：dispatch 现在在任务变更事务内重验 grant 绑定的目录 session（human `dispatch_checked` + agent `dispatch_task`）。实测：session 撤下 → dispatch 403、任务保持 ready/1；重新发布 → 200；leased 断开 63 秒后重 claim 拿到 epoch 2、sessionRef 不变；`started` 之后的 attempt 不再被重 claim（节点必须用 journal 完成同一 operation）。证据 `pg-session-binding.txt`、`pg-session-binding.json`。
+49. connections 正向 create 仍卡在 token：registry 的 GitHub 凭据是过期的 ghu_ OAuth token（`/user` 401），create 在落库前返回 502。等 owner 提供有效 PAT 或明确记为切换前降级。证据 `pg-connections-create-known-gap.txt`。
+50. 密码二次轮换：`tunnel.json` 被误 cat，两个 PG 角色密码已轮换、5 个配置 JSON 与 secrets 重写、pg-host 重启后 `/ready` 200、worker authenticated、签名投递再次完成（run `af5c5e99…`）。证据 `pg-password-rotation-2.txt`。
 
 ## 下一步（按序）
 
@@ -103,17 +105,17 @@ sudo docker compose --env-file /dev/null \
 
 ## 剩余工作（下一会话从这里开始）
 
-当前运行镜像 `sha256:765dc648…`（`b4d88a35`），`origin/main` = `b4d88a35`；PG 18.7 容器 + PG Host 回环 18792，产品流量未切。
+当前运行镜像 `sha256:e83c57b2…`（`3244d689`），`origin/main` = `3244d689`；PG 18.7 容器 + PG Host 回环 18792，产品流量未切。
 
-1. **connections 正向 create**：create 会调 GitHub/Linear 校验 token（`pg_connections_manage.rs` 已移植校验）；需要 owner 提供可用的真实 token 才能验 201，当前只有 400/403/502 否定路径。
-2. **CLI 的 session.send 执行**：CLI 的 `SessionSend` 明确要求 journalled worker（`--grant-file` + `--journal-dir`），且执行时通过回环 owner API `POST /api/v1/sessions/{sessionId}/messages` 落到 owner 侧；grant 文件字段见 `node_worker.rs` 测试。测试服目前没有本地 owner daemon，需先决定它跑在哪。
+1. **connections 正向 create**：create 会调 GitHub/Linear 校验 token；registry 的 GitHub 凭据已过期（ghu_/_user 401），需要 owner 给有效 PAT 才能验 201，否则记为切换前降级。
+2. **CLI 的 session.send 执行**：CLI 的 `SessionSend` 要求 journalled worker（`--grant-file` + `--journal-dir`），执行时 POST 到回环 owner API `POST /api/v1/sessions/{sessionId}/messages`。这个 owner API 属于 Node 侧 daemon（`pharos serve --role node`），不是 PG Server；测试服只有 Server。下一步在本机或 staging 起一个 node daemon + 本地 agent adapter，用真实 CLI 验证执行与回执。
 3. **会话绑定**：grant.session_ref 已绑定目录 session；下一步是在 dispatch/agent 执行上下文里使用它，并在断线重连后按 session_ref 恢复未完成任务。
 
 回归/审计证据：`internal/evidence/2026-12-10_pg-provision/` 下 `pg-webhook-run.txt`、`pg-routines.txt`、`pg-final-audit.txt`。
 
 ## 终审状态（2026-12-11）
 
-- 运行镜像 `sha256:765dc648…`（`b4d88a35`），`origin/main` = `b4d88a35`，`/ready` 200。
-- 本轮新增：签名 webhook → SA run → worker 完成（重放去重、无 worker 频道 `admission_pending`）；cron routines 全链路；不支持工具/过期租约不再卡住频道；PG 角色密码二次轮换。
-- 仍缺：CLI session.send 执行、agent 会话绑定、connections 正向 create；**No-go for cutover**。
+- 运行镜像 `sha256:e83c57b2…`（`3244d689`），`origin/main` = `3244d689`，`/ready` 200。
+- 本轮新增：签名 webhook → SA run → worker 完成；cron routines 全链路；不支持工具/过期租约不再卡住频道；dispatch 重验目录 session + 租约恢复保持 sessionRef；PG 角色密码二次轮换。
+- 仍缺：CLI session.send 执行（Node 侧 owner daemon）、connections 正向 create（有效 token）；**No-go for cutover**。
 - 证据：`internal/evidence/2026-12-10_pg-provision/pg-webhook-run.txt`、`pg-password-rotation-2.txt`、`pg-final-closeout.txt`。
