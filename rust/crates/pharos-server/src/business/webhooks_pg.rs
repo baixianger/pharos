@@ -144,3 +144,96 @@ impl PgWebhooksStore {
         rows.into_iter().find(|h| h.hook_id == hook).map(|h| serde_json::json!({"hookId":h.hook_id,"channelId":h.channel_id,"name":h.name,"authMode":h.auth_mode,"maxBodyBytes":h.max_body_bytes,"ratePerMinute":h.rate_per_minute,"dailyLimit":h.daily_limit,"enabled":h.enabled,"createdBy":h.created_by,"revokedAt":h.revoked_at,"createdAt":h.created_at})).ok_or(())
     }
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReceiveError { NotFound, Unauthorized, TooLarge, RateLimited, Unavailable }
+#[derive(Clone, Debug)]
+pub struct ReceivedEvent { pub event_id: String, pub hook_id: String, pub channel_id: String }
+
+fn hmac_verify(secret: &str, header: &str, body: &[u8], now_ms: i64) -> bool {
+    use hmac::{Hmac, Mac};
+    let mut parts = header.split(',');
+    let (Some(t), Some(v1)) = (parts.next(), parts.next()) else { return false; };
+    if parts.next().is_some() { return false; }
+    let Some(t) = t.strip_prefix("t=").and_then(|v| v.parse::<i64>().ok()) else { return false; };
+    let Some(v1) = v1.strip_prefix("v1=") else { return false; };
+    if (now_ms - t).abs() > 300_000 { return false; }
+    let Ok(sig) = hex::decode(v1) else { return false; };
+    let Ok(mut mac) = <Hmac<Sha256> as Mac>::new_from_slice(secret.as_bytes()) else { return false; };
+    mac.update(format!("{t}.").as_bytes());
+    mac.update(body);
+    mac.verify_slice(&sig).is_ok()
+}
+impl PgWebhooksStore {
+    pub async fn receive(
+        identity: &PgIdentityStore,
+        key: &WebhookSecretKey,
+        hook_id: &str,
+        body: &[u8],
+        signature: Option<&str>,
+        header_secret: Option<&str>,
+        event_hint: Option<&str>,
+        delivery_hint: Option<&str>,
+        now_ms: i64,
+    ) -> Result<ReceivedEvent, ReceiveError> {
+        if !id_ok(hook_id) || now_ms <= 0 {
+            return Err(ReceiveError::NotFound);
+        }
+        let db = identity.database();
+        let (database, owner, app, nonce) =
+            crate::control::initializer::checked_identity(identity).await.map_err(|_| ReceiveError::Unavailable)?;
+        let manifest = db.query_one_raw(stmt("SELECT format_version,identity_nonce::text AS nonce,identity_database,owner_role,app_role FROM pharos_webhooks.manifest", vec![])).await.map_err(|_| ReceiveError::Unavailable)?.ok_or(ReceiveError::Unavailable)?;
+        let format: i32 = manifest.try_get("", "format_version").map_err(|_| ReceiveError::Unavailable)?;
+        let manifest_nonce: String = manifest.try_get("", "nonce").map_err(|_| ReceiveError::Unavailable)?;
+        let manifest_db: String = manifest.try_get("", "identity_database").map_err(|_| ReceiveError::Unavailable)?;
+        let manifest_owner: String = manifest.try_get("", "owner_role").map_err(|_| ReceiveError::Unavailable)?;
+        let manifest_app: String = manifest.try_get("", "app_role").map_err(|_| ReceiveError::Unavailable)?;
+        if format != 1 || manifest_nonce != nonce || manifest_db != database || manifest_owner != owner || manifest_app != app {
+            return Err(ReceiveError::Unavailable);
+        }
+        let row = db.query_one_raw(stmt("SELECT tenant_id,channel_id,auth_mode,secret_nonce,secret_ciphertext,max_body_bytes,rate_per_minute,daily_limit,enabled,revoked_at FROM pharos_webhooks.channel_webhooks WHERE hook_id=$1", vec![hook_id.into()])).await.map_err(|_| ReceiveError::Unavailable)?.ok_or(ReceiveError::NotFound)?;
+        let tenant: String = row.try_get("", "tenant_id").map_err(|_| ReceiveError::Unavailable)?;
+        let channel: String = row.try_get("", "channel_id").map_err(|_| ReceiveError::Unavailable)?;
+        let auth_mode: String = row.try_get("", "auth_mode").map_err(|_| ReceiveError::Unavailable)?;
+        let nonce: Vec<u8> = row.try_get("", "secret_nonce").map_err(|_| ReceiveError::Unavailable)?;
+        let ciphertext: Vec<u8> = row.try_get("", "secret_ciphertext").map_err(|_| ReceiveError::Unavailable)?;
+        let max_body: i64 = row.try_get("", "max_body_bytes").map_err(|_| ReceiveError::Unavailable)?;
+        let rate: i64 = row.try_get("", "rate_per_minute").map_err(|_| ReceiveError::Unavailable)?;
+        let daily: i64 = row.try_get("", "daily_limit").map_err(|_| ReceiveError::Unavailable)?;
+        let enabled: bool = row.try_get("", "enabled").map_err(|_| ReceiveError::Unavailable)?;
+        let revoked: Option<i64> = row.try_get("", "revoked_at").map_err(|_| ReceiveError::Unavailable)?;
+        if !enabled || revoked.is_some() {
+            return Err(ReceiveError::NotFound);
+        }
+        if body.len() as i64 > max_body {
+            return Err(ReceiveError::TooLarge);
+        }
+        if nonce.len() != 12 {
+            return Err(ReceiveError::Unavailable);
+        }
+        let cipher = Aes256Gcm::new_from_slice(key.key_bytes()).map_err(|_| ReceiveError::Unavailable)?;
+        let secret = cipher.decrypt(Nonce::from_slice(&nonce), Payload { msg: &ciphertext, aad: &aad(&tenant, &channel, hook_id) }).map_err(|_| ReceiveError::Unavailable)?;
+        let secret = String::from_utf8(secret).map_err(|_| ReceiveError::Unavailable)?;
+        let accepted = match auth_mode.as_str() {
+            "hmac_sha256" => signature.is_some_and(|h| hmac_verify(&secret, h, body, now_ms)),
+            "header_secret" => header_secret.is_some_and(|h| h.as_bytes() == secret.as_bytes()),
+            _ => false,
+        };
+        if !accepted {
+            return Err(ReceiveError::Unauthorized);
+        }
+        let window = now_ms / 60_000;
+        let day = now_ms / 86_400_000;
+        let usage = db.query_one_raw(stmt("INSERT INTO pharos_webhooks.webhook_usage_windows(tenant_id,hook_id,window_minute,minute_count,day_utc,day_count) VALUES($1,$2,$3,1,$4,1) ON CONFLICT(tenant_id,hook_id) DO UPDATE SET window_minute=excluded.window_minute,minute_count=CASE WHEN pharos_webhooks.webhook_usage_windows.window_minute=excluded.window_minute THEN pharos_webhooks.webhook_usage_windows.minute_count+1 ELSE 1 END,day_utc=excluded.day_utc,day_count=CASE WHEN pharos_webhooks.webhook_usage_windows.day_utc=excluded.day_utc THEN pharos_webhooks.webhook_usage_windows.day_count+1 ELSE 1 END RETURNING minute_count,day_count", vec![tenant.clone().into(), hook_id.into(), window.into(), day.into()])).await.map_err(|_| ReceiveError::Unavailable)?.ok_or(ReceiveError::Unavailable)?;
+        let minute_count: i64 = usage.try_get("", "minute_count").map_err(|_| ReceiveError::Unavailable)?;
+        let day_count: i64 = usage.try_get("", "day_count").map_err(|_| ReceiveError::Unavailable)?;
+        if minute_count > rate || day_count > daily {
+            return Err(ReceiveError::RateLimited);
+        }
+        let event_id = event_hint.map(str::to_owned).unwrap_or_else(|| format!("evt_{}", uuid::Uuid::new_v4().simple()));
+        let delivery_id = delivery_hint.map(str::to_owned).unwrap_or_else(|| format!("dlv_{}", uuid::Uuid::new_v4().simple()));
+        db.execute_raw(stmt("INSERT INTO pharos_webhooks.webhook_events(tenant_id,hook_id,event_id,delivery_id,status,created_at) VALUES($1,$2,$3,$4,'accepted',$5) ON CONFLICT(tenant_id,hook_id,event_id) DO NOTHING", vec![tenant.clone().into(), hook_id.into(), event_id.clone().into(), delivery_id.into(), now_ms.into()])).await.map_err(|_| ReceiveError::Unavailable)?;
+        db.execute_raw(stmt("INSERT INTO pharos_webhooks.webhook_audit(tenant_id,channel_id,hook_id,actor_principal,event_type,event_id,created_at) VALUES($1,$2,$3,NULL,'accepted',$4,$5)", vec![tenant.into(), channel.clone().into(), hook_id.into(), event_id.clone().into(), now_ms.into()])).await.map_err(|_| ReceiveError::Unavailable)?;
+        Ok(ReceivedEvent { event_id, hook_id: hook_id.to_owned(), channel_id: channel })
+    }
+}

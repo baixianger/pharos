@@ -114,6 +114,37 @@ async fn revoke(State(s): State<Arc<App>>, Path((tenant, channel, hook)): Path<(
         Err(_) => error(StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
     }
 }
+async fn receive(State(s): State<Arc<App>>, Path(hook): Path<String>, h: HeaderMap, b: Body) -> Response {
+    let bytes = match to_bytes(b, 262_145).await {
+        Ok(v) => v,
+        Err(_) => return error(StatusCode::PAYLOAD_TOO_LARGE, "payloadTooLarge"),
+    };
+    let header = |name: &str| h.get(name).and_then(|v| v.to_str().ok());
+    let signature = header("x-pharos-signature");
+    let secret = header("x-pharos-secret");
+    let event = header("x-pharos-event");
+    let delivery = header("x-pharos-delivery");
+    match PgWebhooksStore::receive(
+        &s.authority.checked_store(),
+        &s.key,
+        &hook,
+        &bytes,
+        signature,
+        secret,
+        event,
+        delivery,
+        now_ms(),
+    )
+    .await
+    {
+        Ok(v) => response(StatusCode::ACCEPTED, json!({"status":"accepted","eventId":v.event_id,"hookId":v.hook_id,"channelId":v.channel_id})),
+        Err(pharos_server::business::webhooks_pg::ReceiveError::NotFound) => error(StatusCode::NOT_FOUND, "notFound"),
+        Err(pharos_server::business::webhooks_pg::ReceiveError::Unauthorized) => error(StatusCode::UNAUTHORIZED, "unauthorized"),
+        Err(pharos_server::business::webhooks_pg::ReceiveError::TooLarge) => error(StatusCode::PAYLOAD_TOO_LARGE, "payloadTooLarge"),
+        Err(pharos_server::business::webhooks_pg::ReceiveError::RateLimited) => error(StatusCode::TOO_MANY_REQUESTS, "rateLimited"),
+        Err(pharos_server::business::webhooks_pg::ReceiveError::Unavailable) => error(StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
+    }
+}
 pub async fn postgres_webhooks_router(
     authority: PgSessionAuthority,
     key: WebhookSecretKey,
@@ -124,5 +155,6 @@ pub async fn postgres_webhooks_router(
     Ok(Router::new()
         .route("/api/v1/tenants/{tenant}/channels/{channel}/webhooks", get(list).post(create))
         .route("/api/v1/tenants/{tenant}/channels/{channel}/webhooks/{hook}", axum::routing::delete(revoke))
+        .route("/webhooks/generic/{hook}", axum::routing::post(receive))
         .with_state(Arc::new(App { authority, ledger, key, origin, origins })))
 }
