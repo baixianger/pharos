@@ -100,14 +100,17 @@ struct SendBody {
     #[serde(default)]
     consent: Option<Consent>,
 }
-/// PostgreSQL direct consent excludes `dispatch_task`; the published client may
-/// send it, which stays an explicit 400 until a measured schema allows it.
+/// Measured v5 consent: the four published actions, with a target thread for
+/// every action other than `create_thread`.
 fn valid_consent(actions: &[String], thread_ids: &[String]) -> bool {
-    actions.len() <= 3
+    actions.len() <= 4
         && thread_ids.len() <= 32
-        && actions
-            .iter()
-            .all(|a| matches!(a.as_str(), "publish_message" | "create_task" | "create_thread"))
+        && actions.iter().all(|a| {
+            matches!(
+                a.as_str(),
+                "publish_message" | "create_task" | "create_thread" | "dispatch_task"
+            )
+        })
         && thread_ids
             .iter()
             .all(|t| !t.is_empty() && t.len() <= 256 && !t.chars().any(char::is_control))
@@ -292,10 +295,15 @@ mod tests {
         }
     }
     #[test]
-    fn consent_is_closed_and_excludes_dispatch_task() {
+    fn consent_is_closed_and_allows_dispatch_task_with_a_thread() {
         assert!(valid_consent(&[], &[]));
         assert!(valid_consent(&["create_thread".into()], &[]));
         assert!(valid_consent(&["create_thread".into(), "publish_message".into()], &["thread-1".into()]));
+        assert!(valid_consent(&["dispatch_task".into()], &["thread-1".into()]));
+        assert!(valid_consent(
+            &["create_thread".into(), "publish_message".into(), "create_task".into(), "dispatch_task".into()],
+            &["thread-1".into()]
+        ));
         for (actions, threads) in [
             (vec!["dispatch_task".to_string()], vec![]),
             (vec!["publish_message".to_string()], vec![]),

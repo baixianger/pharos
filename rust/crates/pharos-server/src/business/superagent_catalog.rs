@@ -1,4 +1,4 @@
-//! Fixed PG18 catalog reference. Physical renderings require independent measurement.
+//! Fixed PG18 catalog reference (v5). Physical renderings require independent measurement.
 use better_auth::seaorm::sea_orm::{ConnectionTrait,DbBackend,Statement};
 use serde_json::Value;
 use super::store::Error;
@@ -21,9 +21,9 @@ pub(crate) async fn validate_manifest<C:ConnectionTrait>(db:&C,owner:&str,app:&s
     let actual_db:String=r.try_get("","identity_database").map_err(|_|Error::Unavailable)?;
     let actual_owner:String=r.try_get("","owner_role").map_err(|_|Error::Unavailable)?;
     let actual_app:String=r.try_get("","app_role").map_err(|_|Error::Unavailable)?;
-    if version!=4||(actual_db.as_str(),actual_owner.as_str(),actual_app.as_str(),actual_nonce.as_str())!=(database,owner,app,nonce){return Err(Error::Unavailable)}Ok(())
+    if version!=5||(actual_db.as_str(),actual_owner.as_str(),actual_app.as_str(),actual_nonce.as_str())!=(database,owner,app,nonce){return Err(Error::Unavailable)}Ok(())
 }
-fn expected()->Value { serde_json::from_str(include_str!("superagent_catalog_v4.json")).expect("fixed superagent v3 catalog JSON") }
+fn expected()->Value { serde_json::from_str(include_str!("superagent_catalog_v5.json")).expect("fixed superagent v3 catalog JSON") }
 const CATALOG:&str=r#"
 WITH business_safety AS (WITH args AS (SELECT $1::text AS owner_role, $2::text AS app_role),
 roles AS (SELECT o.oid AS owner_oid, a.oid AS app_oid, a.rolsuper OR a.rolcreaterole OR a.rolcreatedb OR a.rolreplication OR a.rolbypassrls AS elevated
@@ -115,13 +115,13 @@ mod tests {
     use std::{io::Read,os::unix::fs::{MetadataExt,OpenOptionsExt,PermissionsExt},path::PathBuf};
     use tracing::instrument::WithSubscriber;
     #[test]
-    fn fixed_v3_catalog_contains_sources_and_rejects_drift() {
+    fn fixed_v5_catalog_contains_sources_and_rejects_drift() {
         let v=expected();
-        assert_eq!(v["tables"].as_array().unwrap().len(),16);
-        assert_eq!(v["columns"].as_array().unwrap().len(),138);
-        assert_eq!(v["constraints"].as_array().unwrap().len(),79);
-        assert_eq!(v["indexes"].as_array().unwrap().len(),25);
-        assert_eq!(v["columns"].as_array().unwrap().iter().filter(|x|x[3]==true).count(),124);
+        assert_eq!(v["tables"].as_array().unwrap().len(),19);
+        assert_eq!(v["columns"].as_array().unwrap().len(),154);
+        assert_eq!(v["constraints"].as_array().unwrap().len(),90);
+        assert_eq!(v["indexes"].as_array().unwrap().len(),28);
+        assert_eq!(v["columns"].as_array().unwrap().iter().filter(|x|x[3]==true).count(),140);
         for field in ["tables","columns","constraints","indexes"] {let mut altered=v.clone();altered[field].as_array_mut().unwrap().pop();assert_ne!(altered,v)}
         let mut unsafe_catalog=v.clone();unsafe_catalog["safe"]=false.into();assert_ne!(unsafe_catalog,v);
     }

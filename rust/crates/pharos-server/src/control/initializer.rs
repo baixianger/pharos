@@ -426,7 +426,7 @@ async fn initialize_component(
         let exists=tx.query_one_raw(stmt("SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname='pharos_superagent') AS value",vec![])).await.map_err(|_|E::Unavailable)?.ok_or(E::Unavailable)?.try_get::<bool>("","value").map_err(|_|E::Unavailable)?;
         if exists{return Err(E::AlreadyInitialized)}
         exec(&tx,include_str!("../business/superagent_schema.sql")).await?;
-        tx.execute_raw(stmt("INSERT INTO pharos_superagent.manifest(format_version,identity_nonce,identity_database,owner_role,app_role) VALUES(4,$1::text::uuid,$2,$3,$4)",vec![app_id.3.clone().into(),app_id.0.clone().into(),app_id.1.clone().into(),app_id.2.clone().into()])).await.map_err(|_|E::Unavailable)?;
+        tx.execute_raw(stmt("INSERT INTO pharos_superagent.manifest(format_version,identity_nonce,identity_database,owner_role,app_role) VALUES(5,$1::text::uuid,$2,$3,$4)",vec![app_id.3.clone().into(),app_id.0.clone().into(),app_id.1.clone().into(),app_id.2.clone().into()])).await.map_err(|_|E::Unavailable)?;
         let role=quoted(&app_id.2);
         exec(&tx,&format!("GRANT USAGE ON SCHEMA pharos_superagent TO {role}")).await?;
         exec(&tx,&format!("GRANT SELECT ON pharos_superagent.manifest TO {role}")).await?;
