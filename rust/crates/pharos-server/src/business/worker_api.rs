@@ -4,6 +4,7 @@ use super::{host_seam::HumanBusinessError, worker_seam::PgWorkerCapability};
 use crate::{TenantId, identity::PgIdentityStore};
 #[derive(Clone, Debug)]
 pub struct PgWorkerCommand {
+    pub node_id: String,
     pub operation_id: String,
     pub channel_id: String,
     pub thread_id: String,
@@ -29,6 +30,7 @@ impl PgWorkerCommand {
             "projectRef": self.project_ref,
             "leaseEpoch": self.lease_epoch,
             "leaseExpiresAt": self.lease_expires_at_ms,
+            "nodeId": self.node_id,
             "operation": "session.send",
             "objective": self.objective,
         })
@@ -52,6 +54,7 @@ impl PgWorkerSession {
     }
     pub async fn claim(&self) -> Result<Option<PgWorkerCommand>, HumanBusinessError> {
         Ok(self.0.claim().await?.map(|c| PgWorkerCommand {
+            node_id: c.node_id,
             operation_id: c.operation_id,
             channel_id: c.channel_id,
             thread_id: c.thread_id,
