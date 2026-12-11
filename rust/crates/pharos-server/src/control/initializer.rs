@@ -153,6 +153,7 @@ pub(crate) enum ComponentKind {
     Projects,
     Directory,
     ModelKeys,
+    Connections,
 }
 /// Borrowed only while the explicit initialization future is active.
 pub(crate) struct MigrationCredential<'a>(pub(crate) &'a str);
@@ -303,6 +304,7 @@ async fn initialize_component(
             ComponentKind::Projects => "SELECT pg_catalog.pg_try_advisory_xact_lock(1346914633, 11) AS value",
             ComponentKind::Directory => "SELECT pg_catalog.pg_try_advisory_xact_lock(1346914633, 12) AS value",
             ComponentKind::ModelKeys => "SELECT pg_catalog.pg_try_advisory_xact_lock(1346914633, 13) AS value",
+            ComponentKind::Connections => "SELECT pg_catalog.pg_try_advisory_xact_lock(1346914633, 14) AS value",
         };
         if !tx.query_one_raw(stmt(lock_sql,vec![])).await.map_err(|_| E::Unavailable)?.ok_or(E::Unavailable)?.try_get::<bool>("", "value").map_err(|_| E::Unavailable)? { return Err(E::Unavailable); }
         if identity(&tx).await? != app_id || current_role(&tx).await? != app_id.1 { return Err(E::UnsupportedSchema); }
@@ -512,6 +514,18 @@ async fn initialize_component(
         exec(&tx,&format!("GRANT UPDATE(revoked_at,ciphertext) ON pharos_model_keys.keys TO {role}")).await?;
         exec(&tx,&format!("GRANT UPDATE(runs,turns,input_tokens,output_tokens) ON pharos_model_keys.usage TO {role}")).await?;
         exec(&tx,&format!("GRANT UPDATE(plan,updated_at) ON pharos_model_keys.plans TO {role}")).await?;
+          }
+          ComponentKind::Connections => {
+        if !crate::business::measured_pg::connections() {return Err(E::Unavailable)}
+        let exists=tx.query_one_raw(stmt("SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname='pharos_connections') AS value",vec![])).await.map_err(|_|E::Unavailable)?.ok_or(E::Unavailable)?.try_get::<bool>("","value").map_err(|_|E::Unavailable)?;
+        if exists{return Err(E::AlreadyInitialized)}
+        exec(&tx,include_str!("../business/connections_schema.sql")).await?;
+        tx.execute_raw(stmt("INSERT INTO pharos_connections.manifest(format_version,identity_nonce,identity_database,owner_role,app_role) VALUES(1,$1::text::uuid,$2,$3,$4)",vec![app_id.3.clone().into(),app_id.0.clone().into(),app_id.1.clone().into(),app_id.2.clone().into()])).await.map_err(|_|E::Unavailable)?;
+        let role=quoted(&app_id.2);
+        exec(&tx,&format!("GRANT USAGE ON SCHEMA pharos_connections TO {role}")).await?;
+        exec(&tx,&format!("GRANT SELECT ON pharos_connections.manifest TO {role}")).await?;
+        exec(&tx,&format!("GRANT SELECT, INSERT ON pharos_connections.connections TO {role}")).await?;
+        exec(&tx,&format!("GRANT UPDATE(revoked_at,nonce,ciphertext) ON pharos_connections.connections TO {role}")).await?;
           }
           ComponentKind::Projects => {
         if !crate::business::measured_pg::projects() {return Err(E::Unavailable)}
