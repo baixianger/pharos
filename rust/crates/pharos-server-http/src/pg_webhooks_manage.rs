@@ -220,6 +220,110 @@ async fn receive(State(s): State<Arc<App>>, Path(hook): Path<String>, h: HeaderM
         Err(pharos_server::business::webhooks_pg::ReceiveError::Unavailable) => error(StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
     }
 }
+
+fn routine_json(tenant: &str, r: &pharos_server::business::webhooks_pg::PgRoutineInfo) -> Value {
+    json!({"routineId":r.routine_id,"tenantId":tenant,"channelId":r.channel_id,"name":r.name,"triggerKind":r.trigger_kind,"triggerRef":r.trigger_ref,"cronExpr":r.cron_expr,"timezone":r.timezone,"instruction":r.instruction,"enabled":r.enabled,"nextRunAtMs":r.next_run_at_ms,"lastRunAtMs":r.last_run_at_ms,"createdBy":r.created_by,"createdAt":r.created_at})
+}
+fn routine_failure(e: pharos_server::business::webhooks_pg::RoutineError) -> Response {
+    use pharos_server::business::webhooks_pg::RoutineError;
+    match e {
+        RoutineError::Invalid => error(StatusCode::BAD_REQUEST, "invalidRequest"),
+        RoutineError::NotFound => error(StatusCode::NOT_FOUND, "notFound"),
+        RoutineError::Unavailable => error(StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
+    }
+}
+async fn routines_store(s: &App, tenant: &TenantId) -> Result<pharos_server::business::webhooks_pg::PgRoutines, Response> {
+    pharos_server::business::webhooks_pg::PgRoutines::open(&s.authority.checked_store(), tenant).await.map_err(|_| error(StatusCode::SERVICE_UNAVAILABLE, "unavailable"))
+}
+fn json_content(h: &HeaderMap) -> bool {
+    h.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).and_then(|v| v.split(';').next()).map(str::trim) == Some("application/json")
+}
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CreateRoutineBody {
+    name: String,
+    trigger_kind: String,
+    #[serde(default)]
+    trigger_ref: Option<String>,
+    #[serde(default)]
+    cron_expr: Option<String>,
+    #[serde(default)]
+    timezone: Option<String>,
+    instruction: String,
+    #[serde(default)]
+    enabled: Option<bool>,
+}
+/// A missing `timezone` preserves the current zone; explicit null or "" resets
+/// to UTC, matching the SQLite surface.
+fn routine_timezone_patch<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    Ok(Some(<Option<String> as serde::Deserialize>::deserialize(deserializer)?.unwrap_or_default()))
+}
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct UpdateRoutineBody {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    trigger_ref: Option<Option<String>>,
+    #[serde(default)]
+    cron_expr: Option<String>,
+    #[serde(default, deserialize_with = "routine_timezone_patch")]
+    timezone: Option<String>,
+    #[serde(default)]
+    instruction: Option<String>,
+    #[serde(default)]
+    enabled: Option<bool>,
+}
+async fn list_routines(State(s): State<Arc<App>>, Path((tenant, channel)): Path<(String, String)>, h: HeaderMap) -> Response {
+    let (_, tenant_id) = match scope(&s, &h, &tenant).await { Ok(v) => v, Err(e) => return e };
+    let store = match routines_store(&s, &tenant_id).await { Ok(v) => v, Err(e) => return e };
+    match store.list(&channel).await {
+        Ok(rows) => response(StatusCode::OK, json!({"routines":rows.iter().map(|r|routine_json(tenant_id.as_str(),r)).collect::<Vec<_>>()})),
+        Err(e) => routine_failure(e),
+    }
+}
+async fn create_routine(State(s): State<Arc<App>>, Path((tenant, channel)): Path<(String, String)>, h: HeaderMap, b: Body) -> Response {
+    if !crate::human_client::origin(&h, &s.origins) { return error(StatusCode::FORBIDDEN, "forbidden"); }
+    if !json_content(&h) { return error(StatusCode::BAD_REQUEST, "invalidRequest"); }
+    let bytes = match to_bytes(b, 16_384).await { Ok(v) => v, Err(_) => return error(StatusCode::BAD_REQUEST, "invalidRequest") };
+    let body: CreateRoutineBody = match serde_json::from_slice(&bytes) { Ok(v) => v, Err(_) => return error(StatusCode::BAD_REQUEST, "invalidRequest") };
+    let (_, tenant_id) = match scope(&s, &h, &tenant).await { Ok(v) => v, Err(e) => return e };
+    let store = match routines_store(&s, &tenant_id).await { Ok(v) => v, Err(e) => return e };
+    let created_by = match s.authority.authenticate(&h).await { Ok(Some(p)) => p.principal().to_owned(), _ => return error(StatusCode::UNAUTHORIZED, "unauthorized") };
+    match store.create(&channel, &body.name, &body.trigger_kind, body.trigger_ref.as_deref(), body.cron_expr.as_deref(), body.timezone.as_deref(), &body.instruction, body.enabled.unwrap_or(true), &created_by, now_ms()).await {
+        Ok(info) => response(StatusCode::CREATED, json!({"routine":routine_json(tenant_id.as_str(),&info)})),
+        Err(e) => routine_failure(e),
+    }
+}
+async fn update_routine(State(s): State<Arc<App>>, Path((tenant, channel, routine)): Path<(String, String, String)>, h: HeaderMap, b: Body) -> Response {
+    if !crate::human_client::origin(&h, &s.origins) { return error(StatusCode::FORBIDDEN, "forbidden"); }
+    if !json_content(&h) { return error(StatusCode::BAD_REQUEST, "invalidRequest"); }
+    let bytes = match to_bytes(b, 16_384).await { Ok(v) => v, Err(_) => return error(StatusCode::BAD_REQUEST, "invalidRequest") };
+    let body: UpdateRoutineBody = match serde_json::from_slice(&bytes) { Ok(v) => v, Err(_) => return error(StatusCode::BAD_REQUEST, "invalidRequest") };
+    let (_, tenant_id) = match scope(&s, &h, &tenant).await { Ok(v) => v, Err(e) => return e };
+    let store = match routines_store(&s, &tenant_id).await { Ok(v) => v, Err(e) => return e };
+    let patch = pharos_server::business::webhooks_pg::RoutinePatch {
+        name: body.name.as_deref(),
+        trigger_ref: body.trigger_ref.as_ref().map(|v| v.as_deref()),
+        cron_expr: body.cron_expr.as_deref(),
+        timezone: body.timezone.as_ref().map(|v| Some(v.as_str())),
+        instruction: body.instruction.as_deref(),
+        enabled: body.enabled,
+    };
+    match store.update(&channel, &routine, patch, now_ms()).await {
+        Ok(info) => response(StatusCode::OK, json!({"routine":routine_json(tenant_id.as_str(),&info)})),
+        Err(e) => routine_failure(e),
+    }
+}
+async fn delete_routine(State(s): State<Arc<App>>, Path((tenant, channel, routine)): Path<(String, String, String)>, h: HeaderMap) -> Response {
+    if !crate::human_client::origin(&h, &s.origins) { return error(StatusCode::FORBIDDEN, "forbidden"); }
+    let (_, tenant_id) = match scope(&s, &h, &tenant).await { Ok(v) => v, Err(e) => return e };
+    let store = match routines_store(&s, &tenant_id).await { Ok(v) => v, Err(e) => return e };
+    match store.delete(&channel, &routine).await {
+        Ok(()) => response(StatusCode::OK, json!({"routineId":routine,"deleted":true})),
+        Err(e) => routine_failure(e),
+    }
+}
 pub async fn postgres_webhooks_router(
     authority: PgSessionAuthority,
     key: WebhookSecretKey,
@@ -232,5 +336,21 @@ pub async fn postgres_webhooks_router(
         .route("/api/v1/tenants/{tenant}/channels/{channel}/webhooks", get(list).post(create))
         .route("/api/v1/tenants/{tenant}/channels/{channel}/webhooks/{hook}", axum::routing::delete(revoke))
         .route("/webhooks/generic/{hook}", axum::routing::post(receive))
+        .route("/api/v1/tenants/{tenant}/channels/{channel}/routines", get(list_routines).post(create_routine))
+        .route("/api/v1/tenants/{tenant}/channels/{channel}/routines/{routine}", axum::routing::patch(update_routine).delete(delete_routine))
         .with_state(Arc::new(App { authority, ledger, key, origin, origins, wake })))
+}
+
+#[cfg(test)]
+mod routine_body_tests {
+    use super::*;
+    #[test]
+    fn timezone_patch_distinguishes_missing_null_and_value() {
+        let missing: UpdateRoutineBody = serde_json::from_value(json!({})).unwrap();
+        assert!(missing.timezone.is_none());
+        let reset: UpdateRoutineBody = serde_json::from_value(json!({"timezone": null})).unwrap();
+        assert_eq!(reset.timezone.as_deref(), Some(""));
+        let set: UpdateRoutineBody = serde_json::from_value(json!({"timezone": "Europe/Copenhagen"})).unwrap();
+        assert_eq!(set.timezone.as_deref(), Some("Europe/Copenhagen"));
+    }
 }

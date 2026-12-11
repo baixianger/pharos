@@ -4896,6 +4896,46 @@ pub(crate) async fn pg_run_ready_once(
 }
 
 
+/// Admit due cron routines for one configured channel as durable `cron`
+/// deliveries before the next run tick. A routine slot advances only after the
+/// admission transaction committed, so a failed wake stays retryable.
+#[allow(dead_code)]
+pub(crate) async fn pg_wake_due_routines(
+    service: &pharos_server::business::PgSuperAgentService,
+    identity: &pharos_server::identity::PgIdentityStore,
+    tenant: &TenantId,
+    channel: &str,
+) {
+    let Ok(routines) = pharos_server::business::webhooks_pg::PgRoutines::open(identity, tenant).await else { return };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_millis()).ok())
+        .unwrap_or(0);
+    let Ok(due) = routines.due(channel, now).await else { return };
+    for entry in due {
+        let routine = &entry.routine;
+        if routine.channel_id != channel || routine.trigger_kind != "cron" {
+            continue;
+        }
+        let payload = serde_json::json!({
+            "provider": "routine",
+            "origin": format!("routine:{}", routine.routine_id),
+            "routineId": routine.routine_id,
+            "routineName": routine.name,
+            "scheduledSlotMs": entry.scheduled_slot_ms,
+            "instruction": routine.instruction,
+            "payloadOmitted": false
+        })
+        .to_string();
+        let digest = hex::encode(Sha256::digest(payload.as_bytes()));
+        let delivery = format!("routine:{}:{}", routine.routine_id, entry.scheduled_slot_ms);
+        if service.wake_webhook(&delivery, &digest, "cron", &payload).await.is_ok() {
+            let _ = routines.acknowledge(&entry, now).await;
+        }
+    }
+}
+
 /// Stable non-secret profile id derived only from its configured scope.
 pub(crate) fn pg_profile_id(binding:&WorkerBinding)->String {
     let scope=serde_json::json!([binding.tenant,binding.channel,binding.principal,binding.member_instance,binding.agent,binding.model_ref]).to_string();
@@ -5031,16 +5071,21 @@ pub(crate) async fn pg_worker_loop(
                 };
             match credential {
                 Err(state) => state,
-                Ok(credential) => match pg_run_ready_once(
-                    service,
-                    &binding,
-                    &profiles,
-                    &profile_id,
-                    cancelled.clone(),
-                    &supervisor,
-                    credential.as_ref().map(|value| value.as_str()),
-                )
-                .await
+                Ok(credential) => match {
+                    // Admit due cron work before the run tick so a freshly
+                    // created run can be consumed in this same iteration.
+                    pg_wake_due_routines(service, &identity, &tenant, &binding.channel).await;
+                    pg_run_ready_once(
+                        service,
+                        &binding,
+                        &profiles,
+                        &profile_id,
+                        cancelled.clone(),
+                        &supervisor,
+                        credential.as_ref().map(|value| value.as_str()),
+                    )
+                    .await
+                }
                 {
                     Ok(turned) => {
                         last_detail = None;

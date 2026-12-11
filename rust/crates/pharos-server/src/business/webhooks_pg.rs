@@ -2,7 +2,7 @@
 //! with the host webhook key under a channel/hook-specific AAD.
 use crate::{TenantId, identity::PgIdentityStore, webhooks_store::WebhookSecretKey, WebhookAuthMode};
 use aes_gcm::{Aes256Gcm, Nonce, aead::{Aead, KeyInit, Payload}};
-use better_auth::seaorm::sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement, Value as SeaValue};
+use better_auth::seaorm::sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement, TransactionTrait, Value as SeaValue};
 use rand::RngCore;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -165,6 +165,284 @@ impl PgWebhooksStore {
     }
 }
 
+
+/// Shared manifest fence: routines and hooks both refuse to operate unless the
+/// component manifest matches the checked identity pool.
+async fn checked_webhooks_database(identity: &PgIdentityStore) -> Result<DatabaseConnection, ()> {
+    let (database, owner, app, nonce) =
+        crate::control::initializer::checked_identity(identity).await.map_err(|_| ())?;
+    let db = identity.database();
+    let row = db.query_one_raw(stmt("SELECT format_version,identity_nonce::text AS nonce,identity_database,owner_role,app_role FROM pharos_webhooks.manifest", vec![])).await.map_err(|_| ())?.ok_or(())?;
+    let format: i32 = row.try_get("", "format_version").map_err(|_| ())?;
+    let nonce_db: String = row.try_get("", "nonce").map_err(|_| ())?;
+    let database_db: String = row.try_get("", "identity_database").map_err(|_| ())?;
+    let owner_db: String = row.try_get("", "owner_role").map_err(|_| ())?;
+    let app_db: String = row.try_get("", "app_role").map_err(|_| ())?;
+    if format != 1 || nonce_db != nonce || database_db != database || owner_db != owner || app_db != app {
+        return Err(());
+    }
+    Ok(db)
+}
+
+#[derive(Clone, Debug)]
+pub struct PgRoutineInfo {
+    pub routine_id: String,
+    pub channel_id: String,
+    pub name: String,
+    pub trigger_kind: String,
+    pub trigger_ref: Option<String>,
+    pub cron_expr: Option<String>,
+    pub timezone: String,
+    pub instruction: String,
+    pub enabled: bool,
+    pub next_run_at_ms: Option<i64>,
+    pub last_run_at_ms: Option<i64>,
+    pub created_by: String,
+    pub created_at: i64,
+}
+#[derive(Clone, Debug)]
+pub struct PgDueRoutine {
+    pub routine: PgRoutineInfo,
+    pub scheduled_slot_ms: i64,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoutineError {
+    Invalid,
+    NotFound,
+    Unavailable,
+}
+pub struct RoutinePatch<'a> {
+    pub name: Option<&'a str>,
+    pub trigger_ref: Option<Option<&'a str>>,
+    pub cron_expr: Option<&'a str>,
+    /// `None` preserves, `Some(None)`/`Some("")` reset to UTC, `Some(Some(tz))` replaces.
+    pub timezone: Option<Option<&'a str>>,
+    pub instruction: Option<&'a str>,
+    pub enabled: Option<bool>,
+}
+fn routine_tz(value: Option<&str>) -> Result<String, RoutineError> {
+    let name = value.unwrap_or("UTC").trim();
+    let name = if name.is_empty() { "UTC" } else { name };
+    name.parse::<chrono_tz::Tz>().map_err(|_| RoutineError::Invalid)?;
+    Ok(name.to_owned())
+}
+fn routine_instruction(value: &str) -> Result<String, RoutineError> {
+    if value.trim().is_empty()
+        || value.len() > 4096
+        || value.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+    {
+        return Err(RoutineError::Invalid);
+    }
+    Ok(value.to_owned())
+}
+fn routine_name(value: &str) -> Result<String, RoutineError> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || trimmed.len() > 128 || trimmed.chars().any(char::is_control) {
+        return Err(RoutineError::Invalid);
+    }
+    Ok(trimmed.to_owned())
+}
+fn next_fire(expr: &str, timezone: &str, now_ms: i64) -> Result<i64, RoutineError> {
+    crate::webhooks_store::next_fire_ms_in_tz(expr, timezone, now_ms).map_err(|_| RoutineError::Invalid)
+}
+/// Cron routines live in the same measured component as hooks; this view holds
+/// no webhook secret and therefore needs no host key.
+pub struct PgRoutines {
+    db: DatabaseConnection,
+    tenant: String,
+}
+impl PgRoutines {
+    pub async fn open(identity: &PgIdentityStore, tenant: &TenantId) -> Result<Self, RoutineError> {
+        let db = checked_webhooks_database(identity).await.map_err(|_| RoutineError::Unavailable)?;
+        Ok(Self { db, tenant: tenant.as_str().to_owned() })
+    }
+    pub async fn create(
+        &self,
+        channel: &str,
+        name: &str,
+        trigger_kind: &str,
+        trigger_ref: Option<&str>,
+        cron_expr: Option<&str>,
+        timezone: Option<&str>,
+        instruction: &str,
+        enabled: bool,
+        created_by: &str,
+        now_ms: i64,
+    ) -> Result<PgRoutineInfo, RoutineError> {
+        if !id_ok(channel) || !id_ok(created_by) || now_ms <= 0 || !crate::webhooks_store::ROUTINE_TRIGGER_KINDS.contains(&trigger_kind) {
+            return Err(RoutineError::Invalid);
+        }
+        if trigger_kind == "linear" {
+            return Err(RoutineError::Invalid);
+        }
+        let name = routine_name(name)?;
+        let instruction = routine_instruction(instruction)?;
+        if let Some(reference) = trigger_ref {
+            if !id_ok(reference) {
+                return Err(RoutineError::Invalid);
+            }
+        }
+        let timezone = routine_tz(timezone)?;
+        let (cron_expr, next_run_at_ms) = if trigger_kind == "cron" {
+            let expr = cron_expr.ok_or(RoutineError::Invalid)?.trim().to_owned();
+            let next = next_fire(&expr, &timezone, now_ms)?;
+            (Some(expr), enabled.then_some(next))
+        } else {
+            if cron_expr.is_some() {
+                return Err(RoutineError::Invalid);
+            }
+            (None, None)
+        };
+        let routine_id = format!("rtn_{}", uuid::Uuid::new_v4().simple());
+        self.db.execute_raw(stmt(
+            "INSERT INTO pharos_webhooks.channel_routines(tenant_id,channel_id,routine_id,name,trigger_kind,trigger_ref,cron_expr,timezone,instruction,enabled,next_run_at_ms,last_run_at_ms,created_by,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,NULL,$12,$13)",
+            vec![self.tenant.clone().into(), channel.into(), routine_id.clone().into(), name.clone().into(), trigger_kind.into(), trigger_ref.map(str::to_owned).into(), cron_expr.clone().into(), timezone.clone().into(), instruction.clone().into(), enabled.into(), next_run_at_ms.into(), created_by.into(), now_ms.into()],
+        )).await.map_err(|_| RoutineError::Unavailable)?;
+        Ok(PgRoutineInfo { routine_id, channel_id: channel.into(), name, trigger_kind: trigger_kind.into(), trigger_ref: trigger_ref.map(str::to_owned), cron_expr, timezone, instruction, enabled, next_run_at_ms, last_run_at_ms: None, created_by: created_by.into(), created_at: now_ms })
+    }
+    pub async fn list(&self, channel: &str) -> Result<Vec<PgRoutineInfo>, RoutineError> {
+        if !id_ok(channel) {
+            return Err(RoutineError::Invalid);
+        }
+        let rows = self.db.query_all_raw(stmt(
+            "SELECT routine_id,channel_id,name,trigger_kind,trigger_ref,cron_expr,timezone,instruction,enabled,next_run_at_ms,last_run_at_ms,created_by,created_at FROM pharos_webhooks.channel_routines WHERE tenant_id=$1 AND channel_id=$2 ORDER BY created_at,routine_id LIMIT 201",
+            vec![self.tenant.clone().into(), channel.into()],
+        )).await.map_err(|_| RoutineError::Unavailable)?;
+        if rows.len() > 200 {
+            return Err(RoutineError::Unavailable);
+        }
+        rows.iter().map(routine_from_row).collect()
+    }
+    /// One transaction keeps schedule edits serialized against worker acknowledgements.
+    pub async fn update(&self, channel: &str, routine: &str, patch: RoutinePatch<'_>, now_ms: i64) -> Result<PgRoutineInfo, RoutineError> {
+        if !id_ok(channel) || !id_ok(routine) || now_ms <= 0 {
+            return Err(RoutineError::Invalid);
+        }
+        let tx = self.db.begin().await.map_err(|_| RoutineError::Unavailable)?;
+        let current = tx.query_one_raw(stmt(
+            "SELECT routine_id,channel_id,name,trigger_kind,trigger_ref,cron_expr,timezone,instruction,enabled,next_run_at_ms,last_run_at_ms,created_by,created_at FROM pharos_webhooks.channel_routines WHERE tenant_id=$1 AND channel_id=$2 AND routine_id=$3 FOR UPDATE",
+            vec![self.tenant.clone().into(), channel.into(), routine.into()],
+        )).await.map_err(|_| RoutineError::Unavailable)?.ok_or(RoutineError::NotFound)?;
+        let mut info = routine_from_row(&current)?;
+        if info.trigger_kind == "linear" && patch.enabled != Some(false) {
+            return Err(RoutineError::Invalid);
+        }
+        if let Some(name) = patch.name {
+            info.name = routine_name(name)?;
+        }
+        if let Some(reference) = patch.trigger_ref {
+            if let Some(value) = reference {
+                if !id_ok(value) {
+                    return Err(RoutineError::Invalid);
+                }
+            }
+            info.trigger_ref = reference.map(str::to_owned);
+        }
+        if let Some(instruction) = patch.instruction {
+            info.instruction = routine_instruction(instruction)?;
+        }
+        let mut schedule_changed = false;
+        if let Some(timezone) = patch.timezone {
+            info.timezone = routine_tz(timezone)?;
+            schedule_changed = true;
+        }
+        if let Some(expr) = patch.cron_expr {
+            if info.trigger_kind != "cron" {
+                return Err(RoutineError::Invalid);
+            }
+            let trimmed = expr.trim().to_owned();
+            next_fire(&trimmed, &info.timezone, now_ms)?;
+            info.cron_expr = Some(trimmed);
+            schedule_changed = true;
+        }
+        if let Some(enabled) = patch.enabled {
+            if info.enabled != enabled {
+                info.enabled = enabled;
+                schedule_changed = true;
+            }
+        }
+        if info.trigger_kind == "cron" && schedule_changed {
+            info.next_run_at_ms = if info.enabled {
+                Some(next_fire(info.cron_expr.as_deref().ok_or(RoutineError::Unavailable)?, &info.timezone, now_ms)?)
+            } else {
+                None
+            };
+        }
+        tx.execute_raw(stmt(
+            "UPDATE pharos_webhooks.channel_routines SET name=$1,trigger_ref=$2,cron_expr=$3,timezone=$4,instruction=$5,enabled=$6,next_run_at_ms=$7 WHERE tenant_id=$8 AND channel_id=$9 AND routine_id=$10",
+            vec![info.name.clone().into(), info.trigger_ref.clone().into(), info.cron_expr.clone().into(), info.timezone.clone().into(), info.instruction.clone().into(), info.enabled.into(), info.next_run_at_ms.into(), self.tenant.clone().into(), channel.into(), routine.into()],
+        )).await.map_err(|_| RoutineError::Unavailable)?;
+        tx.commit().await.map_err(|_| RoutineError::Unavailable)?;
+        Ok(info)
+    }
+    pub async fn delete(&self, channel: &str, routine: &str) -> Result<(), RoutineError> {
+        if !id_ok(channel) || !id_ok(routine) {
+            return Err(RoutineError::Invalid);
+        }
+        let changed = self.db.execute_raw(stmt(
+            "DELETE FROM pharos_webhooks.channel_routines WHERE tenant_id=$1 AND channel_id=$2 AND routine_id=$3",
+            vec![self.tenant.clone().into(), channel.into(), routine.into()],
+        )).await.map_err(|_| RoutineError::Unavailable)?.rows_affected();
+        if changed == 0 {
+            return Err(RoutineError::NotFound);
+        }
+        Ok(())
+    }
+    /// Read due slots; the worker admits a run before acknowledging, so a failed
+    /// admission leaves the same slot retryable.
+    pub async fn due(&self, channel: &str, now_ms: i64) -> Result<Vec<PgDueRoutine>, RoutineError> {
+        if !id_ok(channel) || now_ms <= 0 {
+            return Err(RoutineError::Invalid);
+        }
+        let rows = self.db.query_all_raw(stmt(
+            "SELECT routine_id,channel_id,name,trigger_kind,trigger_ref,cron_expr,timezone,instruction,enabled,next_run_at_ms,last_run_at_ms,created_by,created_at FROM pharos_webhooks.channel_routines WHERE tenant_id=$1 AND channel_id=$2 AND trigger_kind='cron' AND enabled AND next_run_at_ms IS NOT NULL AND next_run_at_ms<=$3 ORDER BY next_run_at_ms,routine_id LIMIT 101",
+            vec![self.tenant.clone().into(), channel.into(), now_ms.into()],
+        )).await.map_err(|_| RoutineError::Unavailable)?;
+        if rows.len() > 100 {
+            return Err(RoutineError::Unavailable);
+        }
+        let mut out = Vec::new();
+        for row in rows {
+            let routine = routine_from_row(&row)?;
+            let scheduled_slot_ms = routine.next_run_at_ms.ok_or(RoutineError::Unavailable)?;
+            out.push(PgDueRoutine { routine, scheduled_slot_ms });
+        }
+        Ok(out)
+    }
+    /// CAS on the slot makes duplicate acknowledgement harmless.
+    pub async fn acknowledge(&self, entry: &PgDueRoutine, now_ms: i64) -> Result<(), RoutineError> {
+        if entry.routine.channel_id.is_empty() || now_ms <= 0 {
+            return Err(RoutineError::Invalid);
+        }
+        let next = match entry.routine.cron_expr.as_deref() {
+            Some(expr) => Some(next_fire(expr, &entry.routine.timezone, now_ms)?),
+            None => None,
+        };
+        self.db.execute_raw(stmt(
+            "UPDATE pharos_webhooks.channel_routines SET last_run_at_ms=$1,next_run_at_ms=$2 WHERE tenant_id=$3 AND channel_id=$4 AND routine_id=$5 AND enabled AND next_run_at_ms=$6",
+            vec![now_ms.into(), next.into(), self.tenant.clone().into(), entry.routine.channel_id.clone().into(), entry.routine.routine_id.clone().into(), entry.scheduled_slot_ms.into()],
+        )).await.map_err(|_| RoutineError::Unavailable)?;
+        Ok(())
+    }
+}
+fn routine_from_row(row: &better_auth::seaorm::sea_orm::QueryResult) -> Result<PgRoutineInfo, RoutineError> {
+    Ok(PgRoutineInfo {
+        routine_id: row.try_get("", "routine_id").map_err(|_| RoutineError::Unavailable)?,
+        channel_id: row.try_get("", "channel_id").map_err(|_| RoutineError::Unavailable)?,
+        name: row.try_get("", "name").map_err(|_| RoutineError::Unavailable)?,
+        trigger_kind: row.try_get("", "trigger_kind").map_err(|_| RoutineError::Unavailable)?,
+        trigger_ref: row.try_get("", "trigger_ref").map_err(|_| RoutineError::Unavailable)?,
+        cron_expr: row.try_get("", "cron_expr").map_err(|_| RoutineError::Unavailable)?,
+        timezone: row.try_get("", "timezone").map_err(|_| RoutineError::Unavailable)?,
+        instruction: row.try_get("", "instruction").map_err(|_| RoutineError::Unavailable)?,
+        enabled: row.try_get("", "enabled").map_err(|_| RoutineError::Unavailable)?,
+        next_run_at_ms: row.try_get("", "next_run_at_ms").map_err(|_| RoutineError::Unavailable)?,
+        last_run_at_ms: row.try_get("", "last_run_at_ms").map_err(|_| RoutineError::Unavailable)?,
+        created_by: row.try_get("", "created_by").map_err(|_| RoutineError::Unavailable)?,
+        created_at: row.try_get("", "created_at").map_err(|_| RoutineError::Unavailable)?,
+    })
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReceiveError { NotFound, Unauthorized, TooLarge, RateLimited, Unavailable }
 #[derive(Clone, Debug)]
@@ -255,5 +533,24 @@ impl PgWebhooksStore {
         db.execute_raw(stmt("INSERT INTO pharos_webhooks.webhook_events(tenant_id,hook_id,event_id,delivery_id,status,created_at) VALUES($1,$2,$3,$4,'accepted',$5) ON CONFLICT(tenant_id,hook_id,event_id) DO NOTHING", vec![tenant.clone().into(), hook_id.into(), event_id.clone().into(), delivery_id.clone().into(), now_ms.into()])).await.map_err(|_| ReceiveError::Unavailable)?;
         db.execute_raw(stmt("INSERT INTO pharos_webhooks.webhook_audit(tenant_id,channel_id,hook_id,actor_principal,event_type,event_id,created_at) VALUES($1,$2,$3,NULL,'accepted',$4,$5)", vec![tenant.clone().into(), channel.clone().into(), hook_id.into(), event_id.clone().into(), now_ms.into()])).await.map_err(|_| ReceiveError::Unavailable)?;
         Ok(ReceivedEvent { event_id, hook_id: hook_id.to_owned(), channel_id: channel, tenant_id: tenant, delivery_id })
+    }
+}
+
+#[cfg(test)]
+mod routine_tests {
+    use super::*;
+    #[test]
+    fn timezone_defaults_and_rejects_unknown_names() {
+        assert_eq!(routine_tz(None).unwrap(), "UTC");
+        assert_eq!(routine_tz(Some("  ")).unwrap(), "UTC");
+        assert_eq!(routine_tz(Some(" Europe/Copenhagen ")).unwrap(), "Europe/Copenhagen");
+        assert_eq!(routine_tz(Some("Nowhere/Nope")), Err(RoutineError::Invalid));
+        assert_eq!(routine_tz(Some("UTC-5")), Err(RoutineError::Invalid));
+    }
+    #[test]
+    fn cron_fire_uses_the_named_zone() {
+        // 2026-12-11T00:00:00Z; 09:00 Copenhagen is 08:00Z in December.
+        assert_eq!(next_fire("0 9 * * *", "Europe/Copenhagen", 1_796_947_200_000).unwrap(), 1_796_976_000_000);
+        assert_eq!(next_fire("0 9 * * *", "UTC", 1_796_947_200_000).unwrap(), 1_796_979_600_000);
     }
 }
