@@ -236,6 +236,14 @@ async fn session(
     mut outgoing: UnboundedReceiver<Message>,
     worker: PgWorkerSession,
 ) {
+    // The Node client expects Welcome before it sends Hello.
+    let welcome = NodeStreamServerFrame::Welcome { heartbeat_interval_ms: 30_000 };
+    if let Some(frame) = server_frame(&welcome) {
+        if socket.send(frame).await.is_err() {
+            hub.remove(&tenant, &expected_node, connection);
+            return;
+        }
+    }
     let hello = tokio::time::timeout(Duration::from_secs(10), socket.recv()).await;
     let accepted = match hello {
         Ok(Some(Ok(Message::Text(text)))) => match serde_json::from_str::<NodeStreamClientFrame>(&text) {
@@ -250,13 +258,6 @@ async fn session(
         let _ = socket.send(Message::Close(None)).await;
         hub.remove(&tenant, &expected_node, connection);
         return;
-    }
-    let welcome = NodeStreamServerFrame::Welcome { heartbeat_interval_ms: 30_000 };
-    if let Some(frame) = server_frame(&welcome) {
-        if socket.send(frame).await.is_err() {
-            hub.remove(&tenant, &expected_node, connection);
-            return;
-        }
     }
     eprintln!("pg node stream connected: {expected_node}");
     dispatch_next(&worker, &mut socket).await;
