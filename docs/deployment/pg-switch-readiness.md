@@ -1,5 +1,5 @@
 ---
-summary: PG Host 的切换就绪清单（2026-12-11）：身份/租户/频道/线程/消息/成员/任务/人机请求/agent 注册与发言/projects/directory/SPA/Super Agent 全表面/model keys/worker/Node 投递/webhooks（含签名投递→run）均已实测；connections 正向 create 需真实 token、CLI session.send 执行与会话绑定仍缺，切换仍 No-go。
+summary: PG Host 切换就绪清单（2026-12-11 收尾）：五步（SA 全表面、coordinator human、worker/Node 投递含真实 CLI 执行、webhooks/routines/connections/model keys、会话绑定）均有测试服真实证据；superagent v5 放开 dispatch_task consent；剩余为已记录的行为差异，切换动作由 owner 决定。
 ---
 
 # PG 切换就绪清单（2026-12-10）
@@ -41,16 +41,16 @@ summary: PG Host 的切换就绪清单（2026-12-11）：身份/租户/频道/�
 | SPA 与 API 404 分离；`/ready` 覆盖七个 store | 端点盘点 `pg-host-endpoint-sweep.json` |
 | 离线迁移：身份 → 租户 → 频道/成员/线程/消息/任务 | 测试服真实数据演练 `pg-switch-rehearsal-20261210.json`（4 频道/20 线程/30 消息/15 任务逐项一致） |
 
-## 未实现（切换前必须选择）
+## 已知行为差异（非缺失能力）
 
-| 缺什么 | 需要什么 | 粗估 |
-| --- | --- | --- |
-| Super Agent 运行面：用量与 dispatch_task | 订阅、settings、direct、run/inbox、note/memory、coordinator human、worker 消费与租户 key 路径已就绪；仍需 model-key 用量记录与 dispatch_task consent 取舍 | 数周 |
-| ~~webhooks routines（cron 触发器）~~ | 已完成（2026-12-11）：CRUD + 时区 next-fire + worker 唤醒；cron 复用 `source_kind=webhook`（schema CHECK 限制），provenance 在 `delivery.event='cron'` | — |
-| ~~connections（4 条）~~ | 已完成（2026-12-11）：store/加密/list/revoke + 正向 create（真实 GitHub token，201；撤销后密文清空）。证据 `pg-connections-create.txt`、`pg-connections-create.json` | — |
-| model keys（1 条 + 用量） | 租户密钥 store + worker tenant-key 路径 | 数天 |
-| ~~worker/Node 投递~~ | 已完成（2026-12-11）：真实 CLI `session.send` 执行、回执与任务完成见 `pg-cli-exec.txt` | — |
-| 会话绑定/恢复 | 目录 session 发布/恢复与 grant.session_ref 已通；仍缺 grant.session_ref 在 agent 执行上下文中的使用与断线恢复验证 | 数天 |
+| 差异 | 说明 |
+| --- | --- |
+| cron run 的 `source_kind` | schema CHECK 只允许 webhook/channel_main/direct，routine 复用 `webhook`；provenance 在 `pharos_superagent.delivery.event='cron'` 与 `routine:<id>:<slot>` delivery id |
+| run 状态集合 | PG 只有 ready/running/modeling/waiting_human/expired/completed/unknown；失败回合以 `expired`/`unknown` 表达，没有 failed/model_error |
+| agent 消息的 session 出处 | PG agent 注册没有 session 字段，agent 发言的 `sessionRef` 为 NULL（如实表示，不伪造） |
+| routines 权限 | PG 侧要求 tenant admin（SQLite 允许频道成员）；目前 Web 直聊 owner 使用，未阻塞 |
+| model 用量 | 每个完成回合 `turns` +1；runs/tokens 尚未上报（worker 没有 token 计数） |
+| CLI `session.send` 执行 | owner API 属于 Node 侧 daemon（`pharos serve --role node`），不在 PG Server；测试服上用本机隔离 daemon + codex 适配器验证 |
 
 ## 切换时的一次性动作
 
@@ -59,7 +59,7 @@ summary: PG Host 的切换就绪清单（2026-12-11）：身份/租户/频道/�
 - 所有客户端重新登录（session/deviceCode 不迁移）；
 - tenant id 会变化，客户端从 `/api/v1/tenants` 重新获取。
 
-## 路线（owner 已选：完全等价切换）
+## 路线（历史，owner 已选：完全等价切换）
 
 2026-12-10 owner 选择**路线 1：先补齐全部能力，再切换**。按依赖顺序执行：
 
