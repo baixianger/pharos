@@ -83,6 +83,7 @@ pub async fn router(
         .await
         .map_err(|_| "PostgreSQL business unavailable")?;
     let model_key = pharos_server::model_keys_store::ModelKeyEncryptionKey::derive_from_host_secret(&secret);
+    let connections_key = pharos_server::webhooks_store::WebhookSecretKey::derive_from_host_secret(&secret);
     let model_keys = Arc::new(
         pharos_server::model_keys_pg::PgModelKeysStore::open(&identity, model_key)
             .await
@@ -258,7 +259,6 @@ pub async fn router(
         )
         .await
         .map_err(|_| "PostgreSQL model keys surface unavailable")?;
-    let connections_key = pharos_server::webhooks_store::WebhookSecretKey::derive_from_host_secret(&secret);
     let connections = pharos_server_http::pg_connections_manage::postgres_connections_router(
         authority.clone(),
         connections_key,
