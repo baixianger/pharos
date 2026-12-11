@@ -36,6 +36,7 @@ summary: PG Host 的切换就绪清单（2026-12-11）：身份/租户/频道/�
 | cron routines：owner CRUD、IANA 时区 next-fire、worker 按槽位唤醒 run 并推进下一次、校验/禁用/删除 | `pg-routines.txt`、`pg-routines.json`、`pg-routines-final.json` |
 | 不支持的固定工具调用不再卡住频道：pending 工具落 `terminal` 错误结果、模型继续；过期 running lease 在无外部副作用时自动 `expired` 并释放 fence | `pg-tool-settle.txt`、`pg-tool-settle.json`、`pg-tool-wedge-repair.txt` |
 | grant.session_ref ↔ 目录 session：dispatch 时在任务事务内重验；session 撤下后 dispatch 403 且任务不变；重新发布后可派发；租约过期重连 claim 拿到新 epoch、同一 sessionRef；started 后不再被重 claim | `pg-session-binding.txt`、`pg-session-binding.json` |
+| 真实 CLI `session.send` 执行：dispatch → WS Dispatch（已连接也可即时收到）→ journal → 本地 owner daemon（codex 适配器）真实回合 → started/completed 回执 → task completed，结果为模型回答 | `pg-cli-exec.txt`、`pg-cli-exec-journal.json` |
 | SPA 与 API 404 分离；`/ready` 覆盖七个 store | 端点盘点 `pg-host-endpoint-sweep.json` |
 | 离线迁移：身份 → 租户 → 频道/成员/线程/消息/任务 | 测试服真实数据演练 `pg-switch-rehearsal-20261210.json`（4 频道/20 线程/30 消息/15 任务逐项一致） |
 
@@ -47,7 +48,7 @@ summary: PG Host 的切换就绪清单（2026-12-11）：身份/租户/频道/�
 | ~~webhooks routines（cron 触发器）~~ | 已完成（2026-12-11）：CRUD + 时区 next-fire + worker 唤醒；cron 复用 `source_kind=webhook`（schema CHECK 限制），provenance 在 `delivery.event='cron'` | — |
 | connections（4 条） | store/加密/list/revoke 已完成；正向 create 需有效 GitHub token（registry 里的 ghu_ 已过期，2026-12-11 实测 401）| 待 owner 提供 token |
 | model keys（1 条 + 用量） | 租户密钥 store + worker tenant-key 路径 | 数天 |
-| worker/Node 投递 | SA worker、Node 注册/目录/流、grant、owner dispatch、HTTP/WS claim-receipt、真实 CLI 握手与 claim 已跑通；CLI 的 session.send 执行仍缺 session mapping/journal | 数天 |
+| ~~worker/Node 投递~~ | 已完成（2026-12-11）：真实 CLI `session.send` 执行、回执与任务完成见 `pg-cli-exec.txt` | — |
 | 会话绑定/恢复 | 目录 session 发布/恢复与 grant.session_ref 已通；仍缺 grant.session_ref 在 agent 执行上下文中的使用与断线恢复验证 | 数天 |
 
 ## 切换时的一次性动作
@@ -72,12 +73,13 @@ summary: PG Host 的切换就绪清单（2026-12-11）：身份/租户/频道/�
 
 ## 切换结论（2026-12-11）
 
-**No-go。** 当前镜像 `sha256:e83c57b2…`（`3244d689`）在测试服通过：
+**No-go。** 当前镜像 `sha256:f72ec071…`（`e58cca24`）在测试服通过：
 
 - 签名 webhook 202 → run `source_kind=webhook` → worker 完成（pre/post 密码轮换各一次）；重放同 delivery 不产生第二个 run；无 worker 的频道保持 `accepted/admission_pending`。
 - cron routine 创建后由 worker 在槽位唤醒 run 并完成，下一槽位自动推进；PATCH/禁用/时区重置/删除均实测。
 - 模型调用本表面不支持的只读工具时，工具被记为 terminal 错误、run 继续并完成；过期的 running run 自动 `expired` 并释放频道 fence。
 - 会话绑定：dispatch 重验目录 session（撤下 → 403 且任务不变）；leased 断开后重连拿到 epoch 2 且 sessionRef 不变；started 后不可重 claim。
+- 真实 CLI 执行：Node 侧 owner daemon（codex 适配器）+ repo CLI 通过隧道连 PG Server，dispatch 后由 WS 送达、执行真实回合并回执，task 结果为模型回答。
 - SA direct run `completed`；节点自持 session 3 条；connections 列表 200；worker grant → dispatch → claim → receipt（HTTP 与 WS）已通。
 - 仍缺：CLI `session.send` 执行（需 journal + 本地 owner API）；grant.session_ref 在 agent 执行上下文的绑定验证；connections 正向 create 未用真实 token 验证。
 - 2026-12-11 又发生一次配置 URL 误打印，两个 PG 角色密码已再次轮换（`pg-password-rotation-2.txt`）。

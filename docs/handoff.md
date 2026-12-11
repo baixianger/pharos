@@ -1,5 +1,5 @@
 ---
-summary: 2026-12-11：PG Host 的签名 webhook 与 cron routines 都能产生 Super Agent run 并由 worker 完成；不支持的固定工具不再卡住频道、过期 running lease 自动释放；下一步是 connections 正向 create、CLI session.send 执行与会话绑定，最后切换。
+summary: 2026-12-11：PG Host 的 webhooks/routines/会话绑定/真实 CLI session.send 执行都已跑通；只剩 connections 正向 create 需要有效 token，切换由 owner 决定。
 ---
 
 # Handoff — 2026-12-10（PG Host 车道，第二轮）
@@ -61,7 +61,8 @@ summary: 2026-12-11：PG Host 的签名 webhook 与 cron routines 都能产生 S
 46. 工具/租约卡死修复：模型若在本表面调用不支持的固定工具（如 `list_channel_messages`），旧代码会让 run 永远 `running`、`channel.active_run` 永久占住。现把 pending 的未知工具写成 `terminal` + `tool_not_supported_on_this_surface` 错误结果，模型下一回合继续；running/modeling 的过期 run 在没有 `unknown/dispatched` 工具时自动 `expired` 并释放 fence。实测：工具回合 `completed`（steps 2、tools 1），被卡住的 `befc6641…` 上线后一个 tick 内变 `expired`、`active_run` 清空。证据 `pg-tool-settle.txt`、`pg-tool-settle.json`；坑 `internal/pitfalls/2026-12-11_pg-unsupported-tool-wedges.md`。
 48. 会话绑定：dispatch 现在在任务变更事务内重验 grant 绑定的目录 session（human `dispatch_checked` + agent `dispatch_task`）。实测：session 撤下 → dispatch 403、任务保持 ready/1；重新发布 → 200；leased 断开 63 秒后重 claim 拿到 epoch 2、sessionRef 不变；`started` 之后的 attempt 不再被重 claim（节点必须用 journal 完成同一 operation）。证据 `pg-session-binding.txt`、`pg-session-binding.json`。
 49. connections 正向 create 仍卡在 token：registry 的 GitHub 凭据是过期的 ghu_ OAuth token（`/user` 401），create 在落库前返回 502。等 owner 提供有效 PAT 或明确记为切换前降级。证据 `pg-connections-create-known-gap.txt`。
-50. 密码二次轮换：`tunnel.json` 被误 cat，两个 PG 角色密码已轮换、5 个配置 JSON 与 secrets 重写、pg-host 重启后 `/ready` 200、worker authenticated、签名投递再次完成（run `af5c5e99…`）。证据 `pg-password-rotation-2.txt`。
+51. 真实 CLI 执行（第 3 步收口）：为让 journalled CLI 在 PG 上执行 `session.send`，补齐了四个服务端缺口——① `PUT /nodes/me/grants/{grant}`（CLI 每次 step 会重放 grant）；② worker command wire 增加 `nodeId`；③ stream 接受 CLI 的 `OperationReceipt` 帧并按 requestId 回 `CommandResult`；④ 已连接的 stream 每 2 秒轮询新排队命令（否则 owner dispatch 要等重连）。实测：本机 `pharos serve --role node`（codex 适配器，测试锁 + 独立 node data dir）+ repo CLI 经隧道连 PG Server，dispatch 200 → WS 送达 → 本地真实回合 → 回执 → task `completed`，结果 `live-dispatch-ok`；另一条 `node-exec-ok` 也完成。证据 `pg-cli-exec.txt`、`pg-cli-exec-journal.json`。
+52. 密码二次轮换：`tunnel.json` 被误 cat，两个 PG 角色密码已轮换、5 个配置 JSON 与 secrets 重写、pg-host 重启后 `/ready` 200、worker authenticated、签名投递再次完成（run `af5c5e99…`）。证据 `pg-password-rotation-2.txt`。
 
 ## 下一步（按序）
 
@@ -105,17 +106,17 @@ sudo docker compose --env-file /dev/null \
 
 ## 剩余工作（下一会话从这里开始）
 
-当前运行镜像 `sha256:e83c57b2…`（`3244d689`），`origin/main` = `3244d689`；PG 18.7 容器 + PG Host 回环 18792，产品流量未切。
+当前运行镜像 `sha256:f72ec071…`（`e58cca24`），`origin/main` = `e58cca24`；PG 18.7 容器 + PG Host 回环 18792，产品流量未切。
 
 1. **connections 正向 create**：create 会调 GitHub/Linear 校验 token；registry 的 GitHub 凭据已过期（ghu_/_user 401），需要 owner 给有效 PAT 才能验 201，否则记为切换前降级。
-2. **CLI 的 session.send 执行**：CLI 的 `SessionSend` 要求 journalled worker（`--grant-file` + `--journal-dir`），执行时 POST 到回环 owner API `POST /api/v1/sessions/{sessionId}/messages`。这个 owner API 属于 Node 侧 daemon（`pharos serve --role node`），不是 PG Server；测试服只有 Server。下一步在本机或 staging 起一个 node daemon + 本地 agent adapter，用真实 CLI 验证执行与回执。
+2. ~~CLI 的 session.send 执行~~：已完成（2026-12-11），见 `pg-cli-exec.txt`。owner API 属于 Node 侧 daemon，不在 PG Server 上。
 3. **会话绑定**：grant.session_ref 已绑定目录 session；下一步是在 dispatch/agent 执行上下文里使用它，并在断线重连后按 session_ref 恢复未完成任务。
 
 回归/审计证据：`internal/evidence/2026-12-10_pg-provision/` 下 `pg-webhook-run.txt`、`pg-routines.txt`、`pg-final-audit.txt`。
 
 ## 终审状态（2026-12-11）
 
-- 运行镜像 `sha256:e83c57b2…`（`3244d689`），`origin/main` = `3244d689`，`/ready` 200。
-- 本轮新增：签名 webhook → SA run → worker 完成；cron routines 全链路；不支持工具/过期租约不再卡住频道；dispatch 重验目录 session + 租约恢复保持 sessionRef；PG 角色密码二次轮换。
-- 仍缺：CLI session.send 执行（Node 侧 owner daemon）、connections 正向 create（有效 token）；**No-go for cutover**。
+- 运行镜像 `sha256:f72ec071…`（`e58cca24`），`origin/main` = `e58cca24`，`/ready` 200。
+- 本轮新增：签名 webhook → SA run；cron routines；工具/租约卡死修复；dispatch 重验目录 session + 租约恢复；真实 CLI session.send 执行（Node 侧 owner daemon + codex 适配器）；PG 角色密码二次轮换。
+- 仍缺：connections 正向 create（有效 token）；**No-go for cutover**。
 - 证据：`internal/evidence/2026-12-10_pg-provision/pg-webhook-run.txt`、`pg-password-rotation-2.txt`、`pg-final-closeout.txt`。
