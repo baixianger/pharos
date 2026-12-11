@@ -110,3 +110,10 @@ sudo docker compose --env-file /dev/null \
 5. **会话绑定**：grant.session_ref 已绑定目录 session；下一步是在 dispatch/agent 执行上下文里使用它，并在断线重连后按 session_ref 恢复未完成任务。
 
 回归/审计证据：`internal/evidence/2026-12-10_pg-provision/pg-final-audit.txt`（SA completed、3 sessions、claim null、stream 101+welcome、connections manifest v1）。
+
+## 终审状态（2026-12-12）
+
+- 运行镜像 `sha256:ed6163ef…`（`60de9eb4`），`origin/main` = `c4f7714d`，`/ready` 200。
+- 终审：SA completed、节点 session 3、connections 200、签名 webhook 202；**No-go for cutover**。
+- 剩余：webhook event→run/投递、routines、CLI session.send 执行、agent 会话绑定、connections 正向 create。
+- 证据：`internal/evidence/2026-12-10_pg-provision/pg-final-closeout.txt`。

@@ -65,3 +65,13 @@ summary: PG Host 的切换就绪清单（2026-12-10）：身份/租户/频道/�
 6. **切换**：新空库重跑迁移 → agents 重登记 → 停旧 writers → 切流量 → 保留 SQLite 回滚。
 
 每一步都以测试服真实 PG 与实际请求验证后才算完成。
+
+## 切换结论（2026-12-11 终审）
+
+**No-go。** 当前镜像 `sha256:ed6163ef…`（`60de9eb4`）在测试服通过以下终审：
+
+- SA direct run `completed`；节点自持 session 3 条；connections 列表 200；签名 webhook 202。
+- worker：grant → dispatch → claim → receipt 闭环（HTTP 与 WS）已通；CLI 只完成握手与 claim。
+- 仍缺：webhook event → SA run 与投递 worker；routines；CLI `session.send` 执行（session mapping/journal）；grant.session_ref 接 agent 执行上下文；connections 正向 create 未用真实 token 验证。
+
+在补齐上述四项前，不满足“webhooks/connections/Node 闭环弄完再切”的前提。切换动作按约定由 owner 决定，本轮不切流量。
