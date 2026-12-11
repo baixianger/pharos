@@ -48,6 +48,7 @@ summary: 2026-12-10 收尾：PG Host 的 Super Agent 表面（direct/run/inbox/s
 32. WS dispatch：Hello 后服务端 claim 并下发 `Dispatch` 帧；`CommandRequest{action:'receipt'}` 的 started/completed 都返回 `CommandResult{ok:true}`，task completed revision 4。**边界**：grant 过期会 403，需先续期。证据 `pg-ws-dispatch-loop.txt`。
 33. 真实 CLI：`pharos node connect` 经隧道连上 PG stream 并 claim 了 command（attempt leased epoch 1），但没有 started/completed receipt；`session.send` 执行还需 Node 侧 session mapping/grant/journal。握手顺序修正：服务端必须先发 Welcome。证据 `pg-cli-handshake-claim.txt`。
 34. 租约恢复：过期 leased attempt 可被重新 claim（epoch 1→2）；`leased` 直接 `failed` 是 409，必须 `started`→`failed`；最终 task/attempt 均 failed。证据 `pg-worker-lease-recovery.txt`。
+35. connections schema：`init-pg-component connections` 建好 manifest v1 + connections 表，app 有 SELECT/INSERT 与撤销列 UPDATE；加密 store、list/revoke、provider 校验的 create 未做。证据 `pg-connections-schema.txt`。
 
 ## 下一步（按序）
 

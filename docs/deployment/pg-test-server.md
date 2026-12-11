@@ -169,6 +169,7 @@ sudo docker compose --env-file /dev/null \
 - WS dispatch（2026-12-11）：WS Hello 后服务端 claim 并把同一 command 作为 `Dispatch` 帧发出；节点回 `CommandRequest{action:'receipt'}`，started/completed 都收到 `CommandResult{ok:true}`，最终 task `completed` revision 4、attempt `completed`。证据 `pg-ws-dispatch-loop.txt`。
 - 真实 CLI（2026-12-11）：`pharos node connect` 经隧道连上 PG stream（服务端 Welcome→CLI Hello），并 claim 了队列中的 command（attempt `leased` epoch 1）；但 CLI 没有发 started/completed receipt，说明 `session.send` 执行还需要 Node 侧 session mapping/grant/journal。握手顺序坑：服务端必须先发 Welcome（见 `internal/pitfalls/2026-12-11_node-stream-welcome-order.md`）。证据 `pg-cli-handshake-claim.txt`。
 - 租约恢复（2026-12-11）：CLI 遗弃的 attempt 在租约过期后被重新 claim（`leaseEpoch` 1→2）；从 `leased` 直接发 `failed` 会 409，必须先 `started` 再 `failed`；最终 task `failed` revision 4、attempt `failed` epoch 2。证据 `pg-worker-lease-recovery.txt`。
+- connections schema（2026-12-11）：`init-pg-component connections` 已建 `pharos_connections`（manifest v1 + connections 表，provider 限 github/linear，nonce/ciphertext 约束）；app 角色有 SELECT/INSERT 和 `revoked_at,nonce,ciphertext` 的列级 UPDATE。加密 store、list/revoke 路由与 provider 校验的 create 还未实现。证据 `pg-connections-schema.txt`。
 - 边界：CLI 的 `node connect` 首次 enrollment 仍受 base==origin 与交互式 TTY 限制，但 HTTP 路径已验证。证据 `pg-node-enrollment-live.txt`。
 
 
