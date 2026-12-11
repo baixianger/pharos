@@ -623,6 +623,11 @@ struct CheckedDispatch<'a> { actor:&'a Actor,key:&'a str,fp:&'a str,ch:&'a str,t
 impl CheckedTenant {
     async fn dispatch_checked(&self,tx:&DatabaseTransaction,d:CheckedDispatch<'_>)->Result<String> {
         let CheckedDispatch{actor,key,fp,ch,thread,node,grant,expected,grant_revision,session,project,operation}=d;
+        // The grant binds one published directory session. Revalidate that the
+        // same node still publishes it before any task mutation, so a stale
+        // binding is refused instead of queued for a session that is gone.
+        let live=tx.query_one_raw(stmt("SELECT 1 AS ok FROM pharos_directory.sessions WHERE tenant=$1 AND node_id=$2 AND session_ref=$3 FOR SHARE",vec![self.tenant.clone().into(),node.into(),session.clone().into()])).await.map_err(|_|Error::Unavailable)?;
+        if live.is_none(){return Err(Error::Denied)}
         let changed=tx.execute_raw(stmt("UPDATE pharos_business.tasks SET state='queued',revision=revision+1 WHERE tenant_id=$1 AND channel_id=$2 AND thread_id=$3 AND state='ready' AND revision=$4",vec![self.tenant.clone().into(),ch.into(),thread.into(),expected.into()])).await.map_err(|_|Error::Unavailable)?;
         if changed.rows_affected()!=1{return Err(Error::Conflict)}
         let op=operation.unwrap_or_else(||uuid::Uuid::new_v4().to_string());
