@@ -1,5 +1,5 @@
 ---
-summary: PG Host 的切换就绪清单（2026-12-11）：身份/租户/频道/线程/消息/成员/任务/人机请求/agent 注册与发言/projects/directory/SPA/Super Agent 全表面/model keys/worker/Node 投递/webhooks（含签名投递→run）均已实测；connections 正向 create 需真实 token，routines 与 CLI session.send 执行仍缺，切换仍 No-go。
+summary: PG Host 的切换就绪清单（2026-12-11）：身份/租户/频道/线程/消息/成员/任务/人机请求/agent 注册与发言/projects/directory/SPA/Super Agent 全表面/model keys/worker/Node 投递/webhooks（含签名投递→run）均已实测；connections 正向 create 需真实 token、CLI session.send 执行与会话绑定仍缺，切换仍 No-go。
 ---
 
 # PG 切换就绪清单（2026-12-10）
@@ -33,6 +33,7 @@ summary: PG Host 的切换就绪清单（2026-12-11）：身份/租户/频道/�
 | Worker 按租户 key 解密并完成真实回合；turns 用量写回 | `pg-worker-tenant-key.txt`、`pg-model-usage.txt` |
 | Node 注册/目录/流：enrollment、presence、session、生命周期、会话恢复、握手、在线 hub、帧投递、worker grant 签发 | `pg-node-enrollment*.txt`、`pg-project-session.txt`、`pg-node-lifecycle.txt`、`pg-node-session-recovery.txt`、`pg-node-stream-slice1.txt`、`pg-node-stream-online.txt` |
 | 签名 webhook 投递 → Super Agent run（source_kind=webhook）→ worker 完成；重放去重；无 worker 的频道保持 `admission_pending` | `pg-webhook-run.txt`、`pg-webhook-run.json`、`pg-webhook-run-rotated.json` |
+| cron routines：owner CRUD、IANA 时区 next-fire、worker 按槽位唤醒 run 并推进下一次、校验/禁用/删除 | `pg-routines.txt`、`pg-routines.json` |
 | SPA 与 API 404 分离；`/ready` 覆盖七个 store | 端点盘点 `pg-host-endpoint-sweep.json` |
 | 离线迁移：身份 → 租户 → 频道/成员/线程/消息/任务 | 测试服真实数据演练 `pg-switch-rehearsal-20261210.json`（4 频道/20 线程/30 消息/15 任务逐项一致） |
 
@@ -41,7 +42,7 @@ summary: PG Host 的切换就绪清单（2026-12-11）：身份/租户/频道/�
 | 缺什么 | 需要什么 | 粗估 |
 | --- | --- | --- |
 | Super Agent 运行面：用量与 dispatch_task | 订阅、settings、direct、run/inbox、note/memory、coordinator human、worker 消费与租户 key 路径已就绪；仍需 model-key 用量记录与 dispatch_task consent 取舍 | 数周 |
-| webhooks routines（cron 触发器） | 订阅/事件/审计/签名投递已完成；routines 的 CRUD 与调度仍缺（PG `channel_routines` 表已在） | 数天 |
+| ~~webhooks routines（cron 触发器）~~ | 已完成（2026-12-11）：CRUD + 时区 next-fire + worker 唤醒；cron 复用 `source_kind=webhook`（schema CHECK 限制），provenance 在 `delivery.event='cron'` | — |
 | connections（4 条） | 连接器 store + token 加密 + 刷新/撤销 | 数天 |
 | model keys（1 条 + 用量） | 租户密钥 store + worker tenant-key 路径 | 数天 |
 | worker/Node 投递 | SA worker、Node 注册/目录/流、grant、owner dispatch、HTTP/WS claim-receipt、真实 CLI 握手与 claim 已跑通；CLI 的 session.send 执行仍缺 session mapping/journal | 数天 |
@@ -69,11 +70,12 @@ summary: PG Host 的切换就绪清单（2026-12-11）：身份/租户/频道/�
 
 ## 切换结论（2026-12-11）
 
-**No-go。** 当前镜像 `sha256:a0581eca…`（`6bcc004c`）在测试服通过：
+**No-go。** 当前镜像 `sha256:f5c77f9d…`（`2ef7992a`）在测试服通过：
 
 - 签名 webhook 202 → run `source_kind=webhook` → worker 完成（pre/post 密码轮换各一次）；重放同 delivery 不产生第二个 run；无 worker 的频道保持 `accepted/admission_pending`。
+- cron routine 创建后由 worker 在槽位唤醒 run 并完成，下一槽位自动推进；PATCH/禁用/时区重置/删除均实测。
 - SA direct run `completed`；节点自持 session 3 条；connections 列表 200；worker grant → dispatch → claim → receipt（HTTP 与 WS）已通。
-- 仍缺：routines（cron 触发）；CLI `session.send` 执行（需 journal + 本地 owner API）；grant.session_ref 在 agent 执行上下文的绑定验证；connections 正向 create 未用真实 token 验证。
+- 仍缺：CLI `session.send` 执行（需 journal + 本地 owner API）；grant.session_ref 在 agent 执行上下文的绑定验证；connections 正向 create 未用真实 token 验证。
 - 2026-12-11 又发生一次配置 URL 误打印，两个 PG 角色密码已再次轮换（`pg-password-rotation-2.txt`）。
 
 切换动作按约定由 owner 决定，本轮不切流量。
