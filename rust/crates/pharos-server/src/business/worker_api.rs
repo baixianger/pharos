@@ -64,6 +64,20 @@ impl PgWorkerSession {
             objective: c.objective,
         }))
     }
+    /// Node-side grant advertisement/refresh on its own credential. Expiry is
+    /// a Unix second value, matching the worker grant store.
+    pub async fn publish_grant(
+        &self,
+        channel: &str,
+        grant: &str,
+        session: &str,
+        project: Option<&str>,
+        expires_unix: i64,
+        revision: i64,
+        enabled: bool,
+    ) -> Result<(), HumanBusinessError> {
+        Ok(self.0.publish_grant(channel, grant, session, project, expires_unix, revision, enabled).await?)
+    }
     pub async fn receipt(
         &self,
         operation: &str,

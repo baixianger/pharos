@@ -5,7 +5,7 @@ use axum::{
     extract::{Path, State},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
-    routing::post,
+    routing::{post, put},
     Json, Router,
 };
 use pharos_server::{
@@ -127,10 +127,70 @@ async fn receipt(
         Err(e) => failure(e),
     }
 }
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PublishGrantBody {
+    channel_id: String,
+    session_ref: String,
+    project_ref: Option<String>,
+    allowed_operations: Vec<String>,
+    expires_at: i64,
+    revision: i64,
+    enabled: bool,
+}
+async fn publish_grant(
+    State(s): State<Arc<App>>,
+    Path((raw, grant)): Path<(String, String)>,
+    h: HeaderMap,
+    b: Body,
+) -> Response {
+    if grant.is_empty() || grant.len() > 256 || grant.chars().any(char::is_control) {
+        return error(StatusCode::BAD_REQUEST, "invalidRequest");
+    }
+    if h.get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(';').next())
+        .map(str::trim)
+        != Some("application/json")
+    {
+        return error(StatusCode::BAD_REQUEST, "invalidRequest");
+    }
+    let bytes = match to_bytes(b, 8192).await {
+        Ok(v) => v,
+        Err(_) => return error(StatusCode::BAD_REQUEST, "invalidRequest"),
+    };
+    let body: PublishGrantBody = match serde_json::from_slice(&bytes) {
+        Ok(v) => v,
+        Err(_) => return error(StatusCode::BAD_REQUEST, "invalidRequest"),
+    };
+    if !(body.allowed_operations == ["session.send"]
+        || body.allowed_operations == ["session.send", "session.cancel"])
+        || body.expires_at <= 0
+        || body.revision <= 0
+    {
+        return error(StatusCode::BAD_REQUEST, "invalidRequest");
+    }
+    let worker = match session(&s, &h, &raw).await {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    match worker
+        .publish_grant(&body.channel_id, &grant, &body.session_ref, body.project_ref.as_deref(), body.expires_at, body.revision, body.enabled)
+        .await
+    {
+        Ok(()) => response(
+            StatusCode::OK,
+            json!({"grantId":grant,"channelId":body.channel_id,"sessionRef":body.session_ref,"projectRef":body.project_ref,"expiresAt":body.expires_at,"revision":body.revision,"enabled":body.enabled}),
+        ),
+        Err(e) => failure(e),
+    }
+}
 pub async fn postgres_node_worker_router(
     authority: PgSessionAuthority,
 ) -> Result<Router, &'static str> {
     Ok(Router::new()
+        .route("/api/v1/tenants/{tenant}/nodes/me/grants/{grant}", put(publish_grant))
         .route("/api/v1/tenants/{tenant}/nodes/me/commands/claim", post(claim))
         .route(
             "/api/v1/tenants/{tenant}/nodes/me/commands/{operation}/receipt",
