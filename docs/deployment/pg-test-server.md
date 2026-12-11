@@ -174,7 +174,8 @@ sudo docker compose --env-file /dev/null \
 - connections store（2026-12-11）：AES-256-GCM（host secret 派生 key；AAD 只绑 tenant/id/provider）已能读回 active 行；`GET /connections` 200、`DELETE` 200、列表显示 revoked。证据 `pg-connections-store.txt`。AAD 坑见 `internal/pitfalls/2026-12-11_jsonb-identity-aad.md`。
 - connections create（2026-12-11）：已移植 GitHub/Linear token 校验；坏 token 502 `providerVerificationFailed`、缺字段 400、缺 Origin 403、未知 provider 502，均不落库。正向 201 需要真实 token，尚未实测。证据 `pg-connections-create.txt`。
 - webhooks schema（2026-12-11）：`init-pg-component webhooks` 已建 `pharos_webhooks`（manifest + channel_webhooks/usage/audit/events/routines）；app 角色有 SELECT/INSERT、撤销/状态/调度的列级 UPDATE、routines DELETE 与 audit 序列 USAGE。证据 `pg-webhooks-schema.txt`。序列名坑：`seq BIGSERIAL` 生成的是 `webhook_audit_seq_seq`。
-- webhooks CRUD（2026-12-11）：`POST /channels/{c}/webhooks` 201 返回一次性 `phw1_` secret（封存后只留密文，DB 85 字节）；`GET` 200 不回传 secret；坏 authMode 400；`DELETE` 200 后 enabled=false、revokedAt 有值。接收路由、投递 worker、events/audits、routines 仍未做。证据 `pg-webhooks-crud.txt`。
+- webhooks CRUD（2026-12-11）：`POST /channels/{c}/webhooks` 201 返回一次性 `phw1_` secret（封存后只留密文，DB 85 字节）；`GET` 200 不回传 secret；坏 authMode 400；`DELETE` 200 后 enabled=false、revokedAt 有值。证据 `pg-webhooks-crud.txt`。
+- webhook 接收（2026-12-11）：`POST /webhooks/generic/{hook}` 校验 HMAC（t/v1、5 分钟窗口）或 header secret，按 hook 限制 body/分钟/日额度；签名正确 202 并写 events+audit，坏签名 401、超大 413、超频 429、撤销后 404。**边界**：还没有从事件创建 SA run，也没有投递 worker 与 routines。证据 `pg-webhooks-receive.txt`。
 - 边界：CLI 的 `node connect` 首次 enrollment 仍受 base==origin 与交互式 TTY 限制，但 HTTP 路径已验证。证据 `pg-node-enrollment-live.txt`。
 
 

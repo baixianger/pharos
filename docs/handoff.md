@@ -53,7 +53,8 @@ summary: 2026-12-10 收尾：PG Host 的 Super Agent 表面（direct/run/inbox/s
 37. connections store：AES-256-GCM list/revoke 已通过（active 行可解密、撤销置空密文）。AAD 不能绑定 jsonb identity（PG 重排 key）——见 `internal/pitfalls/2026-12-11_jsonb-identity-aad.md`。证据 `pg-connections-store.txt`。
 38. connections create：GitHub/Linear 校验已移植；坏 token 502、缺字段 400、缺 Origin 403、未知 provider 502 且不落库。正向 201 需真实 token，未实测。证据 `pg-connections-create.txt`。
 39. webhooks schema：`init-pg-component webhooks` 建好 manifest + 5 张表，app 权限按列授予；序列名是 `webhook_audit_seq_seq`。证据 `pg-webhooks-schema.txt`。
-40. webhooks CRUD：create 201（一次性 `phw1_` secret、密文落库）、list 200（无 secret）、坏 authMode 400、revoke 200（enabled=false/revokedAt）。接收路由、投递 worker、events/audits、routines 未做。证据 `pg-webhooks-crud.txt`。
+40. webhooks CRUD：create 201（一次性 `phw1_` secret、密文落库）、list 200（无 secret）、坏 authMode 400、revoke 200（enabled=false/revokedAt）。证据 `pg-webhooks-crud.txt`。
+41. webhook 接收：签名 202 写 events+audit；坏签名 401、超大 413、超频 429、撤销后 404。事件→SA run、投递 worker、routines 未做。证据 `pg-webhooks-receive.txt`。
 
 ## 下一步（按序）
 
@@ -99,7 +100,7 @@ sudo docker compose --env-file /dev/null \
 
 当前运行镜像 `sha256:97a81746…`（`a5b1bea1`），`origin/main` = `a3688a1a`；PG 18.7 容器 + PG Host 回环 18792，产品流量未切。
 
-1. **webhooks 接收与投递**：订阅 CRUD 已完成；下一步做 `/webhooks/generic/{hook}` 接收（签名校验、限速/限额、events/audit）与投递 worker，再做 routine 的 cron 时区与调度。
+1. **webhooks 事件→run 与投递**：接收已完成；下一步把 accepted event 转成 SA run（webhook 来源）并做投递 worker，再做 routine 的 cron 时区与调度。
 2. **connections 垂直切片**
    - 已有 `pharos_connections`（manifest v1 + connections 表；app 有 SELECT/INSERT + `revoked_at,nonce,ciphertext` 列 UPDATE）。
    - 待做：`PgConnectionsStore`（键 = SHA256("pharos-provider-connection-key-v1\0" + host-secret key bytes)；AAD = `pharos-provider-v1\0tenant\0id\0provider\0identity`；AES-256-GCM）；list/load/revoke；HTTP `/api/v1/tenants/{t}/connections`。
