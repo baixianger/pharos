@@ -15,6 +15,25 @@ pub struct PgWorkerCommand {
     pub lease_expires_at_ms: i64,
     pub objective: String,
 }
+impl PgWorkerCommand {
+    /// The wire body shared by the claim endpoint and the stream Dispatch frame.
+    pub fn wire(&self) -> serde_json::Value {
+        serde_json::json!({
+            "operationId": self.operation_id,
+            "attemptId": self.operation_id,
+            "threadId": self.thread_id,
+            "channelId": self.channel_id,
+            "grantId": self.grant_id,
+            "grantRevision": self.grant_revision,
+            "sessionRef": self.session_ref,
+            "projectRef": self.project_ref,
+            "leaseEpoch": self.lease_epoch,
+            "leaseExpiresAt": self.lease_expires_at_ms,
+            "operation": "session.send",
+            "objective": self.objective,
+        })
+    }
+}
 pub struct PgWorkerSession(PgWorkerCapability);
 fn denied(_: crate::nodes::NodeError) -> HumanBusinessError {
     HumanBusinessError::Denied

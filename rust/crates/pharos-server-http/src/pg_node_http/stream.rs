@@ -9,10 +9,16 @@ use axum::{
     Json, Router,
 };
 use pharos_protocol::node_stream::{
-    NODE_STREAM_PROTOCOL_VERSION, NodeStreamClientFrame, NodeStreamServerFrame,
+    CommandAction, NODE_STREAM_PROTOCOL_VERSION, NodeOperationKind, NodeStreamClientFrame,
+    NodeStreamServerFrame,
 };
-use pharos_server::{TenantId, identity::PgSessionAuthority, nodes::{NodeCredentialError, PgNodeAuthority}};
-use serde_json::json;
+use pharos_server::{
+    TenantId,
+    business::worker_api::PgWorkerSession,
+    identity::PgSessionAuthority,
+    nodes::{NodeCredentialError, PgNodeAuthority},
+};
+use serde_json::{Value, json};
 use std::{collections::{HashMap, HashSet}, sync::{Arc, Mutex, atomic::{AtomicU64, Ordering}}, time::Duration};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
@@ -207,9 +213,16 @@ async fn connect(
     };
     let node_id = checked.binding().node_id.clone();
     let tenant_id = tenant.as_str().to_owned();
+    let worker = match PgWorkerSession::open(&s.authority.checked_store(), &tenant, &token).await {
+        Ok(v) => v,
+        Err(pharos_server::business::HumanBusinessError::Denied) => {
+            return error(StatusCode::UNAUTHORIZED, "unauthorized")
+        }
+        Err(_) => return error(StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
+    };
     let (connection, outgoing) = s.hub.register(&tenant_id, &node_id);
     let hub = s.hub.clone();
-    ws.on_upgrade(move |socket| session(socket, node_id, tenant_id, connection, hub, outgoing))
+    ws.on_upgrade(move |socket| session(socket, node_id, tenant_id, connection, hub, outgoing, worker))
 }
 fn server_frame(frame: &NodeStreamServerFrame) -> Option<Message> {
     serde_json::to_string(frame).ok().map(|text| Message::Text(text.into()))
@@ -221,6 +234,7 @@ async fn session(
     connection: u64,
     hub: Arc<PgNodeStreamHub>,
     mut outgoing: UnboundedReceiver<Message>,
+    worker: PgWorkerSession,
 ) {
     let hello = tokio::time::timeout(Duration::from_secs(10), socket.recv()).await;
     let accepted = match hello {
@@ -245,12 +259,36 @@ async fn session(
         }
     }
     eprintln!("pg node stream connected: {expected_node}");
+    dispatch_next(&worker, &mut socket).await;
     let mut tick = tokio::time::interval(Duration::from_secs(30));
     tick.tick().await;
     loop {
         tokio::select! {
             incoming = socket.recv() => match incoming {
-                Some(Ok(Message::Text(_))) => {}
+                Some(Ok(Message::Text(text))) => {
+                    if let Ok(NodeStreamClientFrame::CommandRequest { request_id, operation_id, action, body }) =
+                        serde_json::from_str::<NodeStreamClientFrame>(&text)
+                    {
+                        let mut settle = false;
+                        let result = if action == CommandAction::Receipt {
+                            receipt_result(&worker, &operation_id, &body).await
+                        } else {
+                            None
+                        };
+                        if let Some((value, terminal)) = result {
+                            settle = terminal;
+                            if let Some(frame) = server_frame(&NodeStreamServerFrame::CommandResult {
+                                request_id,
+                                result: Some(value),
+                            }) {
+                                if socket.send(frame).await.is_err() { break; }
+                            }
+                        }
+                        if settle && !dispatch_next(&worker, &mut socket).await {
+                            // No more work; keep the stream alive for the next dispatch.
+                        }
+                    }
+                }
                 Some(Ok(Message::Ping(payload))) => {
                     if socket.send(Message::Pong(payload)).await.is_err() { break; }
                 }
@@ -276,4 +314,44 @@ async fn session(
     }
     eprintln!("pg node stream disconnected: {expected_node}");
     hub.remove(&tenant, &expected_node, connection);
+}
+
+fn receipt_values(body: &Value) -> Option<(i64, String, Option<String>)> {
+    let epoch = body.get("leaseEpoch")?.as_i64()?;
+    let kind = body.get("kind")?.as_str()?.to_owned();
+    let result = match body.get("result") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(s.clone()),
+        _ => return None,
+    };
+    Some((epoch, kind, result))
+}
+async fn receipt_result(
+    worker: &PgWorkerSession,
+    operation: &str,
+    body: &Value,
+) -> Option<(Value, bool)> {
+    let (epoch, kind, result) = receipt_values(body)?;
+    match worker.receipt(operation, epoch, &kind, result.as_deref()).await {
+        Ok(expiry) => {
+            let terminal = matches!(kind.as_str(), "completed" | "failed" | "uncertain");
+            Some((json!({"ok":true,"leaseExpiresAt":expiry}), terminal))
+        }
+        Err(_) => Some((json!({"ok":false}), false)),
+    }
+}
+async fn dispatch_next(worker: &PgWorkerSession, socket: &mut WebSocket) -> bool {
+    let Ok(Some(command)) = worker.claim().await else {
+        return false;
+    };
+    let frame = NodeStreamServerFrame::Dispatch {
+        operation_id: command.operation_id.clone(),
+        idempotency_key: command.operation_id.clone(),
+        kind: NodeOperationKind::SessionSend,
+        payload: command.wire(),
+    };
+    match server_frame(&frame) {
+        Some(message) => socket.send(message).await.is_ok(),
+        None => false,
+    }
 }

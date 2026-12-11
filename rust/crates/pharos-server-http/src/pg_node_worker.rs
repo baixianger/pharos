@@ -59,20 +59,7 @@ async fn session(
     }
 }
 fn command_json(c: &pharos_server::business::worker_api::PgWorkerCommand) -> Value {
-    json!({
-        "operationId": c.operation_id,
-        "attemptId": c.operation_id,
-        "threadId": c.thread_id,
-        "channelId": c.channel_id,
-        "grantId": c.grant_id,
-        "grantRevision": c.grant_revision,
-        "sessionRef": c.session_ref,
-        "projectRef": c.project_ref,
-        "leaseEpoch": c.lease_epoch,
-        "leaseExpiresAt": c.lease_expires_at_ms,
-        "operation": "session.send",
-        "objective": c.objective,
-    })
+    c.wire()
 }
 async fn claim(
     State(s): State<Arc<App>>,
