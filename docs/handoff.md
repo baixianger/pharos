@@ -111,7 +111,7 @@ sudo docker compose --env-file /dev/null \
 
 回归/审计证据：`internal/evidence/2026-12-10_pg-provision/pg-final-audit.txt`（SA completed、3 sessions、claim null、stream 101+welcome、connections manifest v1）。
 
-## 终审状态（2026-12-12）
+## 终审状态（2026-12-11）
 
 - 运行镜像 `sha256:ed6163ef…`（`60de9eb4`），`origin/main` = `c4f7714d`，`/ready` 200。
 - 终审：SA completed、节点 session 3、connections 200、签名 webhook 202；**No-go for cutover**。
