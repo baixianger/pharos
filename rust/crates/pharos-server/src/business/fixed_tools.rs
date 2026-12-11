@@ -492,11 +492,12 @@ impl PgAgentTx<'_> {
     /// Fixed dispatch based solely on the persisted first outstanding call.
     /// Unsupported names fail closed; no caller can choose an operation.
     pub(in crate::business) async fn advance_persisted_tool(mut self,proof:&PgAgentProof,lease:&Epoch)->Result<ToolAdvance> {
-        let row=self.tx.query_one_raw(stmt("SELECT name,call_id,state FROM pharos_superagent.model_tools WHERE tenant=$1 AND run=$2 AND state IN ('pending','dispatched','unknown','waiting') ORDER BY turn_id,ordinal LIMIT 1",vec![proof.tenant.clone().into(),lease.run.clone().into()])).await.map_err(|_|Error::Unavailable)?;
+        let row=self.tx.query_one_raw(stmt("SELECT name,call_id,state,arguments FROM pharos_superagent.model_tools WHERE tenant=$1 AND run=$2 AND state IN ('pending','dispatched','unknown','waiting') ORDER BY turn_id,ordinal LIMIT 1",vec![proof.tenant.clone().into(),lease.run.clone().into()])).await.map_err(|_|Error::Unavailable)?;
         let Some(row)=row else {self.rollback().await?;return Ok(ToolAdvance::None)};
         let name:String=row.try_get("","name").map_err(|_|Error::Unavailable)?;
         let call:String=row.try_get("","call_id").map_err(|_|Error::Unavailable)?;
         let state:String=row.try_get("","state").map_err(|_|Error::Unavailable)?;
+        let arguments:String=row.try_get("","arguments").map_err(|_|Error::Unavailable)?;
         if state=="waiting" {
             if name!="request_human_input" {self.rollback().await?;return Err(Error::Conflict)}
             let mut tx=self;
@@ -555,7 +556,7 @@ impl PgAgentTx<'_> {
             _=>{
                 if state=="pending" {
                     let scope=match self.authorize_checked_run(proof,lease).await {Ok((scope,_))=>scope,Err(e)=>{self.rollback().await?;return Err(e)}};
-                    let call_descriptor=crate::superagent::Call{id:call.clone(),name:name.clone(),arguments:String::new()};
+                    let call_descriptor=crate::superagent::Call{id:call.clone(),name:name.clone(),arguments:arguments.clone()};
                     let result=crate::superagent::rig_adapter::result_message(&call_descriptor,"{\"error\":\"tool_not_supported_on_this_surface\"}").map_err(|_|Error::Invalid)?;
                     let n=self.tx.execute_raw(stmt("UPDATE pharos_superagent.model_tools SET state='terminal',result_message=$4 WHERE tenant=$1 AND run=$2 AND call_id=$3 AND state='pending'",vec![scope.tenant.clone().into(),lease.run.clone().into(),call.clone().into(),result.into()])).await.map_err(|_|Error::Unavailable)?.rows_affected();
                     if n!=1{self.rollback().await?;return Err(Error::Conflict)}

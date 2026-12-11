@@ -236,6 +236,16 @@ impl PgSuperAgentService {
             .await?;
         Ok((admission.run, admission.duplicate))
     }
+    /// Terminate a running lease whose deadline passed when no tool has an
+    /// unresolved external effect. Returns true when the fence was released.
+    pub async fn expire_overdue_active(&self) -> Result<bool, PgSuperAgentError> {
+        Ok(self
+            .authority
+            .begin(&self.proof)
+            .await?
+            .expire_overdue_active(&self.proof, &self.channel, &self.model, self.revision)
+            .await?)
+    }
     /// Expire ready runs whose deadline passed. This uses the agent proof and
     /// does not need a model credential, so a stalled worker still sheds stale
     /// work instead of leaving it claimable forever.

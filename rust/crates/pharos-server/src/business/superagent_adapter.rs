@@ -58,6 +58,26 @@ impl Kernel<'_> {
         let changed=tx.execute_raw(stmt("UPDATE pharos_superagent.run SET status='unknown' WHERE tenant=$1 AND channel=$2 AND id=$3 AND principal=$4 AND member=$5 AND agent=$6 AND model_ref=$7 AND config_revision=$8 AND status='running'",vec![a.tenant.clone().into(),a.channel.clone().into(),lease.run.clone().into(),a.principal.clone().into(),a.member.clone().into(),a.agent.clone().into(),a.model_ref.clone().into(),a.revision.clone().into()])).await.map_err(|_|Error::Unavailable)?.rows_affected();
         if changed!=1{return Err(Error::Conflict)}Ok(())
     }
+    /// A running lease whose deadline passed is terminated here. It is safe to
+    /// release the channel only when no tool reached an external-effect state;
+    /// an unknown or dispatched tool keeps the fence for reconciliation.
+    async fn expire_overdue_active(&self)->Result<bool> {
+        let a=&self.authority;let tx=self.tx;
+        let channel=tx.query_one_raw(stmt("SELECT active_run,epoch FROM pharos_superagent.channel WHERE tenant=$1 AND channel=$2 FOR UPDATE",vec![a.tenant.clone().into(),a.channel.clone().into()])).await.map_err(|_|Error::Unavailable)?.ok_or(Error::Unavailable)?;
+        let Some(run):Option<String>=channel.try_get("","active_run").map_err(|_|Error::Unavailable)? else {return Ok(false)};
+        let epoch:i64=channel.try_get("","epoch").map_err(|_|Error::Unavailable)?;
+        let row=tx.query_one_raw(stmt("SELECT status,deadline_at<=clock_timestamp() AS overdue FROM pharos_superagent.run WHERE tenant=$1 AND channel=$2 AND id=$3 AND principal=$4 AND member=$5 AND agent=$6 AND model_ref=$7 AND config_revision=$8 FOR UPDATE",vec![a.tenant.clone().into(),a.channel.clone().into(),run.clone().into(),a.principal.clone().into(),a.member.clone().into(),a.agent.clone().into(),a.model_ref.clone().into(),a.revision.clone().into()])).await.map_err(|_|Error::Unavailable)?.ok_or(Error::Conflict)?;
+        let status:String=row.try_get("","status").map_err(|_|Error::Unavailable)?;
+        let overdue:bool=row.try_get("","overdue").map_err(|_|Error::Unavailable)?;
+        if !matches!(status.as_str(),"running"|"modeling") || !overdue {return Ok(false)}
+        let effect=tx.query_one_raw(stmt("SELECT 1 AS ok FROM pharos_superagent.model_tools WHERE tenant=$1 AND run=$2 AND state IN ('unknown','dispatched') LIMIT 1",vec![a.tenant.clone().into(),run.clone().into()])).await.map_err(|_|Error::Unavailable)?;
+        if effect.is_some(){return Ok(false)}
+        let changed=tx.execute_raw(stmt("UPDATE pharos_superagent.run SET status='expired' WHERE tenant=$1 AND channel=$2 AND id=$3 AND status IN ('running','modeling') AND deadline_at<=clock_timestamp()",vec![a.tenant.clone().into(),a.channel.clone().into(),run.clone().into()])).await.map_err(|_|Error::Unavailable)?.rows_affected();
+        if changed!=1{return Err(Error::Conflict)}
+        let released=tx.execute_raw(stmt("UPDATE pharos_superagent.channel SET active_run=NULL,epoch=epoch+1 WHERE tenant=$1 AND channel=$2 AND active_run=$3 AND epoch=$4",vec![a.tenant.clone().into(),a.channel.clone().into(),run.clone().into(),epoch.into()])).await.map_err(|_|Error::Unavailable)?.rows_affected();
+        if released!=1{return Err(Error::Conflict)}
+        Ok(true)
+    }
     async fn ready(&self,limit:u32)->Result<Vec<String>> {
         if !(1..=100).contains(&limit){return Err(Error::Invalid)} let a=&self.authority;
         let rows=self.tx.query_all_raw(stmt("SELECT id FROM pharos_superagent.run WHERE tenant=$1 AND channel=$2 AND principal=$3 AND member=$4 AND agent=$5 AND model_ref=$6 AND config_revision=$7 AND status='ready' AND deadline_at>clock_timestamp() ORDER BY created_at,id LIMIT $8",vec![a.tenant.clone().into(),a.channel.clone().into(),a.principal.clone().into(),a.member.clone().into(),a.agent.clone().into(),a.model_ref.clone().into(),a.revision.clone().into(),(limit as i64).into()])).await.map_err(|_|Error::Unavailable)?;
@@ -118,6 +138,10 @@ impl PgAgentTx<'_> {
     }
     pub(in crate::business) async fn expire_runs(mut self,proof:&PgAgentProof,channel:&str,model:&str,revision:i64)->Result<u64> {
         let result=async {let scope=self.authorize(proof,channel,model,revision).await?;self.kernel(scope).expire_ready().await}.await;
+        match result {Ok(v)=>{self.commit().await?;Ok(v)},Err(e)=>{self.rollback().await?;Err(e)}}
+    }
+    pub(in crate::business) async fn expire_overdue_active(mut self,proof:&PgAgentProof,channel:&str,model:&str,revision:i64)->Result<bool> {
+        let result=async {let scope=self.authorize(proof,channel,model,revision).await?;self.kernel(scope).expire_overdue_active().await}.await;
         match result {Ok(v)=>{self.commit().await?;Ok(v)},Err(e)=>{self.rollback().await?;Err(e)}}
     }
     pub(in crate::business) async fn mark_unknown(mut self,proof:&PgAgentProof,channel:&str,model:&str,revision:i64,lease:&Epoch)->Result<()> {
