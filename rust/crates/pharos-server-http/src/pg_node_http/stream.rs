@@ -260,9 +260,16 @@ async fn session(
         return;
     }
     eprintln!("pg node stream connected: {expected_node}");
-    dispatch_next(&worker, &mut socket).await;
+    // One outstanding command per connection keeps the next queued attempt
+    // waiting until the current one is terminal or its lease expired.
+    let mut pending: Option<(String, i64)> = None;
+    pending = dispatch_next(&worker, &mut socket).await;
     let mut tick = tokio::time::interval(Duration::from_secs(30));
     tick.tick().await;
+    // A connected node must learn about work queued after connect; without
+    // this poll an owner dispatch would wait for a reconnect.
+    let mut refresh = tokio::time::interval(Duration::from_secs(2));
+    refresh.tick().await;
     loop {
         tokio::select! {
             incoming = socket.recv() => match incoming {
@@ -285,8 +292,9 @@ async fn session(
                                 if socket.send(frame).await.is_err() { break; }
                             }
                         }
-                        if settle && !dispatch_next(&worker, &mut socket).await {
-                            // No more work; keep the stream alive for the next dispatch.
+                        if settle {
+                            pending = None;
+                            pending = dispatch_next(&worker, &mut socket).await;
                         }
                     }
                 }
@@ -297,6 +305,16 @@ async fn session(
                 Some(Err(_)) => break,
                 _ => {}
             },
+            _ = refresh.tick() => {
+                let due = match pending.as_ref() {
+                    None => true,
+                    Some((_, expires_at_ms)) => now_ms() >= *expires_at_ms,
+                };
+                if due {
+                    pending = None;
+                    pending = dispatch_next(&worker, &mut socket).await;
+                }
+            }
             outgoing = outgoing.recv() => match outgoing {
                 Some(frame) => { if socket.send(frame).await.is_err() { break; } }
                 None => break,
@@ -341,9 +359,16 @@ async fn receipt_result(
         Err(_) => Some((json!({"ok":false}), false)),
     }
 }
-async fn dispatch_next(worker: &PgWorkerSession, socket: &mut WebSocket) -> bool {
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_millis()).ok())
+        .unwrap_or(0)
+}
+async fn dispatch_next(worker: &PgWorkerSession, socket: &mut WebSocket) -> Option<(String, i64)> {
     let Ok(Some(command)) = worker.claim().await else {
-        return false;
+        return None;
     };
     let frame = NodeStreamServerFrame::Dispatch {
         operation_id: command.operation_id.clone(),
@@ -351,8 +376,13 @@ async fn dispatch_next(worker: &PgWorkerSession, socket: &mut WebSocket) -> bool
         kind: NodeOperationKind::SessionSend,
         payload: command.wire(),
     };
-    match server_frame(&frame) {
+    let sent = match server_frame(&frame) {
         Some(message) => socket.send(message).await.is_ok(),
         None => false,
+    };
+    if sent {
+        Some((command.operation_id.clone(), command.lease_expires_at_ms))
+    } else {
+        None
     }
 }
