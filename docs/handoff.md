@@ -119,9 +119,9 @@ sudo docker compose --env-file /dev/null \
 
 回归/审计证据：`internal/evidence/2026-12-10_pg-provision/` 下 `pg-webhook-run.txt`、`pg-routines.txt`、`pg-final-audit.txt`。
 
-## 终审状态（2026-12-11）
+## 终审状态（2026-12-11，v5 收尾）
 
 - 运行镜像 `sha256:aec07d35…`（`b5a91316`），`origin/main` = `b5a91316`，`/ready` 200。
 - 本轮新增：签名 webhook → SA run；cron routines；工具/租约卡死修复；dispatch 重验目录 session + 租约恢复；真实 CLI session.send 执行（Node 侧 owner daemon + codex 适配器）；PG 角色密码二次轮换。
 - 全部五步与 v5 consent 均已验证；切换动作由 owner 决定。
-- 证据：`internal/evidence/2026-12-10_pg-provision/pg-webhook-run.txt`、`pg-password-rotation-2.txt`、`pg-final-closeout.txt`。
+- 证据：`internal/evidence/2026-12-10_pg-provision/pg-final-audit-3.txt`、`pg-consent-v5.txt`、`pg-cli-exec.txt`、`pg-session-binding.txt`、`pg-routines.txt`、`pg-webhook-run.txt`、`pg-password-rotation-2.txt`。
