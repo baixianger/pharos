@@ -544,7 +544,7 @@ async fn initialize_component(
         exec(&tx,&format!("GRANT UPDATE(status) ON pharos_webhooks.webhook_events TO {role}")).await?;
         exec(&tx,&format!("GRANT UPDATE(name,trigger_kind,trigger_ref,cron_expr,timezone,instruction,enabled,next_run_at_ms,last_run_at_ms) ON pharos_webhooks.channel_routines TO {role}")).await?;
         exec(&tx,&format!("GRANT DELETE ON pharos_webhooks.channel_routines TO {role}")).await?;
-        exec(&tx,&format!("GRANT USAGE, SELECT ON SEQUENCE pharos_webhooks.webhook_audit_seq TO {role}")).await?;
+        exec(&tx,&format!("GRANT USAGE, SELECT ON SEQUENCE pharos_webhooks.webhook_audit_seq_seq TO {role}")).await?;
           }
           ComponentKind::Projects => {
         if !crate::business::measured_pg::projects() {return Err(E::Unavailable)}
