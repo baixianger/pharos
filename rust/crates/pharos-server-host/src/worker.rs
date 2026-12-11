@@ -4871,9 +4871,6 @@ pub(crate) async fn pg_run_ready_once(
     if !service.matches_host(&binding.tenant,&binding.channel,&binding.principal,&binding.member_instance,&binding.agent,&binding.model_ref) {
         return Err(pharos_server::business::PgSuperAgentError::Denied);
     }
-    // A running lease past its deadline must not hold the channel forever; the
-    // capability only releases it when no external-effect tool is unresolved.
-    let _ = service.expire_overdue_active().await;
     if let Some(lease) = service.active().await? {
         let mut turned = false;
         match service.advance_tool(&lease).await? {
@@ -5053,6 +5050,9 @@ pub(crate) async fn pg_worker_loop(
             // Expiry needs only the agent proof; stale ready runs must not stay
             // claimable while the model credential is missing.
             let _ = service.expire_ready().await;
+            // A running lease past its deadline must not hold the channel
+            // forever; this needs the agent proof, not the model credential.
+            let _ = service.expire_overdue_active().await;
             let credential: Result<Option<zeroize::Zeroizing<String>>, &'static str> =
                 match &binding.model_secret {
                     SecretRef::TenantKey { key_id } => {
