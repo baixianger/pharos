@@ -2,7 +2,7 @@
 //! The returned ModelPort turn is never accepted from a request or caller JSON.
 use super::*;
 use super::superagent_adapter::Epoch;
-use crate::superagent::{ModelPort,Scope,Turn,rig_adapter};
+use crate::superagent::{ModelPort,ModelUsage,Scope,Turn,rig_adapter};
 use std::time::Duration;
 
 #[derive(Debug)] pub(in crate::business) enum ModelTurnError { Store(Error), ModelUnknown }
@@ -15,11 +15,16 @@ pub struct ModelSupervisor { tasks:std::sync::Mutex<Vec<tokio::task::JoinHandle<
 impl Default for ModelSupervisor {fn default()->Self {Self::new()}}
 impl ModelSupervisor {
     pub fn new()->Self {Self{tasks:std::sync::Mutex::new(Vec::new())}}
-    fn start<M:ModelPort+Send+'static>(&self,mut model:M,run:String,scope:Scope,history:Vec<String>)->tokio::sync::oneshot::Receiver<std::result::Result<Turn,()>> {
+    fn start<M:ModelPort+Send+'static>(&self,mut model:M,run:String,scope:Scope,history:Vec<String>)->tokio::sync::oneshot::Receiver<std::result::Result<(Turn,ModelUsage),()>> {
         let (send,recv)=tokio::sync::oneshot::channel();
         let supervisor=tokio::spawn(async move {
-            let worker=tokio::task::spawn_blocking(move || model.set_run(&run).and_then(|()|model.turn(&scope,&history)).and_then(|turn|{rig_adapter::validate(&turn)?;Ok(turn)}));
-            let outcome=match worker.await {Ok(Ok(turn))=>Ok(turn),_=>Err(())};
+            let worker=tokio::task::spawn_blocking(move || {
+                let turn=model.set_run(&run).and_then(|()|model.turn(&scope,&history))?;
+                rig_adapter::validate(&turn)?;
+                let usage=model.take_usage().unwrap_or_default();
+                Ok::<(Turn,ModelUsage),String>((turn,usage))
+            });
+            let outcome=match worker.await {Ok(Ok(v))=>Ok(v),_=>Err(())};
             let _=send.send(outcome);
         });
         // No await between spawning and transferring this exact handle into the
@@ -57,7 +62,7 @@ impl ModelSupervisor {
 impl PgAgentAuthority {
     /// Owns the model across a bounded blocking task. Cancellation after commit
     /// leaves the reserved run fenced; callers must not replay on a timeout.
-    pub(in crate::business) async fn run_model_turn<M:ModelPort+Send+'static>(&self,proof:&PgAgentProof,channel:&str,model_ref:&str,revision:i64,lease:&Epoch,supervisor:&ModelSupervisor,model_digest:&str,model:M)->std::result::Result<(),ModelTurnError> {
+    pub(in crate::business) async fn run_model_turn<M:ModelPort+Send+'static>(&self,proof:&PgAgentProof,channel:&str,model_ref:&str,revision:i64,lease:&Epoch,supervisor:&ModelSupervisor,model_digest:&str,model:M)->std::result::Result<ModelUsage,ModelTurnError> {
         supervisor.reap_finished().await.map_err(|_|Error::Unavailable)?;
         let mut tx=self.begin(proof).await?;
         let reserved=async {
@@ -92,8 +97,9 @@ impl PgAgentAuthority {
         let receiver=supervisor.start(model,run,call_scope,history);
         // A timeout is not completion: the fixed supervisor still owns the
         // provider task and the durable reservation remains fenced.
-        let turn=match tokio::time::timeout(Duration::from_secs(60),receiver).await {Ok(Ok(Ok(turn)))=>turn,_=>return Err(ModelTurnError::ModelUnknown)};
-        self.apply_model_turn(proof,channel,model_ref,revision,lease,reserved,turn).await.map_err(Into::into)
+        let (turn,usage)=match tokio::time::timeout(Duration::from_secs(60),receiver).await {Ok(Ok(Ok(value)))=>value,_=>return Err(ModelTurnError::ModelUnknown)};
+        self.apply_model_turn(proof,channel,model_ref,revision,lease,reserved,turn).await?;
+        Ok(usage)
     }
     // Private: only run_model_turn can supply the directly validated model turn.
     async fn apply_model_turn(&self,proof:&PgAgentProof,channel:&str,model_ref:&str,revision:i64,lease:&Epoch,reserved:Reservation,turn:Turn)->Result<()> {

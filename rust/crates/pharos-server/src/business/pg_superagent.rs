@@ -148,7 +148,7 @@ impl PgSuperAgentService {
         profile: &InstalledModel,
         cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
         credential: Option<&str>,
-    ) -> Result<(), PgSuperAgentError> {
+    ) -> Result<crate::superagent::ModelUsage, PgSuperAgentError> {
         let model = profile
             .create_with_credential(cancelled, credential)
             .map_err(|_| PgSuperAgentError::Invalid)?;

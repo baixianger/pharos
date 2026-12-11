@@ -4865,34 +4865,33 @@ pub(crate) async fn pg_run_ready_once(
     cancelled: Arc<std::sync::atomic::AtomicBool>,
     supervisor: &pharos_server::business::ModelSupervisor,
     credential: Option<&str>,
-) -> Result<bool, pharos_server::business::PgSuperAgentError> {
+) -> Result<Option<pharos_server::superagent::ModelUsage>, pharos_server::business::PgSuperAgentError> {
     use pharos_server::business::PgToolDispatch;
     let profile=profiles.get(profile_id).ok_or(pharos_server::business::PgSuperAgentError::Denied)?;
     if !service.matches_host(&binding.tenant,&binding.channel,&binding.principal,&binding.member_instance,&binding.agent,&binding.model_ref) {
         return Err(pharos_server::business::PgSuperAgentError::Denied);
     }
     if let Some(lease) = service.active().await? {
-        let mut turned = false;
+        let mut usage = None;
         match service.advance_tool(&lease).await? {
             PgToolDispatch::Waiting { .. } | PgToolDispatch::Settled | PgToolDispatch::Progress => {},
             PgToolDispatch::Dispatched | PgToolDispatch::Recovered => {
                 let _ = service.settle_next(&lease).await?;
             }
             PgToolDispatch::None => {
-                service.run_turn(&lease, supervisor, &profile, cancelled.clone(), credential).await?;
-                turned = true;
+                usage = Some(service.run_turn(&lease, supervisor, &profile, cancelled.clone(), credential).await?);
             }
         }
-        return Ok(turned);
+        return Ok(usage);
     }
     for run in service.ready(20).await? {
         if cancelled.load(std::sync::atomic::Ordering::SeqCst) { break; }
         let lease = service.acquire(&run).await?;
-        service.run_turn(&lease, supervisor, &profile, cancelled.clone(), credential).await?;
+        let usage = service.run_turn(&lease, supervisor, &profile, cancelled.clone(), credential).await?;
         // One active run per channel; subsequent ticks resume that exact run.
-        return Ok(true);
+        return Ok(Some(usage));
     }
-    Ok(false)
+    Ok(None)
 }
 
 
@@ -5090,15 +5089,17 @@ pub(crate) async fn pg_worker_loop(
                     .await
                 }
                 {
-                    Ok(turned) => {
+                    Ok(usage) => {
                         last_detail = None;
-                        if turned {
+                        if let Some(usage) = usage {
                             let now = std::time::SystemTime::now()
                                 .duration_since(std::time::UNIX_EPOCH)
                                 .ok()
                                 .and_then(|d| i64::try_from(d.as_millis()).ok())
                                 .unwrap_or(0);
-                            let _ = model_keys.record_turn(&binding.tenant, now).await;
+                            let input = usage.input_tokens.and_then(|v| i64::try_from(v).ok()).unwrap_or(0);
+                            let output = usage.output_tokens.and_then(|v| i64::try_from(v).ok()).unwrap_or(0);
+                            let _ = model_keys.record_turn(&binding.tenant, now, input, output).await;
                         }
                         "idle"
                     }

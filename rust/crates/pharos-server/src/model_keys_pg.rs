@@ -275,15 +275,15 @@ impl PgModelKeysStore {
 
     /// Add one turn to the tenant's current month. Runs/tokens stay zero until
     /// the provider reports them; the published usage view only exposes turns.
-    pub async fn record_turn(&self, tenant: &str, now_ms: i64) -> Res<()> {
-        if !plain(tenant, 256) {
+    pub async fn record_turn(&self, tenant: &str, now_ms: i64, input_tokens: i64, output_tokens: i64) -> Res<()> {
+        if !plain(tenant, 256) || input_tokens < 0 || output_tokens < 0 {
             return Err(ModelKeysError::Invalid("tenant"));
         }
         self.identity
             .database()
             .execute_raw(stmt(
-                "INSERT INTO pharos_model_keys.usage(tenant_id,month,runs,turns,input_tokens,output_tokens) VALUES($1,$2,0,1,0,0) ON CONFLICT(tenant_id,month) DO UPDATE SET turns=pharos_model_keys.usage.turns+1",
-                vec![tenant.into(), month_of(now_ms).into()],
+                "INSERT INTO pharos_model_keys.usage(tenant_id,month,runs,turns,input_tokens,output_tokens) VALUES($1,$2,0,1,$3,$4) ON CONFLICT(tenant_id,month) DO UPDATE SET turns=pharos_model_keys.usage.turns+1, input_tokens=pharos_model_keys.usage.input_tokens+EXCLUDED.input_tokens, output_tokens=pharos_model_keys.usage.output_tokens+EXCLUDED.output_tokens",
+                vec![tenant.into(), month_of(now_ms).into(), input_tokens.into(), output_tokens.into()],
             ))
             .await
             .map_err(|_| ModelKeysError::Unavailable)?;
