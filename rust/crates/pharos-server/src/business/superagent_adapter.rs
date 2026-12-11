@@ -86,6 +86,28 @@ impl PgAgentTx<'_> {
         }.await;
         match result {Ok(v)=>{self.commit().await?;Ok(v)},Err(e)=>{self.rollback().await?;Err(e)}}
     }
+    /// Webhook admission: callers cannot name a subscription or its version.
+    /// The channel's latest active subscription for this exact agent binding is
+    /// resolved under the same locks the admission kernel takes, then the same
+    /// bounded `admit` runs. A delivery therefore has exactly one durable run.
+    pub(in crate::business) async fn wake_delivery(mut self,proof:&PgAgentProof,channel:&str,model:&str,revision:i64,delivery:&str,digest:&str,event:&str,message:&str)->Result<Admission> {
+        let result=async {
+            let scope=self.authorize(proof,channel,model,revision).await?;
+            let authority=&self.authority;
+            let tx=&self.tx;
+            tx.execute_raw(stmt("INSERT INTO pharos_superagent.channel(tenant,channel) VALUES($1,$2) ON CONFLICT DO NOTHING",vec![authority.tenant.tenant.clone().into(),channel.into()])).await.map_err(|_|Error::Unavailable)?;
+            tx.query_one_raw(stmt("SELECT channel FROM pharos_superagent.channel WHERE tenant=$1 AND channel=$2 FOR UPDATE",vec![authority.tenant.tenant.clone().into(),channel.into()])).await.map_err(|_|Error::Unavailable)?.ok_or(Error::Unavailable)?;
+            let row=tx.query_one_raw(stmt("SELECT id,version,config_revision,max_steps,max_tools,budget_ms FROM pharos_superagent.subscription WHERE tenant=$1 AND channel=$2 AND principal=$3 AND member=$4 AND agent=$5 AND model_ref=$6 AND config_revision=$7 AND state='active' ORDER BY version DESC LIMIT 1",vec![scope.tenant.clone().into(),scope.channel.clone().into(),scope.principal.clone().into(),scope.member.clone().into(),scope.agent.clone().into(),scope.model.clone().into(),revision.to_string().into()])).await.map_err(|_|Error::Unavailable)?.ok_or(Error::Denied)?;
+            let subscription:String=row.try_get("","id").map_err(|_|Error::Unavailable)?;
+            let version:i64=row.try_get("","version").map_err(|_|Error::Unavailable)?;
+            let config_revision:String=row.try_get("","config_revision").map_err(|_|Error::Unavailable)?;
+            let max_steps:i32=row.try_get("","max_steps").map_err(|_|Error::Unavailable)?;
+            let max_tools:i32=row.try_get("","max_tools").map_err(|_|Error::Unavailable)?;
+            let budget_ms:i64=row.try_get("","budget_ms").map_err(|_|Error::Unavailable)?;
+            self.kernel(scope).admit(Wake{subscription:&subscription,version,config_revision:&config_revision,delivery,digest,event,message,max_steps,max_tools,budget_ms}).await
+        }.await;
+        match result {Ok(v)=>{self.commit().await?;Ok(v)},Err(e)=>{self.rollback().await?;Err(e)}}
+    }
     pub(in crate::business) async fn ready_runs(mut self,proof:&PgAgentProof,channel:&str,model:&str,revision:i64,limit:u32)->Result<Vec<String>> {
         let result=async {let scope=self.authorize(proof,channel,model,revision).await?;self.kernel(scope).ready(limit).await}.await;
         match result {Ok(v)=>{self.commit().await?;Ok(v)},Err(e)=>{self.rollback().await?;Err(e)}}

@@ -194,6 +194,48 @@ impl PgSuperAgentService {
             },
         })
     }
+    /// Admit a verified webhook delivery as a durable `webhook` run against the
+    /// latest active subscription of this exact binding. The Host never names
+    /// the subscription; discovery and admission share one locked transaction.
+    /// The digest is the SHA-256 of the exact delivered body bytes.
+    pub async fn wake_webhook(
+        &self,
+        delivery: &str,
+        digest: &str,
+        event: &str,
+        message: &str,
+    ) -> Result<(String, bool), PgSuperAgentError> {
+        let plain = |value: &str| {
+            !value.is_empty() && value.len() <= 256 && !value.chars().any(char::is_control)
+        };
+        if !plain(delivery)
+            || !plain(event)
+            || message.is_empty()
+            || message.len() > 16384
+            || digest.len() != 64
+            || !digest
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        {
+            return Err(PgSuperAgentError::Invalid);
+        }
+        let admission = self
+            .authority
+            .begin(&self.proof)
+            .await?
+            .wake_delivery(
+                &self.proof,
+                &self.channel,
+                &self.model,
+                self.revision,
+                delivery,
+                digest,
+                event,
+                message,
+            )
+            .await?;
+        Ok((admission.run, admission.duplicate))
+    }
     /// Expire ready runs whose deadline passed. This uses the agent proof and
     /// does not need a model credential, so a stalled worker still sheds stale
     /// work instead of leaving it claimable forever.

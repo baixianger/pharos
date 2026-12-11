@@ -14,13 +14,30 @@ use pharos_server::{
     webhooks_store::WebhookSecretKey,
 };
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{collections::HashSet, sync::Arc};
+/// Trusted Host capability that turns one verified delivery into Super Agent
+/// work. `Ok(None)` means this Host has no worker binding for the channel, so
+/// the event stays visibly unadmitted instead of claiming a run exists.
+#[async_trait::async_trait]
+pub trait DeliveryWake: Send + Sync {
+    async fn wake(
+        &self,
+        tenant: &str,
+        channel: &str,
+        delivery: &str,
+        event: &str,
+        digest: &str,
+        message: &str,
+    ) -> Result<Option<String>, ()>;
+}
 struct App {
     authority: PgSessionAuthority,
     ledger: BusinessLedger,
     key: WebhookSecretKey,
     origin: String,
     origins: HashSet<String>,
+    wake: Option<Arc<dyn DeliveryWake>>,
 }
 fn response(status: StatusCode, value: Value) -> Response {
     (status, [(header::CACHE_CONTROL, "no-store")], Json(value)).into_response()
@@ -114,6 +131,61 @@ async fn revoke(State(s): State<Arc<App>>, Path((tenant, channel, hook)): Path<(
         Err(_) => error(StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
     }
 }
+fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+}
+/// A verified delivery is admitted only when the Host actually configured a
+/// worker for that channel, the body is valid UTF-8 within the delivery limit,
+/// and the agent proof accepts it. Every outcome is written back to the event
+/// row and audit log so a 202 is never mistaken for a completed run.
+async fn admit_delivery(
+    s: &App,
+    received: &pharos_server::business::webhooks_pg::ReceivedEvent,
+    body: &[u8],
+    event_hint: Option<&str>,
+) {
+    let Some(wake) = s.wake.as_ref() else { return };
+    let now_ms = now_ms();
+    let record = |status: &'static str, audit: &'static str| {
+        let identity = s.authority.checked_store();
+        let (tenant, channel, hook, event) = (
+            received.tenant_id.clone(),
+            received.channel_id.clone(),
+            received.hook_id.clone(),
+            received.event_id.clone(),
+        );
+        async move {
+            let _ = pharos_server::business::webhooks_pg::PgWebhooksStore::record_admission(
+                &identity, &tenant, &channel, &hook, &event, status, audit, now_ms,
+            )
+            .await;
+        }
+    };
+    let message = match std::str::from_utf8(body) {
+        Ok(text) if !text.is_empty() && text.len() <= 16_384 => text,
+        _ => {
+            record("accepted", "admission_rejected").await;
+            return;
+        }
+    };
+    let digest = sha256_hex(body);
+    let event = event_hint.filter(|v| !v.is_empty()).unwrap_or("webhook");
+    match wake
+        .wake(
+            &received.tenant_id,
+            &received.channel_id,
+            &received.delivery_id,
+            event,
+            &digest,
+            message,
+        )
+        .await
+    {
+        Ok(Some(_)) => record("woken", "woken").await,
+        Ok(None) => record("accepted", "admission_pending").await,
+        Err(()) => record("accepted", "admission_failed").await,
+    }
+}
 async fn receive(State(s): State<Arc<App>>, Path(hook): Path<String>, h: HeaderMap, b: Body) -> Response {
     let bytes = match to_bytes(b, 262_145).await {
         Ok(v) => v,
@@ -137,7 +209,10 @@ async fn receive(State(s): State<Arc<App>>, Path(hook): Path<String>, h: HeaderM
     )
     .await
     {
-        Ok(v) => response(StatusCode::ACCEPTED, json!({"status":"accepted","eventId":v.event_id,"hookId":v.hook_id,"channelId":v.channel_id})),
+        Ok(v) => {
+            admit_delivery(&s, &v, &bytes, event).await;
+            response(StatusCode::ACCEPTED, json!({"status":"accepted","eventId":v.event_id,"hookId":v.hook_id,"channelId":v.channel_id}))
+        }
         Err(pharos_server::business::webhooks_pg::ReceiveError::NotFound) => error(StatusCode::NOT_FOUND, "notFound"),
         Err(pharos_server::business::webhooks_pg::ReceiveError::Unauthorized) => error(StatusCode::UNAUTHORIZED, "unauthorized"),
         Err(pharos_server::business::webhooks_pg::ReceiveError::TooLarge) => error(StatusCode::PAYLOAD_TOO_LARGE, "payloadTooLarge"),
@@ -150,11 +225,12 @@ pub async fn postgres_webhooks_router(
     key: WebhookSecretKey,
     origin: String,
     origins: HashSet<String>,
+    wake: Option<Arc<dyn DeliveryWake>>,
 ) -> Result<Router, &'static str> {
     let ledger = BusinessLedger::open_postgres(&authority.checked_store()).await.map_err(|_| "business unavailable")?;
     Ok(Router::new()
         .route("/api/v1/tenants/{tenant}/channels/{channel}/webhooks", get(list).post(create))
         .route("/api/v1/tenants/{tenant}/channels/{channel}/webhooks/{hook}", axum::routing::delete(revoke))
         .route("/webhooks/generic/{hook}", axum::routing::post(receive))
-        .with_state(Arc::new(App { authority, ledger, key, origin, origins })))
+        .with_state(Arc::new(App { authority, ledger, key, origin, origins, wake })))
 }

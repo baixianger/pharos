@@ -139,6 +139,26 @@ impl PgWebhooksStore {
         )).await.map_err(|_| ())?.rows_affected();
         Ok(changed == 1)
     }
+    /// Record the outcome of turning a verified delivery into Super Agent work.
+    /// Statuses are durable evidence only; they never gate signature checks.
+    pub async fn record_admission(
+        identity: &PgIdentityStore,
+        tenant: &str,
+        channel: &str,
+        hook: &str,
+        event: &str,
+        status: &str,
+        audit_event: &str,
+        now_ms: i64,
+    ) -> Result<(), ()> {
+        if !id_ok(tenant) || !id_ok(channel) || !id_ok(hook) || !id_ok(event) || !name_ok(status) || !name_ok(audit_event) || now_ms <= 0 {
+            return Err(());
+        }
+        let db = identity.database();
+        db.execute_raw(stmt("UPDATE pharos_webhooks.webhook_events SET status=$4 WHERE tenant_id=$1 AND hook_id=$2 AND event_id=$3", vec![tenant.into(), hook.into(), event.into(), status.into()])).await.map_err(|_| ())?;
+        db.execute_raw(stmt("INSERT INTO pharos_webhooks.webhook_audit(tenant_id,channel_id,hook_id,actor_principal,event_type,event_id,created_at) VALUES($1,$2,$3,NULL,$4,$5,$6)", vec![tenant.into(), channel.into(), hook.into(), audit_event.into(), event.into(), now_ms.into()])).await.map_err(|_| ())?;
+        Ok(())
+    }
     pub async fn hook_json(&self, channel: &str, hook: &str) -> Result<Value, ()> {
         let rows = self.list(channel).await?;
         rows.into_iter().find(|h| h.hook_id == hook).map(|h| serde_json::json!({"hookId":h.hook_id,"channelId":h.channel_id,"name":h.name,"authMode":h.auth_mode,"maxBodyBytes":h.max_body_bytes,"ratePerMinute":h.rate_per_minute,"dailyLimit":h.daily_limit,"enabled":h.enabled,"createdBy":h.created_by,"revokedAt":h.revoked_at,"createdAt":h.created_at})).ok_or(())
@@ -148,7 +168,7 @@ impl PgWebhooksStore {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReceiveError { NotFound, Unauthorized, TooLarge, RateLimited, Unavailable }
 #[derive(Clone, Debug)]
-pub struct ReceivedEvent { pub event_id: String, pub hook_id: String, pub channel_id: String }
+pub struct ReceivedEvent { pub event_id: String, pub hook_id: String, pub channel_id: String, pub tenant_id: String, pub delivery_id: String }
 
 fn hmac_verify(secret: &str, header: &str, body: &[u8], now_ms: i64) -> bool {
     use hmac::{Hmac, Mac};
@@ -232,8 +252,8 @@ impl PgWebhooksStore {
         }
         let event_id = event_hint.map(str::to_owned).unwrap_or_else(|| format!("evt_{}", uuid::Uuid::new_v4().simple()));
         let delivery_id = delivery_hint.map(str::to_owned).unwrap_or_else(|| format!("dlv_{}", uuid::Uuid::new_v4().simple()));
-        db.execute_raw(stmt("INSERT INTO pharos_webhooks.webhook_events(tenant_id,hook_id,event_id,delivery_id,status,created_at) VALUES($1,$2,$3,$4,'accepted',$5) ON CONFLICT(tenant_id,hook_id,event_id) DO NOTHING", vec![tenant.clone().into(), hook_id.into(), event_id.clone().into(), delivery_id.into(), now_ms.into()])).await.map_err(|_| ReceiveError::Unavailable)?;
-        db.execute_raw(stmt("INSERT INTO pharos_webhooks.webhook_audit(tenant_id,channel_id,hook_id,actor_principal,event_type,event_id,created_at) VALUES($1,$2,$3,NULL,'accepted',$4,$5)", vec![tenant.into(), channel.clone().into(), hook_id.into(), event_id.clone().into(), now_ms.into()])).await.map_err(|_| ReceiveError::Unavailable)?;
-        Ok(ReceivedEvent { event_id, hook_id: hook_id.to_owned(), channel_id: channel })
+        db.execute_raw(stmt("INSERT INTO pharos_webhooks.webhook_events(tenant_id,hook_id,event_id,delivery_id,status,created_at) VALUES($1,$2,$3,$4,'accepted',$5) ON CONFLICT(tenant_id,hook_id,event_id) DO NOTHING", vec![tenant.clone().into(), hook_id.into(), event_id.clone().into(), delivery_id.clone().into(), now_ms.into()])).await.map_err(|_| ReceiveError::Unavailable)?;
+        db.execute_raw(stmt("INSERT INTO pharos_webhooks.webhook_audit(tenant_id,channel_id,hook_id,actor_principal,event_type,event_id,created_at) VALUES($1,$2,$3,NULL,'accepted',$4,$5)", vec![tenant.clone().into(), channel.clone().into(), hook_id.into(), event_id.clone().into(), now_ms.into()])).await.map_err(|_| ReceiveError::Unavailable)?;
+        Ok(ReceivedEvent { event_id, hook_id: hook_id.to_owned(), channel_id: channel, tenant_id: tenant, delivery_id })
     }
 }

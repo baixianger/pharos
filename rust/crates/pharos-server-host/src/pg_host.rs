@@ -19,6 +19,63 @@ use pharos_server_http::server_identity::{
 };
 use std::sync::Arc;
 
+/// Trusted delivery-to-run bridge for the PostgreSQL Host. It only accepts a
+/// channel this Host actually configured a worker for, and authenticates the
+/// configured agent credential so the run carries a real Agent proof. An
+/// unconfigured channel returns `Ok(None)` and stays an unadmitted event.
+#[cfg(feature = "worker")]
+struct PgWebhookWake {
+    identity: PgIdentityStore,
+    bindings: Vec<crate::worker::WorkerBinding>,
+}
+
+#[cfg(feature = "worker")]
+#[async_trait]
+impl pharos_server_http::pg_webhooks_manage::DeliveryWake for PgWebhookWake {
+    async fn wake(
+        &self,
+        tenant: &str,
+        channel: &str,
+        delivery: &str,
+        event: &str,
+        digest: &str,
+        message: &str,
+    ) -> Result<Option<String>, ()> {
+        let Some(binding) = self
+            .bindings
+            .iter()
+            .find(|b| b.tenant == tenant && b.channel == channel)
+        else {
+            return Ok(None);
+        };
+        let tenant_id = TenantId::parse(tenant).map_err(|_| ())?;
+        let token = binding.agent_secret.resolve().map_err(|_| ())?;
+        let service = pharos_server::business::PgSuperAgentService::open(
+            &self.identity,
+            &tenant_id,
+            &token,
+            channel,
+        )
+        .await
+        .map_err(|_| ())?;
+        if !service.matches_host(
+            &binding.tenant,
+            &binding.channel,
+            &binding.principal,
+            &binding.member_instance,
+            &binding.agent,
+            &binding.model_ref,
+        ) {
+            return Err(());
+        }
+        let (run, _duplicate) = service
+            .wake_webhook(delivery, digest, event, message)
+            .await
+            .map_err(|_| ())?;
+        Ok(Some(run))
+    }
+}
+
 /// Tenant access resolved from live PostgreSQL membership, never from headers.
 pub struct PgTenantBridge {
     sessions: BetterAuthSessions,
@@ -259,11 +316,22 @@ pub async fn router(
         )
         .await
         .map_err(|_| "PostgreSQL model keys surface unavailable")?;
+    #[cfg(feature = "worker")]
+    let webhook_wake: Option<Arc<dyn pharos_server_http::pg_webhooks_manage::DeliveryWake>> =
+        config.worker.as_ref().map(|worker_config| {
+            Arc::new(PgWebhookWake {
+                identity: identity.clone(),
+                bindings: worker_config.bindings.clone(),
+            }) as Arc<dyn pharos_server_http::pg_webhooks_manage::DeliveryWake>
+        });
+    #[cfg(not(feature = "worker"))]
+    let webhook_wake: Option<Arc<dyn pharos_server_http::pg_webhooks_manage::DeliveryWake>> = None;
     let webhooks = pharos_server_http::pg_webhooks_manage::postgres_webhooks_router(
         authority.clone(),
         connections_key.clone(),
         config.origin.clone(),
         origins.clone(),
+        webhook_wake,
     )
     .await
     .map_err(|_| "PostgreSQL webhooks unavailable")?;
