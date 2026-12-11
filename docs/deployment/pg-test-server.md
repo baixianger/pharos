@@ -163,7 +163,8 @@ sudo docker compose --env-file /dev/null \
 - 会话恢复：`GET /nodes/me/sessions` 用节点自身 token 返回它发布过的 session（含 projectRef 与频道）；无 token 401。心跳后同一列表的 presence 变为 `recent`，可作为重连后的恢复原语。证据 `pg-node-session-recovery.txt`。
 - Node 命令流第 1 片（2026-12-10）：`GET /api/v1/tenants/{t}/nodes/me/stream` 已挂载 WebSocket。握手校验 Bearer `phn1_`、tenant 与精确 Origin；客户端 Hello（protocolVersion=2、nodeId 匹配）后返回 `welcome{heartbeatIntervalMs:30000}`，服务端每 30s 发 `ping`，断线记录 connected/disconnected。坏 token 在握手阶段 401。证据 `pg-node-stream-slice1.txt`。
 - 在线 hub（2026-12-10）：每个认证连接在进程内注册；owner `GET /nodes/online` 返回在线 node id。实测连接前空、连接后包含 `ed25519:119d6d46…`、断开后恢复空。证据 `pg-node-stream-online.txt`。
-- 服务器 → 节点帧投递（2026-12-10）：hub 为每个连接保留 sender；owner `POST /nodes/{node}/stream/ping` 返回 `{"sent":1}`，节点实际收到 `{"type":"ping","ts":…}`；断开后 `{"sent":0}`。命令分发、receipt、grant/attempt/review 与 session_ref 绑定尚未实现。证据 `pg-node-stream-ping.txt`。
+- 服务器 → 节点帧投递（2026-12-10）：hub 为每个连接保留 sender；owner `POST /nodes/{node}/stream/ping` 返回 `{"sent":1}`，节点实际收到 `{"type":"ping","ts":…}`；断开后 `{"sent":0}`。证据 `pg-node-stream-ping.txt`。
+- Worker grant（2026-12-11）：`PUT /api/v1/tenants/{t}/channels/{c}/worker-grants/{grant}` 由频道 owner 签发，必须绑定活跃节点凭证与已发布的目录 session（可带 projectRef）。实测：创建 200、同 revision 幂等 200、同 revision 换 session 409、revision 2 200、未知 session 400、agent bearer 401、缺 Origin 403；DB 行 `g1` revision 2。命令分发、receipt、attempt/review 尚未实现。证据 `pg-worker-grants.txt`。
 - 边界：CLI 的 `node connect` 首次 enrollment 仍受 base==origin 与交互式 TTY 限制，但 HTTP 路径已验证。证据 `pg-node-enrollment-live.txt`。
 
 
