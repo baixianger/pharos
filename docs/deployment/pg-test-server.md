@@ -173,6 +173,7 @@ sudo docker compose --env-file /dev/null \
 - 改动后回归（2026-12-11）：grant 续到 revision 4，dispatch/claim/started/completed 全部 200，task `completed` revision 4；connections schema 的加入没有破坏 worker 闭环。证据 `pg-post-connections-loop.txt`。
 - connections store（2026-12-11）：AES-256-GCM（host secret 派生 key；AAD 只绑 tenant/id/provider）已能读回 active 行；`GET /connections` 200、`DELETE` 200、列表显示 revoked。证据 `pg-connections-store.txt`。AAD 坑见 `internal/pitfalls/2026-12-11_jsonb-identity-aad.md`。
 - connections create（2026-12-11）：已移植 GitHub/Linear token 校验；坏 token 502 `providerVerificationFailed`、缺字段 400、缺 Origin 403、未知 provider 502，均不落库。正向 201 需要真实 token，尚未实测。证据 `pg-connections-create.txt`。
+- webhooks schema（2026-12-11）：`init-pg-component webhooks` 已建 `pharos_webhooks`（manifest + channel_webhooks/usage/audit/events/routines）；app 角色有 SELECT/INSERT、撤销/状态/调度的列级 UPDATE、routines DELETE 与 audit 序列 USAGE。webhooks store、HTTP 路由与投递 worker 未实现。证据 `pg-webhooks-schema.txt`。序列名坑：`seq BIGSERIAL` 生成的是 `webhook_audit_seq_seq`。
 - 边界：CLI 的 `node connect` 首次 enrollment 仍受 base==origin 与交互式 TTY 限制，但 HTTP 路径已验证。证据 `pg-node-enrollment-live.txt`。
 
 

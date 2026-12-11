@@ -52,6 +52,7 @@ summary: 2026-12-10 收尾：PG Host 的 Super Agent 表面（direct/run/inbox/s
 36. 改动后回归：grant revision 4 + dispatch/claim/started/completed 全 200，task completed；connections schema 未破坏 worker 闭环。证据 `pg-post-connections-loop.txt`。
 37. connections store：AES-256-GCM list/revoke 已通过（active 行可解密、撤销置空密文）。AAD 不能绑定 jsonb identity（PG 重排 key）——见 `internal/pitfalls/2026-12-11_jsonb-identity-aad.md`。证据 `pg-connections-store.txt`。
 38. connections create：GitHub/Linear 校验已移植；坏 token 502、缺字段 400、缺 Origin 403、未知 provider 502 且不落库。正向 201 需真实 token，未实测。证据 `pg-connections-create.txt`。
+39. webhooks schema：`init-pg-component webhooks` 建好 manifest + 5 张表，app 权限按列授予；store/路由/投递未做。序列名是 `webhook_audit_seq_seq`。证据 `pg-webhooks-schema.txt`。
 
 ## 下一步（按序）
 
@@ -97,12 +98,13 @@ sudo docker compose --env-file /dev/null \
 
 当前运行镜像 `sha256:97a81746…`（`a5b1bea1`），`origin/main` = `a3688a1a`；PG 18.7 容器 + PG Host 回环 18792，产品流量未切。
 
-1. **connections 垂直切片**
+1. **webhooks store/routes**：schema 已就绪，先做订阅 create（服务端生成 secret）/list/revoke，再做 routine 的 cron 时区与投递。
+2. **connections 垂直切片**
    - 已有 `pharos_connections`（manifest v1 + connections 表；app 有 SELECT/INSERT + `revoked_at,nonce,ciphertext` 列 UPDATE）。
    - 待做：`PgConnectionsStore`（键 = SHA256("pharos-provider-connection-key-v1\0" + host-secret key bytes)；AAD = `pharos-provider-v1\0tenant\0id\0provider\0identity`；AES-256-GCM）；list/load/revoke；HTTP `/api/v1/tenants/{t}/connections`。
    - create 必须做 GitHub/Linear token 校验（参考 `connections_manage.rs`）；不要在未校验时落库。
-2. **webhooks**：SQLite 实现 3880 行（`webhooks_store.rs` + `webhooks_manage.rs`），PG 从订阅/routine 开始，events/audits/投递后做；注意 cron 时区规则见 AGENTS.md。
-3. **CLI 的 session.send 执行**：CLI 的 `SessionSend` 明确要求 journalled worker（`--grant-file` + `--journal-dir`）；grant 文件字段见 `node_worker.rs` 测试（base/origin/tenant/nodeId/grantId/channelId/sessionRef/sessionId/projectRef/ownerBase/ownerTokenFile/allowedOperations/expiresAt/revision/enabled）。没有这些 CLI 只 claim 不执行。
-4. **会话绑定**：grant.session_ref 已绑定目录 session；下一步是在 dispatch/agent 执行上下文里使用它，并在断线重连后按 session_ref 恢复未完成任务。
+3. **webhooks**：SQLite 实现 3880 行（`webhooks_store.rs` + `webhooks_manage.rs`），PG 从订阅/routine 开始，events/audits/投递后做；注意 cron 时区规则见 AGENTS.md。
+4. **CLI 的 session.send 执行**：CLI 的 `SessionSend` 明确要求 journalled worker（`--grant-file` + `--journal-dir`）；grant 文件字段见 `node_worker.rs` 测试（base/origin/tenant/nodeId/grantId/channelId/sessionRef/sessionId/projectRef/ownerBase/ownerTokenFile/allowedOperations/expiresAt/revision/enabled）。没有这些 CLI 只 claim 不执行。
+5. **会话绑定**：grant.session_ref 已绑定目录 session；下一步是在 dispatch/agent 执行上下文里使用它，并在断线重连后按 session_ref 恢复未完成任务。
 
 回归/审计证据：`internal/evidence/2026-12-10_pg-provision/pg-final-audit.txt`（SA completed、3 sessions、claim null、stream 101+welcome、connections manifest v1）。
