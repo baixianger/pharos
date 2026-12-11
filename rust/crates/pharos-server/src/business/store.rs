@@ -219,7 +219,7 @@ impl CheckedTenant {
     #[cfg(feature = "superagent")]
     pub(super) async fn superagent_direct_send(&self,a:&Actor,channel:&str,key:&str,body:&str,actions:&[String],threads:&[String])->Result<(String,String)> {
         if !superagent_direct_key(key)||body.is_empty()||body.len()>16384||body.trim().is_empty(){return Err(Error::Invalid)}
-        if actions.len()>3||threads.len()>32||actions.iter().any(|v|!matches!(v.as_str(),"publish_message"|"create_task"|"create_thread"))||actions.iter().any(|v|!valid(v))||threads.iter().any(|v|!valid(v)){return Err(Error::Invalid)}
+        if actions.len()>4||threads.len()>32||actions.iter().any(|v|!matches!(v.as_str(),"publish_message"|"create_task"|"create_thread"|"dispatch_task"))||actions.iter().any(|v|!valid(v))||threads.iter().any(|v|!valid(v)){return Err(Error::Invalid)}
         let actions_json=serde_json::to_string(actions).map_err(|_|Error::Invalid)?;
         let threads_json=serde_json::to_string(threads).map_err(|_|Error::Invalid)?;
         let consent_doc=serde_json::json!({"actions":actions,"threadIds":threads,"consentId":key,"version":1}).to_string();
