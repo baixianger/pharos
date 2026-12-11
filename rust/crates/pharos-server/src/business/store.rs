@@ -176,6 +176,13 @@ impl CheckedTenant {
             Ok(percent)
         })
     }
+    /// Owner/admin check for tenant-scoped provider credentials.
+    pub(super) async fn actor_is_tenant_admin(&self,a:&Actor)->Result<bool> {
+        let row=self.db.query_one_raw(stmt("SELECT role FROM pharos_identity.member WHERE id=$1 AND \"userId\"=$2 LIMIT 1",vec![a.membership.clone().into(),a.principal.clone().into()])).await.map_err(|_|Error::Unavailable)?;
+        let Some(row)=row else{return Ok(false)};
+        let role:String=row.try_get("","role").map_err(|_|Error::Unavailable)?;
+        Ok(role.split(',').map(str::trim).any(|r|matches!(r,"owner"|"admin")))
+    }
     /// Issue or revise a channel worker grant. The grant binds one published
     /// directory session to one active node credential; the channel owner is the
     /// only human allowed to issue it.

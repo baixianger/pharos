@@ -13,6 +13,7 @@ pub use generic_agent_facade::{GenericAgentOwner,GenericAgentSession};
 mod worker_seam;
 pub(crate) use worker_seam::PgWorkerCapability;
 pub mod worker_api;
+pub mod connections_pg;
 pub(crate) use host_seam::HumanBusiness;
 pub use host_seam::HumanBusinessError;
 #[cfg(test)]

@@ -518,6 +518,9 @@ impl BusinessScope {
 }
 
 impl BusinessScope {
+    pub async fn pg_is_tenant_admin(&self)->Result<bool,BusinessError>{
+        match &self.inner {Scoped::Postgres{business,..}=>Ok(business.is_tenant_admin().await?),_=>Err(BusinessError::MissingCapability)}
+    }
     pub async fn pg_issue_worker_grant(&self,channel:&str,grant:&str,node:&str,session:&str,project:Option<&str>,expires_ms:i64,revision:i64)->Result<bool,BusinessError>{
         match &self.inner {Scoped::Postgres{business,..}=>Ok(business.issue_worker_grant(channel,grant,node,session,project,expires_ms,revision).await?),_=>Err(BusinessError::MissingCapability)}
     }

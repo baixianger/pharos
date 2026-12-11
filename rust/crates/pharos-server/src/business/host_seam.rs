@@ -292,6 +292,9 @@ impl HumanBusiness {
         super::superagent_catalog::validate_manifest(&db,&id.1,&id.2,&id.0,&id.3).await.map_err(|_|HumanBusinessError::MissingCapability)?;
         Ok(())
     }
+    pub(crate) async fn is_tenant_admin(&self)->Result<bool,HumanBusinessError>{
+        Ok(self.tenant.actor_is_tenant_admin(&self.actor).await?)
+    }
     pub(crate) async fn issue_worker_grant(&self,channel:&str,grant:&str,node:&str,session:&str,project:Option<&str>,expires_ms:i64,revision:i64)->Result<bool,HumanBusinessError>{
         Ok(self.tenant.issue_worker_grant(&self.actor,channel,grant,node,session,project,expires_ms,revision).await?)
     }
