@@ -66,6 +66,8 @@ pub mod pg_superagent_list;
 pub mod pg_model_keys_manage;
 #[cfg(feature = "server-identity")]
 pub mod pg_worker_grants;
+#[cfg(feature = "server-identity")]
+pub mod pg_node_worker;
 
 #[cfg(feature = "server-identity")]
 pub mod tenant_projects_pg;

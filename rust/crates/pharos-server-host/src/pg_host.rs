@@ -262,6 +262,11 @@ pub async fn router(
         authority.clone(),
         origins.clone(),
     );
+    let node_worker = pharos_server_http::pg_node_worker::postgres_node_worker_router(
+        authority.clone(),
+    )
+    .await
+    .map_err(|_| "PostgreSQL node worker unavailable")?;
     let worker_grants = pharos_server_http::pg_worker_grants::postgres_worker_grants_router(
         authority.clone(),
         origins.clone(),
@@ -304,6 +309,7 @@ pub async fn router(
         .merge(nodes)
         .merge(node_stream)
         .merge(human_worker)
+        .merge(node_worker)
         .merge(worker_grants)
         .merge(projects)
         .merge(superagent_settings)
