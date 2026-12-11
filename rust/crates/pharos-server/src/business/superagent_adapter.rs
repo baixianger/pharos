@@ -260,15 +260,19 @@ impl PgAgentTx<'_> {
             let row=self.tx.query_one_raw(stmt("SELECT i.operation_id,i.node_id,i.thread_id,i.grant_id,i.grant_revision,i.session_ref,a.state,a.result,a.lease_epoch,t.state AS task_state,t.review_policy FROM pharos_superagent.node_effect_intent i JOIN pharos_business.worker_attempts a ON (a.tenant_id,a.operation_id,a.channel_id,a.node_id,a.thread_id,a.grant_id,a.grant_revision,a.session_ref)=(i.tenant,i.operation_id,i.channel,i.node_id,i.thread_id,i.grant_id,i.grant_revision,i.session_ref) JOIN pharos_business.tasks t ON (t.tenant_id,t.channel_id,t.thread_id)=(a.tenant_id,a.channel_id,a.thread_id) WHERE i.tenant=$1 AND i.channel=$2 AND i.run=$3 AND i.run_epoch=$4 AND i.call_id=$5 FOR UPDATE OF i FOR SHARE OF a,t",vec![scope.tenant.clone().into(),channel.into(),lease.run.clone().into(),lease.epoch.into(),call_id.into()])).await.map_err(|_|Error::Unavailable)?.ok_or(Error::Conflict)?;
             let state:String=row.try_get("","state").map_err(|_|Error::Unavailable)?;let task:String=row.try_get("","task_state").map_err(|_|Error::Unavailable)?;let policy:String=row.try_get("","review_policy").map_err(|_|Error::Unavailable)?;let value:Option<String>=row.try_get("","result").map_err(|_|Error::Unavailable)?;let worker_epoch:i64=row.try_get("","lease_epoch").map_err(|_|Error::Unavailable)?;
             if matches!(state.as_str(),"queued"|"leased"|"started"){return Ok(NodeSettlement::Pending)}
-            if state!="completed"||worker_epoch<=0{return Ok(NodeSettlement::Unknown)}
-            let Some(text)=value.filter(|v|!v.is_empty()) else{return Ok(NodeSettlement::Unknown)};
-            let review_required=match (policy.as_str(),task.as_str()){("required","awaiting_review")=>true,("none","completed")=>false,_=>return Ok(NodeSettlement::Unknown)};
+            // A failed node attempt is a known negative outcome, not an
+            // ambiguous effect: settle the tool with an error the model can see.
+            let failure=state=="failed";
+            if !failure&&state!="completed"{return Ok(NodeSettlement::Unknown)}
+            if worker_epoch<=0{return Ok(NodeSettlement::Unknown)}
+            let text=value.filter(|v|!v.is_empty()).unwrap_or_else(||"node dispatch failed".into());
+            let review_required=if failure{false}else{match (policy.as_str(),task.as_str()){("required","awaiting_review")=>true,("none","completed")=>false,_=>return Ok(NodeSettlement::Unknown)}};
             let digest=format!("{:x}",Sha256::digest(text.as_bytes()));
             let changed=self.tx.execute_raw(stmt("UPDATE pharos_superagent.node_effect_intent SET state='terminal',worker_epoch=$5,result_digest=$6,review_required=$7 WHERE tenant=$1 AND run=$2 AND run_epoch=$3 AND call_id=$4 AND (state IN ('queued','unknown') OR (state='terminal' AND worker_epoch=$5 AND result_digest=$6 AND review_required=$7))",vec![scope.tenant.clone().into(),lease.run.clone().into(),lease.epoch.into(),call_id.into(),worker_epoch.into(),digest.clone().into(),review_required.into()])).await.map_err(|_|Error::Unavailable)?.rows_affected();if changed!=1{return Err(Error::Conflict)}
             let tool=self.tx.query_one_raw(stmt("SELECT name,arguments,state,result_message,operation_id FROM pharos_superagent.model_tools WHERE tenant=$1 AND run=$2 AND call_id=$3 FOR UPDATE",vec![scope.tenant.clone().into(),lease.run.clone().into(),call_id.into()])).await.map_err(|_|Error::Unavailable)?.ok_or(Error::Conflict)?;
             let name:String=tool.try_get("","name").map_err(|_|Error::Unavailable)?;let arguments:String=tool.try_get("","arguments").map_err(|_|Error::Unavailable)?;let state:String=tool.try_get("","state").map_err(|_|Error::Unavailable)?;let prior:Option<String>=tool.try_get("","result_message").map_err(|_|Error::Unavailable)?;
             if name!="dispatch_task"{return Err(Error::Conflict)}let op:String=row.try_get("","operation_id").map_err(|_|Error::Unavailable)?;let model_op:String=tool.try_get("","operation_id").map_err(|_|Error::Unavailable)?;if op!=model_op{return Err(Error::Conflict)}
-            let call=crate::superagent::Call{id:call_id.into(),name,arguments};let receipt=serde_json::json!({"operationId":op}).to_string();
+            let call=crate::superagent::Call{id:call_id.into(),name,arguments};let receipt=if failure{serde_json::json!({"error":text}).to_string()}else{serde_json::json!({"operationId":op}).to_string()};
             let message=crate::superagent::rig_adapter::result_message(&call,&receipt).map_err(|_|Error::Conflict)?;
             if state=="terminal" {if prior.as_deref()!=Some(message.as_str()){return Err(Error::Conflict)}} else {
                 if state!="dispatched"{return Err(Error::Conflict)}
