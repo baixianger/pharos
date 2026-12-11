@@ -1,5 +1,5 @@
 ---
-summary: 2026-12-11 收尾：PG Host 的五步（SA 表面、coordinator human、worker/Node 投递含真实 CLI 执行、webhooks/routines/connections/model keys、会话绑定）全部有测试服真实证据；superagent v5 放开了 dispatch_task consent；切换由 owner 决定。
+summary: 2026-12-11 收尾：PG Host 已切换为产品入口（SQLite 停止可回滚）；五步均有真实证据，superagent v5 放开 dispatch_task consent；opencode-go key 保留在用。
 ---
 
 # Handoff — 2026-12-10（PG Host 车道，第二轮）

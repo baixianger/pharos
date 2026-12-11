@@ -74,7 +74,7 @@ summary: PG Host 切换就绪清单（2026-12-11 收尾）：五步（SA 全表�
 
 ## 切换结论（2026-12-11）
 
-**切换就绪度：五步全部有真实证据，且最后一个产品等价性决策（direct consent 的 dispatch_task）已按 owner 选择完成 v5 测量迁移。** 当前镜像 `sha256:aec07d35…`（`b5a91316`）在测试服通过：
+**状态（2026-12-11）：已按 owner 决定切流量。** 产品入口现由 PG Host（`pharos-server-pg-product-1`，镜像 `sha256:aec07d35…` / `b5a91316`，库 `pharos_cutover`）提供；SQLite 容器停止但保留可回滚。详见 `docs/deployment/2026-12-11_pg-cutover-record.md`。此前五步验证：
 
 - 签名 webhook 202 → run `source_kind=webhook` → worker 完成（pre/post 密码轮换各一次）；重放同 delivery 不产生第二个 run；无 worker 的频道保持 `accepted/admission_pending`。
 - cron routine 创建后由 worker 在槽位唤醒 run 并完成，下一槽位自动推进；PATCH/禁用/时区重置/删除均实测。
