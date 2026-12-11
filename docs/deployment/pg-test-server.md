@@ -166,7 +166,8 @@ sudo docker compose --env-file /dev/null \
 - 服务器 → 节点帧投递（2026-12-10）：hub 为每个连接保留 sender；owner `POST /nodes/{node}/stream/ping` 返回 `{"sent":1}`，节点实际收到 `{"type":"ping","ts":…}`；断开后 `{"sent":0}`。证据 `pg-node-stream-ping.txt`。
 - Worker grant（2026-12-11）：`PUT /api/v1/tenants/{t}/channels/{c}/worker-grants/{grant}` 由频道 owner 签发，必须绑定活跃节点凭证与已发布的目录 session（可带 projectRef）。实测：创建 200、同 revision 幂等 200、同 revision 换 session 409、revision 2 200、未知 session 400、agent bearer 401、缺 Origin 403；DB 行 `g1` revision 2。证据 `pg-worker-grants.txt`。
 - Worker 闭环（2026-12-11）：owner `POST /tasks/{thread}/dispatch` 200（operation `f9372b8d…`），节点 `POST /nodes/me/commands/claim` 200 拿到 command（leaseEpoch 1），再 claim 为 null；`receipt started/completed` 均 200 且 completed 重放幂等；最终 task `completed` revision 4、attempt `completed` with result。证据 `pg-worker-dispatch-loop.txt`。
-- WS dispatch（2026-12-11）：WS Hello 后服务端 claim 并把同一 command 作为 `Dispatch` 帧发出；节点回 `CommandRequest{action:'receipt'}`，started/completed 都收到 `CommandResult{ok:true}`，最终 task `completed` revision 4、attempt `completed`。边界：真实 CLI agent 执行尚未接；grant 过期会让 dispatch 403，需先续期。证据 `pg-ws-dispatch-loop.txt`。
+- WS dispatch（2026-12-11）：WS Hello 后服务端 claim 并把同一 command 作为 `Dispatch` 帧发出；节点回 `CommandRequest{action:'receipt'}`，started/completed 都收到 `CommandResult{ok:true}`，最终 task `completed` revision 4、attempt `completed`。证据 `pg-ws-dispatch-loop.txt`。
+- 真实 CLI（2026-12-11）：`pharos node connect` 经隧道连上 PG stream（服务端 Welcome→CLI Hello），并 claim 了队列中的 command（attempt `leased` epoch 1）；但 CLI 没有发 started/completed receipt，说明 `session.send` 执行还需要 Node 侧 session mapping/grant/journal。握手顺序坑：服务端必须先发 Welcome（见 `internal/pitfalls/2026-12-11_node-stream-welcome-order.md`）。证据 `pg-cli-handshake-claim.txt`。
 - 边界：CLI 的 `node connect` 首次 enrollment 仍受 base==origin 与交互式 TTY 限制，但 HTTP 路径已验证。证据 `pg-node-enrollment-live.txt`。
 
 

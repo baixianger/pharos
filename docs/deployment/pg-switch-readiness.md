@@ -43,7 +43,7 @@ summary: PG Host 的切换就绪清单（2026-12-10）：身份/租户/频道/�
 | webhooks（4 订阅、8 事件、23 审计） | `pharos_webhooks` schema（含加密密钥派生）+ 投递 worker | 数天–1 周 |
 | connections（4 条） | 连接器 store + token 加密 + 刷新/撤销 | 数天 |
 | model keys（1 条 + 用量） | 租户密钥 store + worker tenant-key 路径 | 数天 |
-| worker/Node 投递 | SA worker、Node 注册/目录/流、grant、owner dispatch、HTTP 与 WS claim/receipt 闭环已跑通；真实 CLI agent 执行仍缺 | 数天 |
+| worker/Node 投递 | SA worker、Node 注册/目录/流、grant、owner dispatch、HTTP/WS claim-receipt、真实 CLI 握手与 claim 已跑通；CLI 的 session.send 执行仍缺 session mapping/journal | 数天 |
 | 会话绑定/恢复 | 会话模型（目录只覆盖 nodes/sessions 的发布与列表） | 数天 |
 
 ## 切换时的一次性动作
