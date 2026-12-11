@@ -79,9 +79,12 @@ impl PgConnectionsStore {
             key: Zeroizing::new(hasher.finalize().into()),
         })
     }
-    fn aad(&self, id: &str, provider: &str, identity: &str) -> Vec<u8> {
+    /// `jsonb` normalises object key order, so identity text is not stable
+    /// enough to bind into the AAD; the secret is bound to tenant, id and
+    /// provider instead.
+    fn aad(&self, id: &str, provider: &str) -> Vec<u8> {
         let mut aad = AAD_DOMAIN.to_vec();
-        for part in [self.tenant.as_str(), id, provider, identity] {
+        for part in [self.tenant.as_str(), id, provider] {
             aad.extend_from_slice(part.as_bytes());
             aad.push(0);
         }
@@ -102,7 +105,7 @@ impl PgConnectionsStore {
         let plain = cipher
             .decrypt(
                 Nonce::from_slice(nonce),
-                Payload { msg: ciphertext, aad: &self.aad(id, provider, identity) },
+                Payload { msg: ciphertext, aad: &self.aad(id, provider) },
             )
             .map_err(|_| ())?;
         Ok(Zeroizing::new(String::from_utf8(plain).map_err(|_| ())?))
@@ -134,7 +137,7 @@ impl PgConnectionsStore {
                 Nonce::from_slice(&nonce),
                 Payload {
                     msg: secret.as_bytes(),
-                    aad: &self.aad(&id, provider, &identity_text),
+                    aad: &self.aad(&id, provider),
                 },
             )
             .map_err(|_| ())?;
