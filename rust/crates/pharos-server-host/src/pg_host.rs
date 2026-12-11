@@ -259,6 +259,14 @@ pub async fn router(
         )
         .await
         .map_err(|_| "PostgreSQL model keys surface unavailable")?;
+    let webhooks = pharos_server_http::pg_webhooks_manage::postgres_webhooks_router(
+        authority.clone(),
+        connections_key.clone(),
+        config.origin.clone(),
+        origins.clone(),
+    )
+    .await
+    .map_err(|_| "PostgreSQL webhooks unavailable")?;
     let connections = pharos_server_http::pg_connections_manage::postgres_connections_router(
         authority.clone(),
         connections_key,
@@ -319,6 +327,7 @@ pub async fn router(
         .merge(human_worker)
         .merge(node_worker)
         .merge(worker_grants)
+        .merge(webhooks)
         .merge(connections)
         .merge(projects)
         .merge(superagent_settings)

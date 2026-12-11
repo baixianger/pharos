@@ -1,0 +1,128 @@
+//! PG channel webhooks: create returns the secret once; list never does.
+use axum::{
+    body::{Body, to_bytes},
+    extract::{Path, State},
+    http::{HeaderMap, StatusCode, header},
+    response::{IntoResponse, Response},
+    routing::get,
+    Json, Router,
+};
+use pharos_server::{
+    TenantId, WebhookAuthMode,
+    business::{BusinessError, BusinessLedger, BusinessScope, webhooks_pg::PgWebhooksStore},
+    identity::PgSessionAuthority,
+    webhooks_store::WebhookSecretKey,
+};
+use serde_json::{Value, json};
+use std::{collections::HashSet, sync::Arc};
+struct App {
+    authority: PgSessionAuthority,
+    ledger: BusinessLedger,
+    key: WebhookSecretKey,
+    origin: String,
+    origins: HashSet<String>,
+}
+fn response(status: StatusCode, value: Value) -> Response {
+    (status, [(header::CACHE_CONTROL, "no-store")], Json(value)).into_response()
+}
+fn error(status: StatusCode, code: &str) -> Response {
+    response(status, json!({"error":{"code":code}}))
+}
+fn failure(e: BusinessError) -> Response {
+    match e {
+        BusinessError::Invalid => error(StatusCode::BAD_REQUEST, "invalidRequest"),
+        BusinessError::Denied => error(StatusCode::FORBIDDEN, "forbidden"),
+        BusinessError::Conflict => error(StatusCode::CONFLICT, "conflict"),
+        _ => error(StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
+    }
+}
+async fn scope(s: &App, h: &HeaderMap, raw: &str) -> Result<(BusinessScope, TenantId), Response> {
+    if !crate::human_client::human_headers(h) {
+        return Err(error(StatusCode::UNAUTHORIZED, "unauthorized"));
+    }
+    let proof = s.authority.authenticate(h).await.map_err(|st| if st == StatusCode::BAD_REQUEST { error(StatusCode::BAD_REQUEST, "invalidRequest") } else { error(StatusCode::SERVICE_UNAVAILABLE, "unavailable") })?.ok_or_else(|| error(StatusCode::UNAUTHORIZED, "unauthorized"))?;
+    let tenant = TenantId::parse(raw).map_err(|_| error(StatusCode::FORBIDDEN, "forbidden"))?;
+    let scope = s.ledger.bind_postgres(&tenant, proof).await.map_err(|e| match e { BusinessError::Denied => error(StatusCode::FORBIDDEN, "forbidden"), other => failure(other) })?;
+    match scope.pg_is_tenant_admin().await {
+        Ok(true) => Ok((scope, tenant)),
+        Ok(false) => Err(error(StatusCode::FORBIDDEN, "forbidden")),
+        Err(e) => Err(failure(e)),
+    }
+}
+async fn store(s: &App, tenant: &TenantId) -> Result<PgWebhooksStore, Response> {
+    PgWebhooksStore::open(&s.authority.checked_store(), tenant, &s.key).await.map_err(|_| error(StatusCode::SERVICE_UNAVAILABLE, "unavailable"))
+}
+fn now_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok().and_then(|d| i64::try_from(d.as_millis()).ok()).unwrap_or(0)
+}
+fn url(origin: &str, hook: &str) -> String {
+    format!("{origin}/webhooks/generic/{hook}")
+}
+fn hook_json(origin: &str, h: &pharos_server::business::webhooks_pg::PgHookInfo) -> Value {
+    json!({"hookId":h.hook_id,"channelId":h.channel_id,"name":h.name,"authMode":h.auth_mode,"maxBodyBytes":h.max_body_bytes,"ratePerMinute":h.rate_per_minute,"dailyLimit":h.daily_limit,"enabled":h.enabled,"createdBy":h.created_by,"revokedAt":h.revoked_at,"createdAt":h.created_at,"url":url(origin,&h.hook_id),"readiness":"unknown"})
+}
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CreateBody {
+    name: String,
+    #[serde(default)]
+    auth_mode: Option<String>,
+    #[serde(default)]
+    max_body_bytes: Option<u64>,
+    #[serde(default)]
+    rate_per_minute: Option<u32>,
+    #[serde(default)]
+    daily_limit: Option<u32>,
+}
+async fn list(State(s): State<Arc<App>>, Path((tenant, channel)): Path<(String, String)>, h: HeaderMap) -> Response {
+    let (_, tenant_id) = match scope(&s, &h, &tenant).await { Ok(v) => v, Err(e) => return e };
+    let store = match store(&s, &tenant_id).await { Ok(v) => v, Err(e) => return e };
+    match store.list(&channel).await {
+        Ok(rows) => response(StatusCode::OK, json!({"webhooks":rows.iter().map(|h|hook_json(&s.origin,h)).collect::<Vec<_>>()})),
+        Err(_) => error(StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
+    }
+}
+async fn create(State(s): State<Arc<App>>, Path((tenant, channel)): Path<(String, String)>, h: HeaderMap, b: Body) -> Response {
+    if !crate::human_client::origin(&h, &s.origins) { return error(StatusCode::FORBIDDEN, "forbidden"); }
+    if h.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).and_then(|v| v.split(';').next()).map(str::trim) != Some("application/json") {
+        return error(StatusCode::BAD_REQUEST, "invalidRequest");
+    }
+    let bytes = match to_bytes(b, 8192).await { Ok(v) => v, Err(_) => return error(StatusCode::BAD_REQUEST, "invalidRequest") };
+    let body: CreateBody = match serde_json::from_slice(&bytes) { Ok(v) => v, Err(_) => return error(StatusCode::BAD_REQUEST, "invalidRequest") };
+    let auth_mode = match body.auth_mode.as_deref() {
+        None => WebhookAuthMode::HmacSha256,
+        Some("hmac_sha256") => WebhookAuthMode::HmacSha256,
+        Some("header_secret") => WebhookAuthMode::HeaderSecret,
+        Some(_) => return error(StatusCode::BAD_REQUEST, "invalidRequest"),
+    };
+    let (scope, tenant_id) = match scope(&s, &h, &tenant).await { Ok(v) => v, Err(e) => return e };
+    let _ = scope;
+    let store = match store(&s, &tenant_id).await { Ok(v) => v, Err(e) => return e };
+    let created_by = match s.authority.authenticate(&h).await { Ok(Some(p)) => p.principal().to_owned(), _ => return error(StatusCode::UNAUTHORIZED, "unauthorized") };
+    match store.create(&channel, &body.name, auth_mode, body.max_body_bytes, body.rate_per_minute, body.daily_limit, &created_by, now_ms()).await {
+        Ok((info, secret)) => response(StatusCode::CREATED, json!({"hook":hook_json(&s.origin,&info),"url":url(&s.origin,&info.hook_id),"secret":secret.as_str()})),
+        Err(_) => error(StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
+    }
+}
+async fn revoke(State(s): State<Arc<App>>, Path((tenant, channel, hook)): Path<(String, String, String)>, h: HeaderMap) -> Response {
+    if !crate::human_client::origin(&h, &s.origins) { return error(StatusCode::FORBIDDEN, "forbidden"); }
+    let (_, tenant_id) = match scope(&s, &h, &tenant).await { Ok(v) => v, Err(e) => return e };
+    let store = match store(&s, &tenant_id).await { Ok(v) => v, Err(e) => return e };
+    match store.revoke(&channel, &hook, now_ms()).await {
+        Ok(true) => response(StatusCode::OK, json!({"hookId":hook,"revoked":true})),
+        Ok(false) => error(StatusCode::NOT_FOUND, "notFound"),
+        Err(_) => error(StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
+    }
+}
+pub async fn postgres_webhooks_router(
+    authority: PgSessionAuthority,
+    key: WebhookSecretKey,
+    origin: String,
+    origins: HashSet<String>,
+) -> Result<Router, &'static str> {
+    let ledger = BusinessLedger::open_postgres(&authority.checked_store()).await.map_err(|_| "business unavailable")?;
+    Ok(Router::new()
+        .route("/api/v1/tenants/{tenant}/channels/{channel}/webhooks", get(list).post(create))
+        .route("/api/v1/tenants/{tenant}/channels/{channel}/webhooks/{hook}", axum::routing::delete(revoke))
+        .with_state(Arc::new(App { authority, ledger, key, origin, origins })))
+}
