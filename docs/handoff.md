@@ -89,3 +89,17 @@ sudo docker compose --env-file /dev/null \
 - `cargo test -p pharos-server-host --features worker --lib` 有 2 个既存失败（`PHAROS_SYNTHETIC_NODE_BINARY` 未设置，product feedback fullchain）；与本车道无关，不要据此改代码。
 - 改 `control/initializer.rs` 后必须跑 `python3 Scripts/update_measured_hashes.py`，否则所有 measured 门禁失效、`init-pg-component` 只报一句 `component initialization rejected`（本轮又踩了一次）。
 - Server Image 工作流的 “Push verified image” 步骤偶尔报 `digest ... not found`（GHCR 传播竞态），但 sha tag 往往已经推上；先用 `docker pull ghcr.io/baixianger/pharos-server:sha-<12>` 确认再决定是否重跑。
+
+## 剩余工作（下一会话从这里开始）
+
+当前运行镜像 `sha256:97a81746…`（`a5b1bea1`），`origin/main` = `a3688a1a`；PG 18.7 容器 + PG Host 回环 18792，产品流量未切。
+
+1. **connections 垂直切片**
+   - 已有 `pharos_connections`（manifest v1 + connections 表；app 有 SELECT/INSERT + `revoked_at,nonce,ciphertext` 列 UPDATE）。
+   - 待做：`PgConnectionsStore`（键 = SHA256("pharos-provider-connection-key-v1\0" + host-secret key bytes)；AAD = `pharos-provider-v1\0tenant\0id\0provider\0identity`；AES-256-GCM）；list/load/revoke；HTTP `/api/v1/tenants/{t}/connections`。
+   - create 必须做 GitHub/Linear token 校验（参考 `connections_manage.rs`）；不要在未校验时落库。
+2. **webhooks**：SQLite 实现 3880 行（`webhooks_store.rs` + `webhooks_manage.rs`），PG 从订阅/routine 开始，events/audits/投递后做；注意 cron 时区规则见 AGENTS.md。
+3. **CLI 的 session.send 执行**：CLI 的 `SessionSend` 明确要求 journalled worker（`--grant-file` + `--journal-dir`）；grant 文件字段见 `node_worker.rs` 测试（base/origin/tenant/nodeId/grantId/channelId/sessionRef/sessionId/projectRef/ownerBase/ownerTokenFile/allowedOperations/expiresAt/revision/enabled）。没有这些 CLI 只 claim 不执行。
+4. **会话绑定**：grant.session_ref 已绑定目录 session；下一步是在 dispatch/agent 执行上下文里使用它，并在断线重连后按 session_ref 恢复未完成任务。
+
+回归/审计证据：`internal/evidence/2026-12-10_pg-provision/pg-final-audit.txt`（SA completed、3 sessions、claim null、stream 101+welcome、connections manifest v1）。
