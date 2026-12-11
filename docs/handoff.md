@@ -50,6 +50,7 @@ summary: 2026-12-10 收尾：PG Host 的 Super Agent 表面（direct/run/inbox/s
 34. 租约恢复：过期 leased attempt 可被重新 claim（epoch 1→2）；`leased` 直接 `failed` 是 409，必须 `started`→`failed`；最终 task/attempt 均 failed。证据 `pg-worker-lease-recovery.txt`。
 35. connections schema：`init-pg-component connections` 建好 manifest v1 + connections 表，app 有 SELECT/INSERT 与撤销列 UPDATE；加密 store、list/revoke、provider 校验的 create 未做。证据 `pg-connections-schema.txt`。
 36. 改动后回归：grant revision 4 + dispatch/claim/started/completed 全 200，task completed；connections schema 未破坏 worker 闭环。证据 `pg-post-connections-loop.txt`。
+37. connections store：AES-256-GCM list/revoke 已通过（active 行可解密、撤销置空密文），create 仍 503 等 provider 校验。AAD 不能绑定 jsonb identity（PG 重排 key）——见 `internal/pitfalls/2026-12-11_jsonb-identity-aad.md`。证据 `pg-connections-store.txt`。
 
 ## 下一步（按序）
 
