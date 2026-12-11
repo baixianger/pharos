@@ -1,5 +1,5 @@
 ---
-summary: 2026-12-10 收尾：PG Host 的 Super Agent 表面（direct/run/inbox/settings/note/coordinator human）已全部跑通真实回合，model keys 与 worker 也已在测试服验证；下一步是 worker 租户 key 路径、Node 投递、webhooks/connections 与会话绑定，最后切换。
+summary: 2026-12-11：PG Host 的签名 webhook 已能直接产生 Super Agent run 并由 worker 完成（含重放去重与无 worker 频道的诚实降级）；下一步是 routines、connections 正向 create、CLI session.send 执行与会话绑定，最后切换。
 ---
 
 # Handoff — 2026-12-10（PG Host 车道，第二轮）
@@ -56,6 +56,9 @@ summary: 2026-12-10 收尾：PG Host 的 Super Agent 表面（direct/run/inbox/s
 40. webhooks CRUD：create 201（一次性 `phw1_` secret、密文落库）、list 200（无 secret）、坏 authMode 400、revoke 200（enabled=false/revokedAt）。证据 `pg-webhooks-crud.txt`。
 41. webhook 接收：签名 202 写 events+audit；坏签名 401、超大 413、超频 429、撤销后 404。事件→SA run、投递 worker、routines 未做。证据 `pg-webhooks-receive.txt`。
 
+42. webhook 投递→SA run：`PgSuperAgentService::wake_webhook` 用 worker 绑定的真实 agent token 取 proof，在同一个锁事务里解析该频道最新的 active 订阅并复用 `admit` 核；HTTP 接收回调实现 `DeliveryWake`，事件状态写 `woken`/`admission_pending`。实测：create 201 → 签名投递 202 → run `webhook/ready→completed`（assistant 文本落 `model_turns`）→ 同 delivery 重放仍是同一个 run；无 worker 频道 202 但 0 run、`admission_pending`。证据 `pg-webhook-run.txt`、`pg-webhook-run.json`、`pg-webhook-run-rotated.json`。
+43. 密码二次轮换：`tunnel.json` 被误 cat，两个 PG 角色密码已轮换、5 个配置 JSON 与 secrets 重写、pg-host 重启后 `/ready` 200、worker authenticated、签名投递再次完成（run `af5c5e99…`）。证据 `pg-password-rotation-2.txt`。
+
 ## 下一步（按序）
 
 1. **SA 运行面（已完成）**：direct/run/inbox/settings/note/memory/coordinator human 均已实测；worker 已消费 run 并返回 assistant 文本。剩余是 worker 按租户 key 取密钥（当前用 host 级文件 key）与 `dispatch_task` consent 的取舍。设计与表映射见 `internal/design/2026-12-10_pg-sa-surface.md`。
@@ -100,20 +103,20 @@ sudo docker compose --env-file /dev/null \
 
 当前运行镜像 `sha256:97a81746…`（`a5b1bea1`），`origin/main` = `a3688a1a`；PG 18.7 容器 + PG Host 回环 18792，产品流量未切。
 
-1. **webhooks 事件→run 与投递**：接收已完成；下一步把 accepted event 转成 SA run（webhook 来源）并做投递 worker，再做 routine 的 cron 时区与调度。
+1. **webhooks routines**：订阅/事件/审计/投递→run 已完成；下一步做 routines 的 owner CRUD 与 cron 调度（时区规则见 AGENTS.md）。PG 的 `admission` 目前要求真实订阅版本，routine 跑 run 前要先决定 routine 用哪个订阅身份（SQLite 用 `routine:<id>` 伪订阅，PG 需要真实订阅或扩展 schema/测量）。
 2. **connections 垂直切片**
    - 已有 `pharos_connections`（manifest v1 + connections 表；app 有 SELECT/INSERT + `revoked_at,nonce,ciphertext` 列 UPDATE）。
    - 待做：`PgConnectionsStore`（键 = SHA256("pharos-provider-connection-key-v1\0" + host-secret key bytes)；AAD = `pharos-provider-v1\0tenant\0id\0provider\0identity`；AES-256-GCM）；list/load/revoke；HTTP `/api/v1/tenants/{t}/connections`。
    - create 必须做 GitHub/Linear token 校验（参考 `connections_manage.rs`）；不要在未校验时落库。
 3. **webhooks**：SQLite 实现 3880 行（`webhooks_store.rs` + `webhooks_manage.rs`），PG 从订阅/routine 开始，events/audits/投递后做；注意 cron 时区规则见 AGENTS.md。
-4. **CLI 的 session.send 执行**：CLI 的 `SessionSend` 明确要求 journalled worker（`--grant-file` + `--journal-dir`）；grant 文件字段见 `node_worker.rs` 测试（base/origin/tenant/nodeId/grantId/channelId/sessionRef/sessionId/projectRef/ownerBase/ownerTokenFile/allowedOperations/expiresAt/revision/enabled）。没有这些 CLI 只 claim 不执行。
-5. **会话绑定**：grant.session_ref 已绑定目录 session；下一步是在 dispatch/agent 执行上下文里使用它，并在断线重连后按 session_ref 恢复未完成任务。
+3. **CLI 的 session.send 执行**：CLI 的 `SessionSend` 明确要求 journalled worker（`--grant-file` + `--journal-dir`）；grant 文件字段见 `node_worker.rs` 测试（base/origin/tenant/nodeId/grantId/channelId/sessionRef/sessionId/projectRef/ownerBase/ownerTokenFile/allowedOperations/expiresAt/revision/enabled）。没有这些 CLI 只 claim 不执行。
+4. **会话绑定**：grant.session_ref 已绑定目录 session；下一步是在 dispatch/agent 执行上下文里使用它，并在断线重连后按 session_ref 恢复未完成任务。
 
 回归/审计证据：`internal/evidence/2026-12-10_pg-provision/pg-final-audit.txt`（SA completed、3 sessions、claim null、stream 101+welcome、connections manifest v1）。
 
 ## 终审状态（2026-12-11）
 
-- 运行镜像 `sha256:ed6163ef…`（`60de9eb4`），`origin/main` = `c4f7714d`，`/ready` 200。
-- 终审：SA completed、节点 session 3、connections 200、签名 webhook 202；**No-go for cutover**。
-- 剩余：webhook event→run/投递、routines、CLI session.send 执行、agent 会话绑定、connections 正向 create。
-- 证据：`internal/evidence/2026-12-10_pg-provision/pg-final-closeout.txt`。
+- 运行镜像 `sha256:a0581eca…`（`6bcc004c`），`origin/main` = `6bcc004c`，`/ready` 200。
+- 本轮新增：签名 webhook → SA run → worker 完成（重放去重、无 worker 频道 `admission_pending`）；PG 角色密码二次轮换。
+- 仍缺：routines、CLI session.send 执行、agent 会话绑定、connections 正向 create；**No-go for cutover**。
+- 证据：`internal/evidence/2026-12-10_pg-provision/pg-webhook-run.txt`、`pg-password-rotation-2.txt`、`pg-final-closeout.txt`。
