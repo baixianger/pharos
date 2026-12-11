@@ -1,5 +1,5 @@
 ---
-summary: 2026-12-11：PG Host 的签名 webhook 与 cron routines 都能产生 Super Agent run 并由 worker 完成（含去重、时区 next-fire 与诚实降级）；下一步是 connections 正向 create、CLI session.send 执行与会话绑定，最后切换。
+summary: 2026-12-11：PG Host 的签名 webhook 与 cron routines 都能产生 Super Agent run 并由 worker 完成；不支持的固定工具不再卡住频道、过期 running lease 自动释放；下一步是 connections 正向 create、CLI session.send 执行与会话绑定，最后切换。
 ---
 
 # Handoff — 2026-12-10（PG Host 车道，第二轮）
@@ -58,7 +58,8 @@ summary: 2026-12-11：PG Host 的签名 webhook 与 cron routines 都能产生 S
 
 42. webhook 投递→SA run：`PgSuperAgentService::wake_webhook` 用 worker 绑定的真实 agent token 取 proof，在同一个锁事务里解析该频道最新的 active 订阅并复用 `admit` 核；HTTP 接收回调实现 `DeliveryWake`，事件状态写 `woken`/`admission_pending`。实测：create 201 → 签名投递 202 → run `webhook/ready→completed`（assistant 文本落 `model_turns`）→ 同 delivery 重放仍是同一个 run；无 worker 频道 202 但 0 run、`admission_pending`。证据 `pg-webhook-run.txt`、`pg-webhook-run.json`、`pg-webhook-run-rotated.json`。
 44. cron routines：`pharos_webhooks.channel_routines` 上的 owner CRUD（create/list/patch/delete）与 worker 槽位唤醒。时区/next-fire 复用 `webhooks_store::next_fire_ms_in_tz`；worker 每 tick 先 `pg_wake_due_routines` 再跑 run，唤醒成功才 CAS 推进 `next_run_at_ms`。实测：每日 09:00 Europe/Copenhagen 的 next 是 08:00Z；每分钟 routine 在槽位产生 `delivery.event=cron` 的 run 并 `completed`，下一槽位推进；坏 cron/时区/linear 400、外来 Origin 403、禁用清空 next、timezone null 复位 UTC、DELETE 200。**边界**：cron run 复用 `source_kind=webhook`（schema CHECK 限制），provenance 在 `delivery.event='cron'`。证据 `pg-routines.txt`、`pg-routines.json`。
-45. 密码二次轮换：`tunnel.json` 被误 cat，两个 PG 角色密码已轮换、5 个配置 JSON 与 secrets 重写、pg-host 重启后 `/ready` 200、worker authenticated、签名投递再次完成（run `af5c5e99…`）。证据 `pg-password-rotation-2.txt`。
+46. 工具/租约卡死修复：模型若在本表面调用不支持的固定工具（如 `list_channel_messages`），旧代码会让 run 永远 `running`、`channel.active_run` 永久占住。现把 pending 的未知工具写成 `terminal` + `tool_not_supported_on_this_surface` 错误结果，模型下一回合继续；running/modeling 的过期 run 在没有 `unknown/dispatched` 工具时自动 `expired` 并释放 fence。实测：工具回合 `completed`（steps 2、tools 1），被卡住的 `befc6641…` 上线后一个 tick 内变 `expired`、`active_run` 清空。证据 `pg-tool-settle.txt`、`pg-tool-settle.json`；坑 `internal/pitfalls/2026-12-11_pg-unsupported-tool-wedges.md`。
+47. 密码二次轮换：`tunnel.json` 被误 cat，两个 PG 角色密码已轮换、5 个配置 JSON 与 secrets 重写、pg-host 重启后 `/ready` 200、worker authenticated、签名投递再次完成（run `af5c5e99…`）。证据 `pg-password-rotation-2.txt`。
 
 ## 下一步（按序）
 
@@ -102,7 +103,7 @@ sudo docker compose --env-file /dev/null \
 
 ## 剩余工作（下一会话从这里开始）
 
-当前运行镜像 `sha256:f5c77f9d…`（`2ef7992a`），`origin/main` = `2ef7992a`；PG 18.7 容器 + PG Host 回环 18792，产品流量未切。
+当前运行镜像 `sha256:765dc648…`（`b4d88a35`），`origin/main` = `b4d88a35`；PG 18.7 容器 + PG Host 回环 18792，产品流量未切。
 
 1. **connections 正向 create**：create 会调 GitHub/Linear 校验 token（`pg_connections_manage.rs` 已移植校验）；需要 owner 提供可用的真实 token 才能验 201，当前只有 400/403/502 否定路径。
 2. **CLI 的 session.send 执行**：CLI 的 `SessionSend` 明确要求 journalled worker（`--grant-file` + `--journal-dir`），且执行时通过回环 owner API `POST /api/v1/sessions/{sessionId}/messages` 落到 owner 侧；grant 文件字段见 `node_worker.rs` 测试。测试服目前没有本地 owner daemon，需先决定它跑在哪。
@@ -112,7 +113,7 @@ sudo docker compose --env-file /dev/null \
 
 ## 终审状态（2026-12-11）
 
-- 运行镜像 `sha256:f5c77f9d…`（`2ef7992a`），`origin/main` = `2ef7992a`，`/ready` 200。
-- 本轮新增：签名 webhook → SA run → worker 完成（重放去重、无 worker 频道 `admission_pending`）；cron routines 全链路；PG 角色密码二次轮换。
+- 运行镜像 `sha256:765dc648…`（`b4d88a35`），`origin/main` = `b4d88a35`，`/ready` 200。
+- 本轮新增：签名 webhook → SA run → worker 完成（重放去重、无 worker 频道 `admission_pending`）；cron routines 全链路；不支持工具/过期租约不再卡住频道；PG 角色密码二次轮换。
 - 仍缺：CLI session.send 执行、agent 会话绑定、connections 正向 create；**No-go for cutover**。
 - 证据：`internal/evidence/2026-12-10_pg-provision/pg-webhook-run.txt`、`pg-password-rotation-2.txt`、`pg-final-closeout.txt`。
