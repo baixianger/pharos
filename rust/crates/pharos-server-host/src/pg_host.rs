@@ -258,6 +258,10 @@ pub async fn router(
         )
         .await
         .map_err(|_| "PostgreSQL model keys surface unavailable")?;
+    let human_worker = pharos_server_http::pg_human_worker::pg_human_worker_router(
+        authority.clone(),
+        origins.clone(),
+    );
     let worker_grants = pharos_server_http::pg_worker_grants::postgres_worker_grants_router(
         authority.clone(),
         origins.clone(),
@@ -299,6 +303,7 @@ pub async fn router(
         .merge(directory)
         .merge(nodes)
         .merge(node_stream)
+        .merge(human_worker)
         .merge(worker_grants)
         .merge(projects)
         .merge(superagent_settings)
