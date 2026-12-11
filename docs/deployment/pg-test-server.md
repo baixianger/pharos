@@ -171,7 +171,8 @@ sudo docker compose --env-file /dev/null \
 - 租约恢复（2026-12-11）：CLI 遗弃的 attempt 在租约过期后被重新 claim（`leaseEpoch` 1→2）；从 `leased` 直接发 `failed` 会 409，必须先 `started` 再 `failed`；最终 task `failed` revision 4、attempt `failed` epoch 2。证据 `pg-worker-lease-recovery.txt`。
 - connections schema（2026-12-11）：`init-pg-component connections` 已建 `pharos_connections`（manifest v1 + connections 表，provider 限 github/linear，nonce/ciphertext 约束）；app 角色有 SELECT/INSERT 和 `revoked_at,nonce,ciphertext` 的列级 UPDATE。加密 store、list/revoke 路由与 provider 校验的 create 还未实现。证据 `pg-connections-schema.txt`。
 - 改动后回归（2026-12-11）：grant 续到 revision 4，dispatch/claim/started/completed 全部 200，task `completed` revision 4；connections schema 的加入没有破坏 worker 闭环。证据 `pg-post-connections-loop.txt`。
-- connections store（2026-12-11）：AES-256-GCM（host secret 派生 key；AAD 只绑 tenant/id/provider）已能读回 active 行；`GET /connections` 200、`DELETE` 200、列表显示 revoked；`POST /connections` 仍返回 503 `providerVerificationUnavailable`（create 需 GitHub/Linear 校验，未移植）。证据 `pg-connections-store.txt`。AAD 坑见 `internal/pitfalls/2026-12-11_jsonb-identity-aad.md`。
+- connections store（2026-12-11）：AES-256-GCM（host secret 派生 key；AAD 只绑 tenant/id/provider）已能读回 active 行；`GET /connections` 200、`DELETE` 200、列表显示 revoked。证据 `pg-connections-store.txt`。AAD 坑见 `internal/pitfalls/2026-12-11_jsonb-identity-aad.md`。
+- connections create（2026-12-11）：已移植 GitHub/Linear token 校验；坏 token 502 `providerVerificationFailed`、缺字段 400、缺 Origin 403、未知 provider 502，均不落库。正向 201 需要真实 token，尚未实测。证据 `pg-connections-create.txt`。
 - 边界：CLI 的 `node connect` 首次 enrollment 仍受 base==origin 与交互式 TTY 限制，但 HTTP 路径已验证。证据 `pg-node-enrollment-live.txt`。
 
 
