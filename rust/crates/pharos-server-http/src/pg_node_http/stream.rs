@@ -274,28 +274,54 @@ async fn session(
         tokio::select! {
             incoming = socket.recv() => match incoming {
                 Some(Ok(Message::Text(text))) => {
-                    if let Ok(NodeStreamClientFrame::CommandRequest { request_id, operation_id, action, body }) =
-                        serde_json::from_str::<NodeStreamClientFrame>(&text)
-                    {
-                        let mut settle = false;
-                        let result = if action == CommandAction::Receipt {
-                            receipt_result(&worker, &operation_id, &body).await
-                        } else {
-                            None
-                        };
-                        if let Some((value, terminal)) = result {
-                            settle = terminal;
-                            if let Some(frame) = server_frame(&NodeStreamServerFrame::CommandResult {
-                                request_id,
-                                result: Some(value),
-                            }) {
-                                if socket.send(frame).await.is_err() { break; }
+                    match serde_json::from_str::<NodeStreamClientFrame>(&text) {
+                        Ok(NodeStreamClientFrame::CommandRequest { request_id, operation_id, action, body }) => {
+                            let mut settle = false;
+                            let result = if action == CommandAction::Receipt {
+                                receipt_result(&worker, &operation_id, &body).await
+                            } else {
+                                None
+                            };
+                            if let Some((value, terminal)) = result {
+                                settle = terminal;
+                                if let Some(frame) = server_frame(&NodeStreamServerFrame::CommandResult {
+                                    request_id,
+                                    result: Some(value),
+                                }) {
+                                    if socket.send(frame).await.is_err() { break; }
+                                }
+                            }
+                            if settle {
+                                pending = None;
+                                pending = dispatch_next(&worker, &mut socket).await;
                             }
                         }
-                        if settle {
-                            pending = None;
-                            pending = dispatch_next(&worker, &mut socket).await;
+                        // Journalled CLI workers report receipts as OperationReceipt
+                        // with {requestId, commandReceipt}; answer on the same request.
+                        Ok(NodeStreamClientFrame::OperationReceipt { operation_id, ok, result, error_code, error_message }) => {
+                            let payload = result.unwrap_or(serde_json::Value::Null);
+                            let request_id = payload.get("requestId").and_then(serde_json::Value::as_str).unwrap_or("").to_owned();
+                            let receipt = payload.get("commandReceipt").cloned().unwrap_or(serde_json::Value::Null);
+                            let outcome = if ok {
+                                receipt_result(&worker, &operation_id, &receipt).await
+                            } else {
+                                None
+                            };
+                            let (value, terminal) = match outcome {
+                                Some(v) => v,
+                                None => (json!({"ok":false,"error":error_code.map(|c|format!("{c:?}")).unwrap_or_default(),"message":error_message}), false),
+                            };
+                            if !request_id.is_empty() {
+                                if let Some(frame) = server_frame(&NodeStreamServerFrame::CommandResult { request_id, result: Some(value) }) {
+                                    if socket.send(frame).await.is_err() { break; }
+                                }
+                            }
+                            if terminal {
+                                pending = None;
+                                pending = dispatch_next(&worker, &mut socket).await;
+                            }
                         }
+                        _ => {}
                     }
                 }
                 Some(Ok(Message::Ping(payload))) => {
