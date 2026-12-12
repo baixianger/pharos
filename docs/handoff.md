@@ -132,6 +132,12 @@ sudo docker compose --env-file /dev/null \
   - v6 schema/catalog/migration（cron source_kind + failed）已起草，legacy 迁移链到 v6，measured hash 已更新；**未迁移、未部署**。
 - 待做：usage 事件表（幂等/同事务）、cron slot 原子认领（webhooks v2 outbox）、routine 授权同事务、成员增删域、客户端来源设计修正；然后在测试服迁移 v6 + 验证，再上生产。
 
+## 收尾硬化第三轮（2026-12-12）
+
+- 最新硬化镜像 `75d20333`（sha256:03188a1f…）已部署测试服并验证：cron claim admitted + run source_kind=cron 完成；usage token 原子递增；成员建 routine 403；禁用后的 pending claim 变 cancelled 且无 run；`failed` 状态投影 200（不再 503）；webhook run 回归通过。证据 `internal/evidence/2026-12-10_pg-provision/pg-hardening-verify.txt`。
+- 测试 worker 的 instructions 是 "Do not call any tools"，所以 cron 工具路径没法端到端触发；代码上 `authorize_checked_run` 已接受 `("webhook"|"cron", None)`，留待后续用允许工具的 profile 验证。
+- 生产仍 `aec07d35…`，未迁移 v6/webhooks v2；下一步：客户端来源元数据（business v10 + run_origins）、成员增删、第三轮 review，然后一次性上生产。
+
 ## 收尾硬化第二轮（2026-12-12）
 
 - 第二轮 codex/agy review 的 must-fix 已修（分支 `f67e6ffe`）：fail_active 绑定 run/epoch；claims 增加 cancelled 并在 disable/delete/creator 失权时取消；routine 授权加 FOR SHARE 锁并统一 channel→routine→claims 锁序；mark_admitted 失败即停；cron admission 以 claim 里的 payload 为准；cron 工具授权；`failed` 投影；跨订阅 cron 去重。
