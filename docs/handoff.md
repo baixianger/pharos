@@ -137,7 +137,7 @@ sudo docker compose --env-file /dev/null \
 - codex 第三轮 review 的 must-fix：回滚文档不真实（已改成“先备份当前 PG、接受恢复点或导出增量、旧镜像不能直接读 v7”）；v4 旧迁移没有链到 v7（已补 `apply_v7`）。
 - should-fix 已修：usage 月份改为 `statement_timestamp() AT TIME ZONE 'UTC'`；channel_main/direct 两条 source-admission 路径都计入 runs；来源字段明确为不可信 claim，保留/清理策略待做。
 - 仍未做：usage 事件账本（当前 savepoint 只保证不丢已接受回合，账本失败会静默丢用量）、成员增删路由、客户端来源的保留/孤儿对账、桌面/移动端客户端。
-- 测试服与生产仍在 `sha256:b12248b0…`；本轮新修复需要再构建一次镜像并复测 runs/UTC 月份后再部署。
+- 测试服与生产已升级到 `sha256:6b5fc93a…`（commit `490df517`）；实测 runs 0→1、turns 30→31、UTC 月份 24323 正确、origin 记录 web|inst-runs-1。
 
 ## 客户端来源上线（2026-12-12）
 
