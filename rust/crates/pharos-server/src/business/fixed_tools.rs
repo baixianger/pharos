@@ -521,9 +521,23 @@ impl PgAgentTx<'_> {
                     let n=reservation.tx.execute_raw(stmt("UPDATE pharos_superagent.model_tools SET state='unknown' WHERE tenant=$1 AND run=$2 AND call_id=$3 AND state='pending'",vec![scope.tenant.into(),lease.run.clone().into(),call.clone().into()])).await.map_err(|_|Error::Unavailable)?.rows_affected();
                     if n!=1{reservation.rollback().await?;return Err(Error::Conflict)}
                     reservation.commit().await?;
-                    authority.begin(proof).await?.request_human(proof,lease,&call).await?;
+                    match authority.begin(proof).await?.request_human(proof,lease,&call).await {
+                        Ok(_)=>{},
+                        Err(e @ (Error::Invalid|Error::Denied|Error::MissingCapability)) => {
+                            let _=e;
+                            authority.begin(proof).await?.reject_persisted_tool(proof,lease,&call,"human_input_rejected").await?;
+                        }
+                        Err(e)=>return Err(e),
+                    }
                 } else if state=="unknown" {
-                    self.request_human(proof,lease,&call).await?;
+                    match self.request_human(proof,lease,&call).await {
+                        Ok(_)=>{},
+                        Err(e @ (Error::Invalid|Error::Denied|Error::MissingCapability)) => {
+                            let _=e;
+                            authority.begin(proof).await?.reject_persisted_tool(proof,lease,&call,"human_input_rejected").await?;
+                        }
+                        Err(e)=>return Err(e),
+                    }
                 } else {self.rollback().await?;return Err(Error::Conflict)}
                 Ok(ToolAdvance::Progress)
             },
@@ -533,7 +547,15 @@ impl PgAgentTx<'_> {
                     // until its receipt and terminal commit. FOR UPDATE in
                     // execute_fixed_tool waits for that transaction; replay
                     // uses its durable operation and business fingerprint.
-                    self.execute_fixed_tool(proof,lease,&call).await?;
+                    let authority=self.authority;
+                    match self.execute_fixed_tool(proof,lease,&call).await {
+                        Ok(_)=>{},
+                        Err(e @ (Error::Invalid|Error::Denied|Error::MissingCapability)) => {
+                            let _=e;
+                            authority.begin(proof).await?.reject_persisted_tool(proof,lease,&call,"tool_rejected").await?;
+                        }
+                        Err(e)=>return Err(e),
+                    }
                     return Ok(ToolAdvance::Settled)
                 }
                 if state!="pending"{self.rollback().await?;return Err(Error::Conflict)}
@@ -545,27 +567,73 @@ impl PgAgentTx<'_> {
                 let n=reservation.tx.execute_raw(stmt("UPDATE pharos_superagent.model_tools SET state='unknown' WHERE tenant=$1 AND run=$2 AND call_id=$3 AND state='pending'",vec![scope.tenant.into(),lease.run.clone().into(),call.clone().into()])).await.map_err(|_|Error::Unavailable)?.rows_affected();
                 if n!=1{reservation.rollback().await?;return Err(Error::Conflict)}
                 reservation.commit().await?;
-                authority.begin(proof).await?.execute_fixed_tool(proof,lease,&call).await?;Ok(ToolAdvance::Settled)
+                match authority.begin(proof).await?.execute_fixed_tool(proof,lease,&call).await {
+                    Ok(_)=>{},
+                    Err(e @ (Error::Invalid|Error::Denied|Error::MissingCapability)) => {
+                        let _=e;
+                        authority.begin(proof).await?.reject_persisted_tool(proof,lease,&call,"tool_rejected").await?;
+                    }
+                    Err(e)=>return Err(e),
+                }
+                Ok(ToolAdvance::Settled)
             },
-            "dispatch_task"=>{self.dispatch_next(proof,&proof.channel,&proof.model,proof.revision,lease).await?;Ok(ToolAdvance::Dispatched)},
+            "dispatch_task"=>{
+                let authority=self.authority;
+                match self.dispatch_next(proof,&proof.channel,&proof.model,proof.revision,lease).await {
+                    Ok(_)=>Ok(ToolAdvance::Dispatched),
+                    Err(e @ (Error::Invalid|Error::Denied|Error::MissingCapability)) => {
+                        let _=e;
+                        authority.begin(proof).await?.reject_persisted_tool(proof,lease,&call,"dispatch_not_authorized").await?;
+                        Ok(ToolAdvance::Settled)
+                    }
+                    Err(e)=>Err(e),
+                }
+            },
             // A persisted call this surface cannot execute (for example a read
             // tool that is only implemented on the SQLite coordinator) must not
             // wedge the channel. Nothing was dispatched, so the only durable
             // effect is a terminal error result the model can react to. Calls
             // already marked unknown stay fail-closed.
             _=>{
-                if state=="pending" {
+                if matches!(state.as_str(),"pending"|"unknown") {
                     let scope=match self.authorize_checked_run(proof,lease).await {Ok((scope,_))=>scope,Err(e)=>{self.rollback().await?;return Err(e)}};
-                    let call_descriptor=crate::superagent::Call{id:call.clone(),name:name.clone(),arguments:arguments.clone()};
-                    let result=crate::superagent::rig_adapter::result_message(&call_descriptor,"{\"error\":\"tool_not_supported_on_this_surface\"}").map_err(|_|Error::Invalid)?;
-                    let n=self.tx.execute_raw(stmt("UPDATE pharos_superagent.model_tools SET state='terminal',result_message=$4 WHERE tenant=$1 AND run=$2 AND call_id=$3 AND state='pending'",vec![scope.tenant.clone().into(),lease.run.clone().into(),call.clone().into(),result.into()])).await.map_err(|_|Error::Unavailable)?.rows_affected();
-                    if n!=1{self.rollback().await?;return Err(Error::Conflict)}
+                    let _=(name.clone(),arguments.clone());
+                    if let Err(e)=self.reject_tool_in_tx(&scope,lease,&call,"tool_not_supported_on_this_surface").await {self.rollback().await?;return Err(e)}
                     self.commit().await?;
                     return Ok(ToolAdvance::Settled)
                 }
                 self.rollback().await?;Err(Error::MissingCapability)
             }
         }
+    }
+}
+
+impl PgAgentTx<'_> {
+    /// Conclusive, effect-free rejection: persist a terminal tool error so the
+    /// model can continue. Never used for unknown/dispatched external effects.
+    async fn reject_tool_in_tx(&self,scope:&PgAgentScope,lease:&Epoch,call_id:&str,reason:&str)->Result<()> {
+        let row=self.tx.query_one_raw(stmt("SELECT name,arguments,state FROM pharos_superagent.model_tools WHERE tenant=$1 AND run=$2 AND call_id=$3 FOR UPDATE",vec![scope.tenant.clone().into(),lease.run.clone().into(),call_id.into()])).await.map_err(|_|Error::Unavailable)?.ok_or(Error::Conflict)?;
+        let name:String=row.try_get("","name").map_err(|_|Error::Unavailable)?;
+        let arguments:String=row.try_get("","arguments").map_err(|_|Error::Unavailable)?;
+        let state:String=row.try_get("","state").map_err(|_|Error::Unavailable)?;
+        if state=="terminal"{return Ok(())}
+        if !matches!(state.as_str(),"pending"|"unknown"){return Err(Error::Conflict)}
+        let call=crate::superagent::Call{id:call_id.into(),name,arguments};
+        let message=crate::superagent::rig_adapter::result_message(&call,&serde_json::json!({"error":reason}).to_string()).map_err(|_|Error::Invalid)?;
+        let n=self.tx.execute_raw(stmt("UPDATE pharos_superagent.model_tools SET state='terminal',result_message=$4 WHERE tenant=$1 AND run=$2 AND call_id=$3 AND state IN ('pending','unknown')",vec![scope.tenant.clone().into(),lease.run.clone().into(),call_id.into(),message.into()])).await.map_err(|_|Error::Unavailable)?.rows_affected();
+        if n!=1{return Err(Error::Conflict)}
+        Ok(())
+    }
+    /// Settle a rejected call from a fresh transaction (the execution attempt
+    /// consumed its own transaction and rolled back without any effect).
+    pub(in crate::business) async fn reject_persisted_tool(mut self,proof:&PgAgentProof,lease:&Epoch,call_id:&str,reason:&str)->Result<()> {
+        let result=async {
+            let scope=self.authorize(proof,&proof.channel,&proof.model,proof.revision).await?;
+            let active=self.tx.query_one_raw(stmt("SELECT 1 AS ok FROM pharos_superagent.channel c JOIN pharos_superagent.run r ON (r.tenant,r.channel,r.id)=(c.tenant,c.channel,c.active_run) WHERE c.tenant=$1 AND c.channel=$2 AND c.active_run=$3 AND c.epoch=$4 AND r.status IN ('running','modeling') AND r.principal=$5 AND r.member=$6 AND r.agent=$7 AND r.model_ref=$8 AND r.config_revision=$9 FOR SHARE OF c,r",vec![scope.tenant.clone().into(),scope.channel.clone().into(),lease.run.clone().into(),lease.epoch.into(),scope.principal.clone().into(),scope.member.clone().into(),scope.agent.clone().into(),scope.model.clone().into(),scope.revision.to_string().into()])).await.map_err(|_|Error::Unavailable)?;
+            if active.is_none(){return Err(Error::Conflict)}
+            self.reject_tool_in_tx(&scope,lease,call_id,reason).await
+        }.await;
+        match result {Ok(())=>{self.commit().await?;Ok(())},Err(e)=>{self.rollback().await?;Err(e)}}
     }
 }
 

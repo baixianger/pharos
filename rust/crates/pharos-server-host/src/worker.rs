@@ -5108,7 +5108,7 @@ pub(crate) async fn pg_worker_loop(
                         // fail the run and release the channel when no external
                         // effect is unresolved. Other errors stay fenced for the
                         // deadline/expiry path.
-                        if matches!(error, pharos_server::business::PgSuperAgentError::ModelUnknown) {
+                        if matches!(error, pharos_server::business::PgSuperAgentError::ModelFailed) {
                             let _ = service.fail_active().await;
                         }
                         // The error enum carries no secret; log only when it

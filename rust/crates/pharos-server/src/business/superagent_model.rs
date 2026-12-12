@@ -5,7 +5,11 @@ use super::superagent_adapter::Epoch;
 use crate::superagent::{ModelPort,ModelUsage,Scope,Turn,rig_adapter};
 use std::time::Duration;
 
-#[derive(Debug)] pub(in crate::business) enum ModelTurnError { Store(Error), ModelUnknown }
+#[derive(Debug)] pub(in crate::business) enum ModelTurnError { Store(Error), ModelUnknown, ProviderFailed }
+/// Provider call outcome. A provider error is a conclusive failure; a panic,
+/// dropped channel or timeout leaves the outcome unknown (a late result must
+/// never apply to another lease).
+#[derive(Debug)] enum ModelFailure { Provider(String), Panic }
 impl From<Error> for ModelTurnError {fn from(value:Error)->Self {Self::Store(value)}}
 struct Reservation { id:String, scope:Scope, history:Vec<String> }
 /// A Host-owned, fixed-purpose supervisor. A cancelled requester does not own
@@ -15,16 +19,16 @@ pub struct ModelSupervisor { tasks:std::sync::Mutex<Vec<tokio::task::JoinHandle<
 impl Default for ModelSupervisor {fn default()->Self {Self::new()}}
 impl ModelSupervisor {
     pub fn new()->Self {Self{tasks:std::sync::Mutex::new(Vec::new())}}
-    fn start<M:ModelPort+Send+'static>(&self,mut model:M,run:String,scope:Scope,history:Vec<String>)->tokio::sync::oneshot::Receiver<std::result::Result<(Turn,ModelUsage),()>> {
+    fn start<M:ModelPort+Send+'static>(&self,mut model:M,run:String,scope:Scope,history:Vec<String>)->tokio::sync::oneshot::Receiver<std::result::Result<(Turn,ModelUsage),ModelFailure>> {
         let (send,recv)=tokio::sync::oneshot::channel();
         let supervisor=tokio::spawn(async move {
             let worker=tokio::task::spawn_blocking(move || {
-                let turn=model.set_run(&run).and_then(|()|model.turn(&scope,&history))?;
-                rig_adapter::validate(&turn)?;
+                let turn=model.set_run(&run).and_then(|()|model.turn(&scope,&history)).map_err(ModelFailure::Provider)?;
+                rig_adapter::validate(&turn).map_err(ModelFailure::Provider)?;
                 let usage=model.take_usage().unwrap_or_default();
-                Ok::<(Turn,ModelUsage),String>((turn,usage))
+                Ok::<(Turn,ModelUsage),ModelFailure>((turn,usage))
             });
-            let outcome=match worker.await {Ok(Ok(v))=>Ok(v),_=>Err(())};
+            let outcome=match worker.await {Ok(v)=>v,Err(_)=>Err(ModelFailure::Panic)};
             let _=send.send(outcome);
         });
         // No await between spawning and transferring this exact handle into the
@@ -97,7 +101,11 @@ impl PgAgentAuthority {
         let receiver=supervisor.start(model,run,call_scope,history);
         // A timeout is not completion: the fixed supervisor still owns the
         // provider task and the durable reservation remains fenced.
-        let (turn,usage)=match tokio::time::timeout(Duration::from_secs(60),receiver).await {Ok(Ok(Ok(value)))=>value,_=>return Err(ModelTurnError::ModelUnknown)};
+        let (turn,usage)=match tokio::time::timeout(Duration::from_secs(60),receiver).await {
+            Ok(Ok(Ok(value)))=>value,
+            Ok(Ok(Err(ModelFailure::Provider(_))))=>return Err(ModelTurnError::ProviderFailed),
+            _=>return Err(ModelTurnError::ModelUnknown),
+        };
         self.apply_model_turn(proof,channel,model_ref,revision,lease,reserved,turn).await?;
         Ok(usage)
     }

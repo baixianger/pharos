@@ -56,7 +56,8 @@ fn error(e: PgSuperAgentError) -> Response {
         PgSuperAgentError::UnknownCommit => response(StatusCode::SERVICE_UNAVAILABLE, "uncertain"),
         PgSuperAgentError::Unavailable
         | PgSuperAgentError::MissingCapability
-        | PgSuperAgentError::ModelUnknown => {
+        | PgSuperAgentError::ModelUnknown
+        | PgSuperAgentError::ModelFailed => {
             response(StatusCode::SERVICE_UNAVAILABLE, "unavailable")
         }
     }

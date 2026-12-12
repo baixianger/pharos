@@ -19,6 +19,7 @@ pub enum PgSuperAgentError {
     UnknownCommit,
     MissingCapability,
     ModelUnknown,
+    ModelFailed,
 }
 impl From<Error> for PgSuperAgentError {
     fn from(error: Error) -> Self {
@@ -168,6 +169,7 @@ impl PgSuperAgentService {
             .map_err(|error| match error {
                 ModelTurnError::Store(error) => error.into(),
                 ModelTurnError::ModelUnknown => PgSuperAgentError::ModelUnknown,
+                ModelTurnError::ProviderFailed => PgSuperAgentError::ModelFailed,
             })
     }
     pub async fn advance_tool(
