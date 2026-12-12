@@ -135,9 +135,17 @@ impl PgAgentAuthority {
             }
             // Usage is written in the same transaction as the accepted turn, so a
             // crash cannot lose a billable call and a replay cannot double count.
+            // It is isolated in a savepoint: a missing/misgranted ledger must not
+            // roll back a provider result that was already accepted. Month is the
+            // acceptance month (UTC), not the provider-call start.
             let input=usage.input_tokens.and_then(|v|i64::try_from(v).ok()).unwrap_or(0);
             let output=usage.output_tokens.and_then(|v|i64::try_from(v).ok()).unwrap_or(0);
-            tx.tx.execute_raw(stmt("INSERT INTO pharos_model_keys.usage(tenant_id,month,runs,turns,input_tokens,output_tokens) VALUES($1,(EXTRACT(YEAR FROM clock_timestamp())::int*12 + EXTRACT(MONTH FROM clock_timestamp())::int - 1),0,1,$2,$3) ON CONFLICT(tenant_id,month) DO UPDATE SET turns=pharos_model_keys.usage.turns+1, input_tokens=pharos_model_keys.usage.input_tokens+EXCLUDED.input_tokens, output_tokens=pharos_model_keys.usage.output_tokens+EXCLUDED.output_tokens",vec![reserved.scope.tenant.clone().into(),input.into(),output.into()])).await.map_err(|_|Error::Unavailable)?;
+            tx.tx.execute_unprepared("SAVEPOINT usage_ledger").await.map_err(|_|Error::Unavailable)?;
+            let ledger=tx.tx.execute_raw(stmt("INSERT INTO pharos_model_keys.usage(tenant_id,month,runs,turns,input_tokens,output_tokens) VALUES($1,(EXTRACT(YEAR FROM clock_timestamp())::int*12 + EXTRACT(MONTH FROM clock_timestamp())::int - 1),0,1,$2,$3) ON CONFLICT(tenant_id,month) DO UPDATE SET turns=pharos_model_keys.usage.turns+1, input_tokens=pharos_model_keys.usage.input_tokens+EXCLUDED.input_tokens, output_tokens=pharos_model_keys.usage.output_tokens+EXCLUDED.output_tokens",vec![reserved.scope.tenant.clone().into(),input.into(),output.into()])).await;
+            match ledger {
+                Ok(_) => { tx.tx.execute_unprepared("RELEASE SAVEPOINT usage_ledger").await.map_err(|_|Error::Unavailable)?; }
+                Err(_) => { tx.tx.execute_unprepared("ROLLBACK TO SAVEPOINT usage_ledger").await.map_err(|_|Error::Unavailable)?; }
+            }
             Ok(())
         }.await;
         match applied {Ok(())=>tx.commit().await,Err(e)=>{tx.rollback().await?;Err(e)}}

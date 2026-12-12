@@ -226,10 +226,7 @@ pub struct RoutinePatch<'a> {
     pub enabled: Option<bool>,
 }
 fn routine_tz(value: Option<&str>) -> Result<String, RoutineError> {
-    let name = value.unwrap_or("UTC").trim();
-    let name = if name.is_empty() { "UTC" } else { name };
-    name.parse::<chrono_tz::Tz>().map_err(|_| RoutineError::Invalid)?;
-    Ok(name.to_owned())
+    crate::webhooks_store::normalize_timezone(value).map(str::to_owned).map_err(|_| RoutineError::Invalid)
 }
 fn routine_instruction(value: &str) -> Result<String, RoutineError> {
     if value.trim().is_empty()

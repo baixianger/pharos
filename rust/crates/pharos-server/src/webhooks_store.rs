@@ -679,7 +679,7 @@ pub fn next_fire_ms(expr: &str, after_ms: i64) -> std::result::Result<i64, Webho
 }
 
 /// Trim and validate against the bundled IANA database, preserving the supplied name.
-fn normalize_timezone(timezone: Option<&str>) -> std::result::Result<&str, WebhooksError> {
+pub(crate) fn normalize_timezone(timezone: Option<&str>) -> std::result::Result<&str, WebhooksError> {
     let name = timezone.unwrap_or("UTC").trim();
     let name = if name.is_empty() { "UTC" } else { name };
     name.parse::<chrono_tz::Tz>()
