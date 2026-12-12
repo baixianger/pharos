@@ -126,6 +126,17 @@ pub async fn migrate_business_v8_offline(checked:&crate::identity::PgIdentitySto
 }
 
 
+/// Client provenance is a claimed, record-only label. It never authorizes
+/// anything and never enters model history or chat payloads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClientOrigin { pub kind: String, pub instance: Option<String>, pub node: Option<String> }
+impl ClientOrigin {
+    pub fn parse(kind: &str, instance: Option<&str>, node: Option<&str>) -> Option<Self> {
+        if !matches!(kind, "web"|"desktop"|"ios"|"android"|"node") { return None }
+        let clean = |v: Option<&str>, max: usize| v.map(str::trim).filter(|s| !s.is_empty() && s.len() <= max && !s.chars().any(char::is_control)).map(str::to_owned);
+        Some(Self { kind: kind.to_owned(), instance: clean(instance, 128), node: clean(node, 256) })
+    }
+}
 #[cfg(feature = "superagent")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DirectChatMessage { pub id: String, pub run_id: String, pub role: String, pub body: String }

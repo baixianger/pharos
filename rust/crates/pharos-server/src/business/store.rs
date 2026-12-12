@@ -217,7 +217,7 @@ impl CheckedTenant {
     /// run and a changed body conflicts. Consent and intent rows are inserted in
     /// the same transaction as the run they fund.
     #[cfg(feature = "superagent")]
-    pub(super) async fn superagent_direct_send(&self,a:&Actor,channel:&str,key:&str,body:&str,actions:&[String],threads:&[String])->Result<(String,String)> {
+    pub(super) async fn superagent_direct_send(&self,a:&Actor,channel:&str,key:&str,body:&str,actions:&[String],threads:&[String],origin:Option<&super::ClientOrigin>)->Result<(String,String)> {
         if !superagent_direct_key(key)||body.is_empty()||body.len()>16384||body.trim().is_empty(){return Err(Error::Invalid)}
         if actions.len()>4||threads.len()>32||actions.iter().any(|v|!matches!(v.as_str(),"publish_message"|"create_task"|"create_thread"|"dispatch_task"))||actions.iter().any(|v|!valid(v))||threads.iter().any(|v|!valid(v)){return Err(Error::Invalid)}
         let actions_json=serde_json::to_string(actions).map_err(|_|Error::Invalid)?;
@@ -265,6 +265,7 @@ impl CheckedTenant {
             }
             let run=uuid::Uuid::new_v4().to_string();
             tx.execute_raw(stmt("INSERT INTO pharos_superagent.run(tenant,id,channel,subscription_id,subscription_version,principal,member,agent,model_ref,config_revision,model_config_digest,human_allow_members,human_max_wait_seconds,source_kind,direct_owner,direct_member,direct_consent,status,max_steps,max_tools,budget_ms,deadline_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'direct',$14,$15,$16::jsonb,'ready',$17,$18,$19,clock_timestamp()+($19 * interval '1 millisecond'))",vec![self.tenant.clone().into(),run.clone().into(),channel.into(),subscription.into(),version.into(),a.principal.clone().into(),a.membership.clone().into(),agent.clone().into(),model_ref.into(),revision.into(),digest.into(),allow.into(),max_wait.into(),a.principal.clone().into(),a.membership.clone().into(),consent_doc.into(),max_steps.into(),max_tools.into(),budget.into()])).await.map_err(|_|Error::Unavailable)?;
+            if let Some(o)=origin { tx.execute_raw(stmt("INSERT INTO pharos_superagent.run_origins(tenant,run,client_kind,client_instance,node_id) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING",vec![self.tenant.clone().into(),run.clone().into(),o.kind.clone().into(),o.instance.clone().into(),o.node.clone().into()])).await.map_err(|_|Error::Unavailable)?; }
             tx.execute_raw(stmt("INSERT INTO pharos_superagent.run_source(tenant,channel,run,intent) VALUES($1,$2,$3,$4)",vec![self.tenant.clone().into(),channel.into(),run.clone().into(),key.into()])).await.map_err(|_|Error::Unavailable)?;
             tx.execute_raw(stmt("INSERT INTO pharos_superagent.inbox(tenant,run,body) VALUES($1,$2,$3)",vec![self.tenant.clone().into(),run.clone().into(),body.into()])).await.map_err(|_|Error::Unavailable)?;
             tx.execute_raw(stmt("INSERT INTO pharos_superagent.message(tenant,run,body) VALUES($1,$2,$3)",vec![self.tenant.clone().into(),run.clone().into(),user_message.into()])).await.map_err(|_|Error::Unavailable)?;

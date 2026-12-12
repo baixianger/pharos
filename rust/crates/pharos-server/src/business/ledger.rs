@@ -462,8 +462,11 @@ impl BusinessScope {
         match &self.inner {Scoped::Postgres{business,..}=>Ok(pg_channel_message(business.channel_send(ch,body,key,None).await?)),_=>Err(BusinessError::MissingCapability)}
     }
     pub async fn pg_channel_reply(&self,ch:&str,body:&str,key:&str,reply:Option<&str>)->Result<BusinessChannelMessage,BusinessError>{
+        self.pg_channel_reply_with_origin(ch,body,key,reply,None).await
+    }
+    pub async fn pg_channel_reply_with_origin(&self,ch:&str,body:&str,key:&str,reply:Option<&str>,origin:Option<&crate::business::ClientOrigin>)->Result<BusinessChannelMessage,BusinessError>{
         self.authorize_capability(Some("channel.post"))?;
-        match &self.inner {Scoped::Postgres{business,..}=>Ok(pg_channel_message(business.channel_send(ch,body,key,reply).await?)),_=>Err(BusinessError::MissingCapability)}
+        match &self.inner {Scoped::Postgres{business,..}=>Ok(pg_channel_message(business.channel_send_with_origin(ch,body,key,reply,origin).await?)),_=>Err(BusinessError::MissingCapability)}
     }
     pub async fn pg_channel_request(&self,ch:&str,key:&str)->Result<BusinessChannelMessage,BusinessError>{
         self.authorize_capability(Some("channel.read"))?;
@@ -504,7 +507,10 @@ impl BusinessScope {
         match &self.inner {Scoped::Postgres{business,..}=>Ok(business.superagent_single(channel).await?),_=>Err(BusinessError::MissingCapability)}
     }
     pub async fn pg_superagent_direct_send(&self,channel:&str,key:&str,body:&str,actions:&[String],threads:&[String])->Result<crate::business::DirectChatReceipt,BusinessError>{
-        match &self.inner {Scoped::Postgres{business,..}=>Ok(business.superagent_direct_send(channel,key,body,actions,threads).await?),_=>Err(BusinessError::MissingCapability)}
+        self.pg_superagent_direct_send_with_origin(channel,key,body,actions,threads,None).await
+    }
+    pub async fn pg_superagent_direct_send_with_origin(&self,channel:&str,key:&str,body:&str,actions:&[String],threads:&[String],origin:Option<&crate::business::ClientOrigin>)->Result<crate::business::DirectChatReceipt,BusinessError>{
+        match &self.inner {Scoped::Postgres{business,..}=>Ok(business.superagent_direct_send_with_origin(channel,key,body,actions,threads,origin).await?),_=>Err(BusinessError::MissingCapability)}
     }
     pub async fn pg_superagent_direct_messages(&self,channel:&str,latest:bool,position:Option<i64>,limit:u32)->Result<crate::business::DirectChatPage,BusinessError>{
         match &self.inner {Scoped::Postgres{business,..}=>Ok(business.superagent_direct_messages(channel,latest,position,limit).await?),_=>Err(BusinessError::MissingCapability)}

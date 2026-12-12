@@ -41,7 +41,7 @@ impl CheckedTenant {
         })
     }
     /// Human-only effect. Authorization, replay, message, receipt and outbox share one transaction.
-    pub(in crate::business) async fn channel_send_checked(&self,a:&Actor,ch:&str,body:&str,key:&str,reply:Option<&str>)->Result<ChannelMessage>{
+    pub(in crate::business) async fn channel_send_checked(&self,a:&Actor,ch:&str,body:&str,key:&str,reply:Option<&str>,origin:Option<&crate::business::ClientOrigin>)->Result<ChannelMessage>{
         if !valid(ch)||!valid(key)||body.trim().is_empty()||body.len()>16384||reply.is_some_and(|x|!valid(x)){return Err(Error::Invalid)}
         // The canonical SQLite delivery path trims before fingerprint and storage.
         let body=body.trim();
@@ -52,6 +52,7 @@ impl CheckedTenant {
                 if let Some(r)=reply {if tx.query_one_raw(stmt("SELECT message_id FROM pharos_business.messages WHERE tenant_id=$1 AND channel_id=$2 AND message_id=$3 AND thread_id IS NULL",vec![self.tenant.clone().into(),ch.into(),r.into()])).await.map_err(|_|Error::Unavailable)?.is_none(){return Err(Error::Denied)}}
                 let cursor=self.reserve_event(tx,ch).await?;let id=uuid::Uuid::new_v4().to_string();
                 tx.execute_raw(stmt("INSERT INTO pharos_business.messages(tenant_id,channel_id,message_id,thread_id,body,author_principal,author_membership,author_kind,author_actor_id,author_session_ref,commit_cursor,reply_id) VALUES($1,$2,$3,NULL,$4,$5,$6,'human',$5,NULL,$7,$8)",vec![self.tenant.clone().into(),ch.into(),id.clone().into(),body.into(),a.principal.clone().into(),a.membership.clone().into(),cursor.into(),reply.map(str::to_owned).into()])).await.map_err(|_|Error::Unavailable)?;
+                if let Some(o)=origin { tx.execute_raw(stmt("INSERT INTO pharos_superagent.message_origins(tenant,channel,message_id,client_kind,client_instance,node_id) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING",vec![self.tenant.clone().into(),ch.into(),id.clone().into(),o.kind.clone().into(),o.instance.clone().into(),o.node.clone().into()])).await.map_err(|_|Error::Unavailable)?; }
                 self.record(tx,a,"send",&scope,key,&fp,&id).await?;self.event_at(tx,a,ch,cursor,"channel_message_posted",&id).await?;id
             };
             let row=tx.query_one_raw(stmt("SELECT message_id,channel_id,body,author_kind,author_actor_id,author_principal,author_session_ref,reply_id,floor(extract(epoch FROM created_at)*1000)::bigint AS created_at_ms FROM pharos_business.messages WHERE tenant_id=$1 AND channel_id=$2 AND message_id=$3 AND thread_id IS NULL",vec![self.tenant.clone().into(),ch.into(),id.into()])).await.map_err(|_|Error::Unavailable)?.ok_or(Error::Unavailable)?;decode(&row)

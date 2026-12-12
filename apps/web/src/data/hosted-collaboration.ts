@@ -35,6 +35,7 @@ function actor(value: unknown): ChatActor {
   if (v.kind !== 'user' && v.kind !== 'agent') throw new HostedError('Invalid server response', undefined, true)
   return { kind: v.kind, actorId: str(v.actorId), ownerPrincipalId: str(v.ownerPrincipalId), sessionRef: v.sessionRef === null ? null : str(v.sessionRef) }
 }
+import { clientOriginHeaders } from './client-origin'
 function message(value: unknown): HostedMessage { const v = obj(value); return { id: str(v.id), threadId: str(v.threadId), author: actor(v.author), body: str(v.body) } }
 function channelMessage(value: unknown, channelId: string): ChannelMessage { const v = obj(value); const returnedChannel = str(v.channelId); if (returnedChannel !== channelId || !(v.replyToMessageId === null || typeof v.replyToMessageId === 'string')) throw new HostedError('Invalid server response', undefined, true); return { id: str(v.id), channelId: returnedChannel, author: actor(v.author), body: str(v.body), replyToMessageId: v.replyToMessageId as string | null } }
 function optionalTimestamp(value: unknown): number | null | undefined { if (value === undefined || value === null) return value; if (!Number.isSafeInteger(value)) throw new HostedError('Invalid server response'); return value as number }
@@ -42,7 +43,7 @@ function task(value: unknown): HostedTask { const v = obj(value); if ((!Number.i
 export function createHostedClient(fetcher: typeof fetch = globalThis.fetch) {
   async function request(tenantId: string, path: string, method: 'GET' | 'POST', data?: object, key?: string, signal?: AbortSignal): Promise<Record<string, unknown>> {
     let response: Response
-    try { response = await fetcher(`/api/v1/tenants/${segment(tenantId)}${path}`, { method, credentials: 'include', cache: 'no-store', redirect: 'error', signal, ...(data ? { headers: { 'Content-Type': 'application/json', ...(key ? { 'Idempotency-Key': key } : {}) }, body: JSON.stringify(data) } : {}) }) } catch (e) { if (signal?.aborted) throw e; throw new HostedError('Server unavailable', undefined, method !== 'GET') }
+    try { response = await fetcher(`/api/v1/tenants/${segment(tenantId)}${path}`, { method, credentials: 'include', cache: 'no-store', redirect: 'error', signal, headers: { ...clientOriginHeaders(), ...(data ? { 'Content-Type': 'application/json', ...(key ? { 'Idempotency-Key': key } : {}) } : {}) }, ...(data ? { body: JSON.stringify(data) } : {}) }) } catch (e) { if (signal?.aborted) throw e; throw new HostedError('Server unavailable', undefined, method !== 'GET') }
     if (!response.ok) throw new HostedError(`Request failed (HTTP ${response.status})`, response.status, method !== 'GET' && response.status >= 500)
     try { return obj(await response.json()) } catch { throw new HostedError('Invalid server response', undefined, method !== 'GET') }
   }

@@ -115,13 +115,13 @@ mod tests {
     use std::{io::Read,os::unix::fs::{MetadataExt,OpenOptionsExt,PermissionsExt},path::PathBuf};
     use tracing::instrument::WithSubscriber;
     #[test]
-    fn fixed_v5_catalog_contains_sources_and_rejects_drift() {
+    fn fixed_v7_catalog_contains_sources_and_rejects_drift() {
         let v=expected();
-        assert_eq!(v["tables"].as_array().unwrap().len(),19);
-        assert_eq!(v["columns"].as_array().unwrap().len(),154);
-        assert_eq!(v["constraints"].as_array().unwrap().len(),90);
-        assert_eq!(v["indexes"].as_array().unwrap().len(),28);
-        assert_eq!(v["columns"].as_array().unwrap().iter().filter(|x|x[3]==true).count(),140);
+        assert_eq!(v["tables"].as_array().unwrap().len(),21);
+        assert_eq!(v["columns"].as_array().unwrap().len(),167);
+        assert_eq!(v["constraints"].as_array().unwrap().len(),95);
+        assert_eq!(v["indexes"].as_array().unwrap().len(),30);
+        assert_eq!(v["columns"].as_array().unwrap().iter().filter(|x|x[3]==true).count(),149);
         for field in ["tables","columns","constraints","indexes"] {let mut altered=v.clone();altered[field].as_array_mut().unwrap().pop();assert_ne!(altered,v)}
         let mut unsafe_catalog=v.clone();unsafe_catalog["safe"]=false.into();assert_ne!(unsafe_catalog,v);
     }

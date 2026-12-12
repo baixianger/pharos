@@ -128,6 +128,10 @@ fn content_type(h: &HeaderMap) -> bool {
         .map(str::trim)
         == Some("application/json")
 }
+fn client_origin(h:&HeaderMap)->Option<pharos_server::business::ClientOrigin>{
+    let kind=h.get("x-pharos-client").and_then(|v|v.to_str().ok())?;
+    pharos_server::business::ClientOrigin::parse(kind,h.get("x-pharos-client-instance").and_then(|v|v.to_str().ok()),h.get("x-pharos-node-id").and_then(|v|v.to_str().ok()))
+}
 async fn send(
     State(s): State<Arc<App>>,
     Path((t, c)): Path<(String, String)>,
@@ -163,8 +167,9 @@ async fn send(
     if !valid_consent(&consent.actions, &consent.thread_ids) {
         return error(StatusCode::BAD_REQUEST, "invalidRequest");
     }
+    let origin=client_origin(&h);
     match actor
-        .pg_superagent_direct_send(&c, key, &parsed.body, &consent.actions, &consent.thread_ids)
+        .pg_superagent_direct_send_with_origin(&c, key, &parsed.body, &consent.actions, &consent.thread_ids, origin.as_ref())
         .await
     {
         Ok(receipt) => response(

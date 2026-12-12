@@ -11,13 +11,14 @@ export class DeskError extends Error {
 const segment = (s: string) => { if (!s || s === '.' || s === '..') throw new DeskError(); return encodeURIComponent(s) }
 function object(v: unknown): Record<string, unknown> { if (!v || typeof v !== 'object' || Array.isArray(v)) throw new DeskError(); return v as Record<string, unknown> }
 function string(v: unknown): string { if (typeof v !== 'string' || !v) throw new DeskError(); return v }
+import { clientOriginHeaders } from './client-origin'
 function agent(v: unknown): SuperAgent { const x = object(v); if (x.availability !== 'ready' && x.availability !== 'unavailable' && x.availability !== 'unknown') throw new DeskError(); const h=object(x.schedulerHealth); if (!['unknown','fresh','stale'].includes(String(h.progress))) throw new DeskError(); const time=(v:unknown) => { if (v !== null && (typeof v !== 'number' || !Number.isSafeInteger(v))) throw new DeskError(); return v as number|null }; if (h.lastCronError !== null && typeof h.lastCronError !== 'string') throw new DeskError(); return { channelId: string(x.channelId), agentId: string(x.agentId), availability: x.availability, schedulerHealth:{progress:h.progress as SchedulerHealth['progress'],lastProgressMs:time(h.lastProgressMs),lastCronSuccessMs:time(h.lastCronSuccessMs),lastCronErrorMs:time(h.lastCronErrorMs),lastCronError:h.lastCronError as string|null} } }
 export type RunInfo = { status: RunStatus; blockedReason: 'scope_mismatch' | 'retry_pending' | null }
 function runInfo(v: Record<string,unknown>): RunInfo { const status=string(v.status); if (!['accepted','blocked','running','waiting','completed','failed','cancelled','uncertain'].includes(status)) throw new DeskError(); const reason=v.blockedReason; if (reason !== null && reason !== 'scope_mismatch' && reason !== 'retry_pending') throw new DeskError(); if ((status === 'blocked') !== (reason !== null)) throw new DeskError(); return {status:status as RunStatus,blockedReason:reason} }
 export function createSuperAgentClient(fetcher: typeof fetch = globalThis.fetch) {
   async function request(path: string, signal: AbortSignal, payload?: { body: string; consent?: Consent }, key?: string) {
     let res: Response
-    try { res = await fetcher(path, { method: payload ? 'POST' : 'GET', credentials: 'include', cache: 'no-store', redirect: 'error', signal, ...(payload ? { headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key! }, body: JSON.stringify(payload) } : {}) }) } catch (e) { if (signal.aborted) throw e; throw new DeskError(undefined, !!payload) }
+    try { res = await fetcher(path, { method: payload ? 'POST' : 'GET', credentials: 'include', cache: 'no-store', redirect: 'error', signal, headers: { ...clientOriginHeaders(), ...(payload ? { 'Content-Type': 'application/json', 'Idempotency-Key': key! } : {}) }, ...(payload ? { body: JSON.stringify(payload) } : {}) }) } catch (e) { if (signal.aborted) throw e; throw new DeskError(undefined, !!payload) }
     if (!res.ok) {
       let notAccepted = false
       try { notAccepted = object(object(await res.json()).error).code === 'notAccepted' } catch { /* An unknown error stays fenced. */ }

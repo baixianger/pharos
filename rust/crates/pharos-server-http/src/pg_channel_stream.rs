@@ -35,6 +35,10 @@ async fn list(State(s):State<Arc<App>>,Path((tenant,ch)):Path<(String,String)>,h
     let latest=match page.window.as_deref(){None if page.before.is_none()=>page.after.is_none(),Some("latest") if page.after.is_none()=>true,_=>return error(StatusCode::BAD_REQUEST,"invalidRequest")};
     match scope.pg_channel_page(&ch,page.before.as_deref(),page.after.as_deref(),limit).await {Err(e)=>failure(e),Ok(rows)=>{let cursor=if rows.len()==limit as usize {if latest{rows.first()}else{rows.last()}.map(|m|m.id.clone())}else{None};let ids=rows.iter().map(|m|m.id.clone()).collect::<Vec<_>>();let names=scope.message_author_names(&ids).await.unwrap_or_default();let messages:Vec<_>=rows.into_iter().map(|m|{let name=names.get(&m.id);message(m,name)}).collect();if latest{response(StatusCode::OK,json!({"messages":messages,"previousCursor":cursor}))}else{response(StatusCode::OK,json!({"messages":messages,"nextCursor":cursor}))}}}
 }
+fn client_origin(h:&HeaderMap)->Option<pharos_server::business::ClientOrigin>{
+    let kind=h.get("x-pharos-client").and_then(|v|v.to_str().ok())?;
+    pharos_server::business::ClientOrigin::parse(kind,h.get("x-pharos-client-instance").and_then(|v|v.to_str().ok()),h.get("x-pharos-node-id").and_then(|v|v.to_str().ok()))
+}
 async fn send(State(s):State<Arc<App>>,Path((tenant,ch)):Path<(String,String)>,h:HeaderMap,body:Body)->Response{
     if !origin(&h,&s.origins){return error(StatusCode::FORBIDDEN,"forbidden")}
     let Some(k)=key(&h).map(str::to_owned) else{return error(StatusCode::BAD_REQUEST,"invalidRequest")};
@@ -49,7 +53,8 @@ async fn send(State(s):State<Arc<App>>,Path((tenant,ch)):Path<(String,String)>,h
         return match pharos_server::business::pg_agent_channel_send(&s.authority.checked_store(),&id,token,&ch,data.body.trim(),&k).await {Ok(x)=>response(StatusCode::OK,message(x,None)),Err(e)=>failure(e)};
     }
     let scope=match scope(&s,&h,&tenant).await{Ok(x)=>x,Err(e)=>return e};
-    match scope.pg_channel_reply(&ch,&data.body,&k,data.reply_to_message_id.as_deref()).await{Ok(x)=>{let names=scope.message_author_names(&[x.id.clone()]).await.unwrap_or_default();let name=names.get(&x.id);response(StatusCode::OK,message(x,name))},Err(e)=>failure(e)}
+    let origin=client_origin(&h);
+    match scope.pg_channel_reply_with_origin(&ch,&data.body,&k,data.reply_to_message_id.as_deref(),origin.as_ref()).await{Ok(x)=>{let names=scope.message_author_names(&[x.id.clone()]).await.unwrap_or_default();let name=names.get(&x.id);response(StatusCode::OK,message(x,name))},Err(e)=>failure(e)}
 }
 async fn request(State(s):State<Arc<App>>,Path((tenant,ch,k)):Path<(String,String,String)>,h:HeaderMap)->Response{
     let scope=match scope(&s,&h,&tenant).await{Ok(x)=>x,Err(e)=>return e};if !valid_key(&k){return error(StatusCode::BAD_REQUEST,"invalidRequest")}

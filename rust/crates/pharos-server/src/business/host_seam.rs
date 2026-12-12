@@ -229,7 +229,10 @@ impl HumanBusiness {
         Ok(self.tenant.channel_page_checked(&self.actor,ch,before,after,limit).await?)
     }
     pub(crate) async fn channel_send(&self,ch:&str,body:&str,key:&str,reply:Option<&str>)->Result<super::store::channel_stream_domain::ChannelMessage,HumanBusinessError>{
-        Ok(self.tenant.channel_send_checked(&self.actor,ch,body,key,reply).await?)
+        self.channel_send_with_origin(ch,body,key,reply,None).await
+    }
+    pub(crate) async fn channel_send_with_origin(&self,ch:&str,body:&str,key:&str,reply:Option<&str>,origin:Option<&super::ClientOrigin>)->Result<super::store::channel_stream_domain::ChannelMessage,HumanBusinessError>{
+        Ok(self.tenant.channel_send_checked(&self.actor,ch,body,key,reply,origin).await?)
     }
     pub(crate) async fn channel_request(&self,ch:&str,key:&str)->Result<Option<super::store::channel_stream_domain::ChannelMessage>,HumanBusinessError>{
         Ok(self.tenant.channel_request_checked(&self.actor,ch,key).await?)
@@ -253,9 +256,13 @@ impl HumanBusiness {
 
 #[cfg(feature = "superagent")]
 impl HumanBusiness {
+    pub(crate) async fn superagent_direct_send_with_origin(&self,channel:&str,key:&str,body:&str,actions:&[String],threads:&[String],origin:Option<&super::ClientOrigin>)->Result<super::DirectChatReceipt,HumanBusinessError>{
+        let (run_id,message_id)=self.tenant.superagent_direct_send(&self.actor,channel,key,body,actions,threads,origin).await?;
+        Ok(super::DirectChatReceipt { message_id, run_id })
+    }
     pub(crate) async fn superagent_direct_send(&self,channel:&str,key:&str,body:&str,actions:&[String],threads:&[String])->Result<super::DirectChatReceipt,HumanBusinessError>{
         self.superagent_surface_gate().await?;
-        let (run_id,message_id)=self.tenant.superagent_direct_send(&self.actor,channel,key,body,actions,threads).await?;
+        let (run_id,message_id)=self.tenant.superagent_direct_send(&self.actor,channel,key,body,actions,threads,None).await?;
         Ok(super::DirectChatReceipt{message_id,run_id})
     }
     pub(crate) async fn superagent_list(&self)->Result<Vec<super::SuperAgentBinding>,HumanBusinessError>{
