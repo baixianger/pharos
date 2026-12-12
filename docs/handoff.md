@@ -132,6 +132,14 @@ sudo docker compose --env-file /dev/null \
   - v6 schema/catalog/migration（cron source_kind + failed）已起草，legacy 迁移链到 v6，measured hash 已更新；**未迁移、未部署**。
 - 待做：usage 事件表（幂等/同事务）、cron slot 原子认领（webhooks v2 outbox）、routine 授权同事务、成员增删域、客户端来源设计修正；然后在测试服迁移 v6 + 验证，再上生产。
 
+## 用量账本 + 来源保留 + web 头覆盖（2026-12-12）
+
+- model_keys v2：新增不可变 `usage_events(tenant,run,turn,tokens)`，apply 时先写事件、仅新事件更新月度聚合（重放不重复计数），聚合失败仍由 savepoint 保护已接受回合；`migrate-model-keys-v2` 已在测试/生产执行（manifest 2）。实测：直聊 run 完成后恰好 1 条事件，聚合 runs/turns/tokens 同步。
+- 来源保留：新增 `maintain-origins CONFIG --older-than-days N [--dry-run]`（migrator 角色；删过期行 + message_origins 孤儿），测试删 1 条过期 + 1 条孤儿、保留近期行；生产/测试已装 `/etc/cron.d/pharos-origin-retention`，每天 04:15/04:30 跑 90 天保留。
+- web 头覆盖：`client-origin.ts` 增加 `withClientOrigin` 全局 fetch 包装，在 `main.tsx` 入口安装；所有同源请求带 `X-Pharos-Client: web` + 实例 id，跨域请求不带。镜像内 web bundle 已验证包含该头。
+- 生产与测试镜像 `sha256:05b5658c…`（commit `7e1ff26e`）；生产 `/ready` 200、公网 200、worker authenticated。
+- 仍未做：桌面/移动客户端应用（服务端已接受对应头，客户端发版由各端决定）。
+
 ## 最后一次收尾（2026-12-12）
 
 - 成员增删路由已补并在测试服实测：PUT reviewer 200、重放 200、DELETE 200（active=false）、再 PUT member 200、未知 principal 403；生产已部署同镜像 `sha256:3b62e353…`。
