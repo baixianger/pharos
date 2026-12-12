@@ -127,6 +127,8 @@ sudo docker compose --env-file /dev/null \
   - routine 创建/修改/删除收回到频道 owner/租户管理员（列表仍对成员开放），关闭成员提权。
   - 可判定（无副作用）的工具错误统一结算为 terminal 工具错误，模型继续；只有 unknown/dispatched 保留 fence。
   - 模型结果区分 ProviderFailed 与 Unknown：只有确定失败才置 `failed`，超时/未知保留 fence 到期处理。
+  - 用量改为在“接受该模型回合”的同一事务里写（崩溃不丢、重放不重复），API 现在返回 turns/inputTokens/outputTokens。
+  - routine 变更在同一事务里重验 owner/admin（关掉 check-then-write 的 TOCTOU）。
   - v6 schema/catalog/migration（cron source_kind + failed）已起草，legacy 迁移链到 v6，measured hash 已更新；**未迁移、未部署**。
 - 待做：usage 事件表（幂等/同事务）、cron slot 原子认领（webhooks v2 outbox）、routine 授权同事务、成员增删域、客户端来源设计修正；然后在测试服迁移 v6 + 验证，再上生产。
 
