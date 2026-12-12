@@ -39,3 +39,10 @@ Caddy 指向 18791，因此回滚后入口自动恢复；PG 数据保留。
   `/srv/pharos/backups/sqlite-pre-pg-cutover-20261211.tar.gz`（0600）。
 - 迁移源快照在 `/srv/pharos/pg/cutover-src`（可删）。
 - 旧 tenant id `tenant-562cdfc9…` 不再使用；客户端重新从 `/api/v1/tenants` 获取。
+
+## 2026-12-12 生产硬化升级
+
+- 生产 PG 容器已升级到 `sha256:03188a1f…`（commit `75d20333`）：superagent v6（cron source_kind + failed）、webhooks v2（routine_claims）。
+- 迁移前备份 `/srv/pharos/backups/pharos_cutover-pre-v6-20261212.dump`；迁移期间短暂停机。
+- 迁移后 `/ready` 200、公网 200、worker authenticated；数据 4 频道/20 线程/30 消息/15 任务/1 用户保持。
+- 回滚：SQLite 数据未动、容器仍在；旧 PG 镜像读不了 v6/v2，PG 回滚需恢复上面的 dump。

@@ -132,6 +132,11 @@ sudo docker compose --env-file /dev/null \
   - v6 schema/catalog/migration（cron source_kind + failed）已起草，legacy 迁移链到 v6，measured hash 已更新；**未迁移、未部署**。
 - 待做：usage 事件表（幂等/同事务）、cron slot 原子认领（webhooks v2 outbox）、routine 授权同事务、成员增删域、客户端来源设计修正；然后在测试服迁移 v6 + 验证，再上生产。
 
+## 生产硬化升级（2026-12-12）
+
+- 生产 `pharos-server-pg-product-1` 已升级到 `sha256:03188a1f…`（commit `75d20333`）；迁移 superagent v6 + webhooks v2（备份 `pharos_cutover-pre-v6-20261212.dump`）。`/ready` 200、公网 200、worker authenticated，数据 4/20/30/15 保持。
+- 下一步：客户端来源元数据（business v10 + superagent v7 run_origins）、成员增删、第三轮 review；之后视需要再迁移。
+
 ## 收尾硬化第三轮（2026-12-12）
 
 - 最新硬化镜像 `75d20333`（sha256:03188a1f…）已部署测试服并验证：cron claim admitted + run source_kind=cron 完成；usage token 原子递增；成员建 routine 403；禁用后的 pending claim 变 cancelled 且无 run；`failed` 状态投影 200（不再 503）；webhook run 回归通过。证据 `internal/evidence/2026-12-10_pg-provision/pg-hardening-verify.txt`。
