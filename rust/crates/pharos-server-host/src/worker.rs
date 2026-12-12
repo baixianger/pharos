@@ -4879,7 +4879,15 @@ pub(crate) async fn pg_run_ready_once(
                 let _ = service.settle_next(&lease).await?;
             }
             PgToolDispatch::None => {
-                usage = Some(service.run_turn(&lease, supervisor, &profile, cancelled.clone(), credential).await?);
+                match service.run_turn(&lease, supervisor, &profile, cancelled.clone(), credential).await {
+                    Ok(value) => usage = Some(value),
+                    Err(error) => {
+                        if matches!(error, pharos_server::business::PgSuperAgentError::ModelFailed) {
+                            let _ = service.fail_active(&lease).await;
+                        }
+                        return Err(error);
+                    }
+                }
             }
         }
         return Ok(usage);
@@ -4887,7 +4895,15 @@ pub(crate) async fn pg_run_ready_once(
     for run in service.ready(20).await? {
         if cancelled.load(std::sync::atomic::Ordering::SeqCst) { break; }
         let lease = service.acquire(&run).await?;
-        let usage = service.run_turn(&lease, supervisor, &profile, cancelled.clone(), credential).await?;
+        let usage = match service.run_turn(&lease, supervisor, &profile, cancelled.clone(), credential).await {
+            Ok(value) => value,
+            Err(error) => {
+                if matches!(error, pharos_server::business::PgSuperAgentError::ModelFailed) {
+                    let _ = service.fail_active(&lease).await;
+                }
+                return Err(error);
+            }
+        };
         // One active run per channel; subsequent ticks resume that exact run.
         return Ok(Some(usage));
     }
@@ -4920,7 +4936,9 @@ pub(crate) async fn pg_wake_due_routines(
                     .await
                 {
                     Ok(_) => {
-                        let _ = routines.mark_admitted(&claim, now).await;
+                        if routines.mark_admitted(&claim, now).await.is_err() {
+                            break;
+                        }
                     }
                     Err(_) => break,
                 }
@@ -5097,9 +5115,6 @@ pub(crate) async fn pg_worker_loop(
                         // fail the run and release the channel when no external
                         // effect is unresolved. Other errors stay fenced for the
                         // deadline/expiry path.
-                        if matches!(error, pharos_server::business::PgSuperAgentError::ModelFailed) {
-                            let _ = service.fail_active().await;
-                        }
                         // The error enum carries no secret; log only when it
                         // changes so a wedged run does not spam every tick.
                         let detail = format!("run tick failed: {error:?}");

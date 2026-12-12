@@ -253,12 +253,12 @@ impl PgSuperAgentService {
     }
     /// Terminate the active run as `failed` when a model turn failed without an
     /// unresolved external effect. Returns true when the fence was released.
-    pub async fn fail_active(&self) -> Result<bool, PgSuperAgentError> {
+    pub async fn fail_active(&self, lease: &PgRunLease) -> Result<bool, PgSuperAgentError> {
         Ok(self
             .authority
             .begin(&self.proof)
             .await?
-            .fail_active(&self.proof, &self.channel, &self.model, self.revision)
+            .fail_active(&self.proof, &self.channel, &self.model, self.revision, &lease.epoch)
             .await?)
     }
     /// Expire ready runs whose deadline passed. This uses the agent proof and

@@ -9,7 +9,7 @@ fn trace(step: &str) {
     }
 }
 
-const CLAIMS_DDL: &str = "CREATE TABLE pharos_webhooks.routine_claims (tenant_id text COLLATE \"C\" NOT NULL, channel_id text COLLATE \"C\" NOT NULL, routine_id text COLLATE \"C\" NOT NULL, slot_ms bigint NOT NULL CHECK(slot_ms>0), payload text NOT NULL, digest text NOT NULL CHECK(digest ~ '^[0-9a-f]{64}$'), state text NOT NULL CHECK(state IN ('pending','admitted')), created_at bigint NOT NULL, admitted_at bigint, PRIMARY KEY(tenant_id,routine_id,slot_ms), CHECK((state='pending' AND admitted_at IS NULL) OR (state='admitted' AND admitted_at IS NOT NULL))); CREATE INDEX idx_pharos_webhooks_claims_due ON pharos_webhooks.routine_claims (tenant_id,channel_id,state,slot_ms)";
+const CLAIMS_DDL: &str = "CREATE TABLE pharos_webhooks.routine_claims (tenant_id text COLLATE \"C\" NOT NULL, channel_id text COLLATE \"C\" NOT NULL, routine_id text COLLATE \"C\" NOT NULL, slot_ms bigint NOT NULL CHECK(slot_ms>0), payload text NOT NULL, digest text NOT NULL CHECK(digest ~ '^[0-9a-f]{64}$'), state text NOT NULL CHECK(state IN ('pending','admitted','cancelled')), created_at bigint NOT NULL, admitted_at bigint, PRIMARY KEY(tenant_id,routine_id,slot_ms), CHECK((state IN ('pending','cancelled') AND admitted_at IS NULL) OR (state='admitted' AND admitted_at IS NOT NULL))); CREATE INDEX idx_pharos_webhooks_claims_due ON pharos_webhooks.routine_claims (tenant_id,channel_id,state,slot_ms)";
 
 pub async fn migrate_v1_to_v2(checked: &PgIdentityStore, migration_url: &str) -> Result<()> {
     trace("identity");

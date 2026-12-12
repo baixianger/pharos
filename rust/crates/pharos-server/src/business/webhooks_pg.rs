@@ -257,11 +257,23 @@ pub struct PgRoutines {
     tenant: String,
 }
 async fn authorize_routine_owner(tx: &better_auth::seaorm::sea_orm::DatabaseTransaction, tenant: &str, channel: &str, actor: &str) -> Result<(), RoutineError> {
-    let row = tx.query_one_raw(stmt(
-        "SELECT 1 AS ok FROM pharos_business.channels c WHERE c.tenant_id=$1 AND c.channel_id=$2 AND NOT c.deleted AND (EXISTS(SELECT 1 FROM pharos_control.tenant_mappings t JOIN pharos_identity.member m ON m.\"organizationId\"=t.organization_id WHERE t.tenant_id=$1 AND m.\"userId\"=$3 AND EXISTS(SELECT 1 FROM unnest(string_to_array(m.role,',')) r WHERE btrim(r) IN ('owner','admin'))) OR EXISTS(SELECT 1 FROM pharos_business.channel_members m WHERE m.tenant_id=$1 AND m.channel_id=$2 AND m.principal_id=$3 AND m.active AND EXISTS(SELECT 1 FROM unnest(string_to_array(m.role,',')) r WHERE btrim(r)='owner')))",
+    // Lock the channel first, then the membership rows, so a concurrent
+    // demotion or channel deletion cannot pass an earlier snapshot.
+    let live = tx.query_one_raw(stmt(
+        "SELECT 1 AS ok FROM pharos_business.channels c WHERE c.tenant_id=$1 AND c.channel_id=$2 AND NOT c.deleted FOR SHARE",
+        vec![tenant.into(), channel.into()],
+    )).await.map_err(|_| RoutineError::Unavailable)?;
+    if live.is_none() { return Err(RoutineError::Denied); }
+    let admin = tx.query_one_raw(stmt(
+        "SELECT 1 AS ok FROM pharos_control.tenant_mappings t JOIN pharos_identity.member m ON m.\"organizationId\"=t.organization_id WHERE t.tenant_id=$1 AND m.\"userId\"=$2 AND EXISTS(SELECT 1 FROM unnest(string_to_array(m.role,',')) r WHERE btrim(r) IN ('owner','admin')) FOR SHARE OF m",
+        vec![tenant.into(), actor.into()],
+    )).await.map_err(|_| RoutineError::Unavailable)?;
+    if admin.is_some() { return Ok(()); }
+    let owner = tx.query_one_raw(stmt(
+        "SELECT 1 AS ok FROM pharos_business.channel_members m WHERE m.tenant_id=$1 AND m.channel_id=$2 AND m.principal_id=$3 AND m.active AND EXISTS(SELECT 1 FROM unnest(string_to_array(m.role,',')) r WHERE btrim(r)='owner') FOR SHARE",
         vec![tenant.into(), channel.into(), actor.into()],
     )).await.map_err(|_| RoutineError::Unavailable)?;
-    if row.is_none() { return Err(RoutineError::Denied); }
+    if owner.is_none() { return Err(RoutineError::Denied); }
     Ok(())
 }
 impl PgRoutines {
@@ -390,6 +402,8 @@ impl PgRoutines {
             "UPDATE pharos_webhooks.channel_routines SET name=$1,trigger_ref=$2,cron_expr=$3,timezone=$4,instruction=$5,enabled=$6,next_run_at_ms=$7 WHERE tenant_id=$8 AND channel_id=$9 AND routine_id=$10",
             vec![info.name.clone().into(), info.trigger_ref.clone().into(), info.cron_expr.clone().into(), info.timezone.clone().into(), info.instruction.clone().into(), info.enabled.into(), info.next_run_at_ms.into(), self.tenant.clone().into(), channel.into(), routine.into()],
         )).await.map_err(|_| RoutineError::Unavailable)?;
+        // An edit or disable invalidates any not-yet-admitted slot payload.
+        tx.execute_raw(stmt("UPDATE pharos_webhooks.routine_claims SET state='cancelled' WHERE tenant_id=$1 AND routine_id=$2 AND state='pending'",vec![self.tenant.clone().into(), routine.into()])).await.map_err(|_| RoutineError::Unavailable)?;
         tx.commit().await.map_err(|_| RoutineError::Unavailable)?;
         Ok(info)
     }
@@ -399,6 +413,7 @@ impl PgRoutines {
         }
         let tx = self.db.begin().await.map_err(|_| RoutineError::Unavailable)?;
         authorize_routine_owner(&tx, &self.tenant, channel, actor).await?;
+        tx.execute_raw(stmt("UPDATE pharos_webhooks.routine_claims SET state='cancelled' WHERE tenant_id=$1 AND routine_id=$2 AND state='pending'",vec![self.tenant.clone().into(), routine.into()])).await.map_err(|_| RoutineError::Unavailable)?;
         let changed = tx.execute_raw(stmt(
             "DELETE FROM pharos_webhooks.channel_routines WHERE tenant_id=$1 AND channel_id=$2 AND routine_id=$3",
             vec![self.tenant.clone().into(), channel.into(), routine.into()],
@@ -421,11 +436,21 @@ impl PgRoutines {
             return Err(RoutineError::Invalid);
         }
         let tx = self.db.begin().await.map_err(|_| RoutineError::Unavailable)?;
-        let pending = tx.query_one_raw(stmt(
-            "SELECT routine_id,channel_id,slot_ms,payload,digest FROM pharos_webhooks.routine_claims WHERE tenant_id=$1 AND channel_id=$2 AND state='pending' ORDER BY slot_ms,routine_id LIMIT 1",
+        // Lock the channel before the routine/claims rows so claims and routine
+        // mutations share one lock order (channel -> routine -> claims).
+        let live_channel = tx.query_one_raw(stmt(
+            "SELECT 1 AS ok FROM pharos_business.channels WHERE tenant_id=$1 AND channel_id=$2 AND NOT deleted FOR SHARE",
             vec![self.tenant.clone().into(), channel.into()],
         )).await.map_err(|_| RoutineError::Unavailable)?;
-        if let Some(row) = pending {
+        if live_channel.is_none() {
+            return Err(RoutineError::Denied);
+        }
+        loop {
+            let pending = tx.query_one_raw(stmt(
+                "SELECT routine_id,channel_id,slot_ms,payload,digest FROM pharos_webhooks.routine_claims WHERE tenant_id=$1 AND channel_id=$2 AND state='pending' ORDER BY slot_ms,routine_id LIMIT 1",
+                vec![self.tenant.clone().into(), channel.into()],
+            )).await.map_err(|_| RoutineError::Unavailable)?;
+            let Some(row) = pending else { break };
             let claim = PgRoutineClaim {
                 routine_id: row.try_get("", "routine_id").map_err(|_| RoutineError::Unavailable)?,
                 channel_id: row.try_get("", "channel_id").map_err(|_| RoutineError::Unavailable)?,
@@ -433,8 +458,26 @@ impl PgRoutines {
                 payload: row.try_get("", "payload").map_err(|_| RoutineError::Unavailable)?,
                 digest: row.try_get("", "digest").map_err(|_| RoutineError::Unavailable)?,
             };
-            tx.commit().await.map_err(|_| RoutineError::Unavailable)?;
-            return Ok(Some(claim));
+            // Disable/delete/creator loss cancels an unadmitted slot instead of
+            // executing the old instruction later.
+            let live = tx.query_one_raw(stmt(
+                "SELECT enabled,created_by FROM pharos_webhooks.channel_routines WHERE tenant_id=$1 AND channel_id=$2 AND routine_id=$3 FOR UPDATE",
+                vec![self.tenant.clone().into(), channel.into(), claim.routine_id.clone().into()],
+            )).await.map_err(|_| RoutineError::Unavailable)?;
+            let mut valid = false;
+            if let Some(routine) = live {
+                let enabled: bool = routine.try_get("", "enabled").map_err(|_| RoutineError::Unavailable)?;
+                let creator: String = routine.try_get("", "created_by").map_err(|_| RoutineError::Unavailable)?;
+                valid = enabled && authorize_routine_owner(&tx, &self.tenant, channel, &creator).await.is_ok();
+            }
+            if valid {
+                tx.commit().await.map_err(|_| RoutineError::Unavailable)?;
+                return Ok(Some(claim));
+            }
+            tx.execute_raw(stmt(
+                "UPDATE pharos_webhooks.routine_claims SET state='cancelled' WHERE tenant_id=$1 AND routine_id=$2 AND slot_ms=$3 AND state='pending'",
+                vec![self.tenant.clone().into(), claim.routine_id.clone().into(), claim.slot_ms.into()],
+            )).await.map_err(|_| RoutineError::Unavailable)?;
         }
         let row = tx.query_one_raw(stmt(
             "SELECT routine_id,channel_id,name,instruction,cron_expr,timezone,next_run_at_ms,created_by FROM pharos_webhooks.channel_routines WHERE tenant_id=$1 AND channel_id=$2 AND trigger_kind='cron' AND enabled AND next_run_at_ms IS NOT NULL AND next_run_at_ms<=$3 ORDER BY next_run_at_ms,routine_id LIMIT 1 FOR UPDATE",

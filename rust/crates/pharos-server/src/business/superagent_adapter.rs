@@ -81,11 +81,12 @@ impl Kernel<'_> {
     /// A model turn failed without any external effect: terminate the run as
     /// `failed` and release the channel. A dispatched/unknown tool keeps the
     /// fence for reconciliation instead of claiming a terminal outcome.
-    async fn fail_active(&self)->Result<bool> {
+    async fn fail_active(&self,lease:&Epoch)->Result<bool> {
         let a=&self.authority;let tx=self.tx;
         let channel=tx.query_one_raw(stmt("SELECT active_run,epoch FROM pharos_superagent.channel WHERE tenant=$1 AND channel=$2 FOR UPDATE",vec![a.tenant.clone().into(),a.channel.clone().into()])).await.map_err(|_|Error::Unavailable)?.ok_or(Error::Unavailable)?;
         let Some(run):Option<String>=channel.try_get("","active_run").map_err(|_|Error::Unavailable)? else {return Ok(false)};
         let epoch:i64=channel.try_get("","epoch").map_err(|_|Error::Unavailable)?;
+        if run!=lease.run||epoch!=lease.epoch{return Ok(false)}
         let row=tx.query_one_raw(stmt("SELECT status FROM pharos_superagent.run WHERE tenant=$1 AND channel=$2 AND id=$3 AND principal=$4 AND member=$5 AND agent=$6 AND model_ref=$7 AND config_revision=$8 FOR UPDATE",vec![a.tenant.clone().into(),a.channel.clone().into(),run.clone().into(),a.principal.clone().into(),a.member.clone().into(),a.agent.clone().into(),a.model_ref.clone().into(),a.revision.clone().into()])).await.map_err(|_|Error::Unavailable)?.ok_or(Error::Conflict)?;
         let status:String=row.try_get("","status").map_err(|_|Error::Unavailable)?;
         if !matches!(status.as_str(),"running"|"modeling") {return Ok(false)}
@@ -132,6 +133,7 @@ impl PgAgentTx<'_> {
     pub(in crate::business) async fn wake_delivery(mut self,proof:&PgAgentProof,channel:&str,model:&str,revision:i64,delivery:&str,digest:&str,event:&str,message:&str,source_kind:&str)->Result<Admission> {
         let result=async {
             let scope=self.authorize(proof,channel,model,revision).await?;
+            let mut stored_cron_message: Option<String> = None;
             // A cron label is not authority: the host must have persisted the
             // exact routine slot claim (channel, routine, slot, payload digest).
             if source_kind=="cron" {
@@ -139,8 +141,10 @@ impl PgAgentTx<'_> {
                 let Some((routine,slot))=rest.rsplit_once(':') else {return Err(Error::Denied)};
                 let Ok(slot)=slot.parse::<i64>() else {return Err(Error::Denied)};
                 if !valid_field(routine,256)||slot<=0{return Err(Error::Denied)}
-                let claim=self.tx.query_one_raw(stmt("SELECT 1 AS ok FROM pharos_webhooks.routine_claims WHERE tenant_id=$1 AND channel_id=$2 AND routine_id=$3 AND slot_ms=$4 AND digest=$5 AND state IN ('pending','admitted')",vec![scope.tenant.clone().into(),scope.channel.clone().into(),routine.into(),slot.into(),digest.into()])).await.map_err(|_|Error::Unavailable)?;
-                if claim.is_none(){return Err(Error::Denied)}
+                let claim=self.tx.query_one_raw(stmt("SELECT payload FROM pharos_webhooks.routine_claims WHERE tenant_id=$1 AND channel_id=$2 AND routine_id=$3 AND slot_ms=$4 AND digest=$5 AND state IN ('pending','admitted')",vec![scope.tenant.clone().into(),scope.channel.clone().into(),routine.into(),slot.into(),digest.into()])).await.map_err(|_|Error::Unavailable)?;
+                let Some(claim)=claim else {return Err(Error::Denied)};
+                // The stored payload is the authority, never caller content.
+                stored_cron_message=Some(claim.try_get::<String>("","payload").map_err(|_|Error::Unavailable)?);
             }
             let authority=&self.authority;
             let tx=&self.tx;
@@ -153,6 +157,7 @@ impl PgAgentTx<'_> {
             let max_steps:i32=row.try_get("","max_steps").map_err(|_|Error::Unavailable)?;
             let max_tools:i32=row.try_get("","max_tools").map_err(|_|Error::Unavailable)?;
             let budget_ms:i64=row.try_get("","budget_ms").map_err(|_|Error::Unavailable)?;
+            let message=stored_cron_message.as_deref().unwrap_or(message);
             self.kernel(scope).admit(Wake{subscription:&subscription,version,config_revision:&config_revision,delivery,digest,event,message,source_kind,max_steps,max_tools,budget_ms}).await
         }.await;
         match result {Ok(v)=>{self.commit().await?;Ok(v)},Err(e)=>{self.rollback().await?;Err(e)}}
@@ -169,8 +174,8 @@ impl PgAgentTx<'_> {
         let result=async {let scope=self.authorize(proof,channel,model,revision).await?;self.kernel(scope).expire_ready().await}.await;
         match result {Ok(v)=>{self.commit().await?;Ok(v)},Err(e)=>{self.rollback().await?;Err(e)}}
     }
-    pub(in crate::business) async fn fail_active(mut self,proof:&PgAgentProof,channel:&str,model:&str,revision:i64)->Result<bool> {
-        let result=async {let scope=self.authorize(proof,channel,model,revision).await?;self.kernel(scope).fail_active().await}.await;
+    pub(in crate::business) async fn fail_active(mut self,proof:&PgAgentProof,channel:&str,model:&str,revision:i64,lease:&Epoch)->Result<bool> {
+        let result=async {let scope=self.authorize(proof,channel,model,revision).await?;self.kernel(scope).fail_active(lease).await}.await;
         match result {Ok(v)=>{self.commit().await?;Ok(v)},Err(e)=>{self.rollback().await?;Err(e)}}
     }
     pub(in crate::business) async fn expire_overdue_active(mut self,proof:&PgAgentProof,channel:&str,model:&str,revision:i64)->Result<bool> {

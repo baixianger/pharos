@@ -79,10 +79,10 @@ CREATE TABLE pharos_webhooks.routine_claims (
  slot_ms bigint NOT NULL CHECK(slot_ms>0),
  payload text NOT NULL,
  digest text NOT NULL CHECK(digest ~ '^[0-9a-f]{64}$'),
- state text NOT NULL CHECK(state IN ('pending','admitted')),
+ state text NOT NULL CHECK(state IN ('pending','admitted','cancelled')),
  created_at bigint NOT NULL,
  admitted_at bigint,
  PRIMARY KEY(tenant_id,routine_id,slot_ms),
- CHECK((state='pending' AND admitted_at IS NULL) OR (state='admitted' AND admitted_at IS NOT NULL))
+ CHECK((state IN ('pending','cancelled') AND admitted_at IS NULL) OR (state='admitted' AND admitted_at IS NOT NULL))
 );
 CREATE INDEX idx_pharos_webhooks_claims_due ON pharos_webhooks.routine_claims (tenant_id,channel_id,state,slot_ms);

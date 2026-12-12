@@ -5,7 +5,7 @@ pub(crate) fn business()->bool {initializer() && matches(include_bytes!("schema.
 pub(crate) fn agent()->bool {initializer() && matches(include_bytes!("agent_schema.sql"),"9555143514d229b152ba6e68df0589b4a275da6d05d0a66884a788c5b9ad3a03") && matches(include_bytes!("agent_catalog.rs"),"5211c49df796cbc19696ed32d3ae2fe1ace3cdf83ef483b53041ceacd3009781") && matches(include_bytes!("agent_catalog_v2.json"),"33c67ad4307b8564fe61e7831eb08f8c6c468e43909ce7d7ea8c642263643b56")}
 pub(crate) fn directory()->bool {initializer() && matches(include_bytes!("directory_schema.sql"),"544d20b7457b892cbc48aa3b1cc7b1cec83592cf5c0aeb10b44ebc1292753e81")}
 pub(crate) fn connections()->bool {initializer() && matches(include_bytes!("connections_schema.sql"),"e9301079facfcfa1b7d5a2df624a11a7372b4725fb1ab5dd4531e023658943e1")}
-pub(crate) fn webhooks()->bool {initializer() && matches(include_bytes!("webhooks_schema.sql"),"7a269a3d81c93edd092d12545b2fb037def58b99f5000aecc8200c1acd3dd23d")}
+pub(crate) fn webhooks()->bool {initializer() && matches(include_bytes!("webhooks_schema.sql"),"bf061ffd88c13ef236578fc7895f7bb73b11551342b44db0569d366033dda0cd")}
 pub(crate) fn model_keys()->bool {initializer() && matches(include_bytes!("model_keys_schema.sql"),"feadc388ba5d48649cf9cd9ebc257095679820fed117076f710fdc08cd6d27c0")}
 pub(crate) fn projects()->bool {initializer() && matches(include_bytes!("projects_schema.sql"),"e3f0179333962440826fa85e4252401d78b1160269e1363e363134fe71ef8ee7")}
 pub(crate) fn generic_agent()->bool {initializer() && matches(include_bytes!("generic_agent_schema.sql"),"dffec3407b8b9727e433843be9e9de57e330a2e27dfec84c755ca8d1a15ad04d") && matches(include_bytes!("generic_agent_catalog_v1.json"),"694ef7d7e2efebfc672b6e2517e6a03a4f2453a863f61bd816edd3ed5c89e21a")}
