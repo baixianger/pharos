@@ -132,6 +132,13 @@ sudo docker compose --env-file /dev/null \
   - v6 schema/catalog/migration（cron source_kind + failed）已起草，legacy 迁移链到 v6，measured hash 已更新；**未迁移、未部署**。
 - 待做：usage 事件表（幂等/同事务）、cron slot 原子认领（webhooks v2 outbox）、routine 授权同事务、成员增删域、客户端来源设计修正；然后在测试服迁移 v6 + 验证，再上生产。
 
+## 本地维护共享 + TUI 来源（2026-12-12）
+
+- janitor 移到 `pharos-chat::sqlite_maintenance`，daemon、CLI、`serve-local` 共用；本地服务端在自己的 DATA_ROOT 也起同一后台任务（覆盖 root/catalog/tenants 下的 tenant/collaboration 库），额外根可用 `PHAROS_SQLITE_MAINTENANCE_DIRS` 注入。
+- TUI 发消息时带 `X-Pharos-Client: desktop` + data dir 里持久化的 `client-instance`；读请求不带。
+- CLI `sqlite-maintenance` 仍可用（手动强制转换）；`pharos-cli` 的 daemon feature 门控已修，`--no-default-features` 构建通过。
+- 下一步：生产 SA 订阅（host 命令或 owner 登录）+ 端到端验证、业务数据保留策略、>16GB/不空闲的升级窗口兜底、TUI 发布。
+
 ## 本地 SQLite 免打扰维护（2026-12-12）
 
 - daemon 新增 `sqlite_maintenance`：每 10 分钟（首轮 60 秒后）扫描 data dir 下的 SQLite 文件；小库（≤64MB 或 ≤1024 页）立即转换 `auto_vacuum=INCREMENTAL`，大库（≤16GB）等文件与 WAL 静默 ≥10 分钟后在空闲窗口一次性转换；之后空闲页 ≥1MB 且占比 ≥5% 时按 256 页/1 秒预算做 `incremental_vacuum`，再 `wal_checkpoint(PASSIVE)` + `optimize`；所有步骤 250ms busy_timeout，忙则跳过，不加 UI、不阻塞。
