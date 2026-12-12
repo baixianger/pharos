@@ -492,6 +492,9 @@ impl BusinessScope {
 
 impl BusinessScope {
     /// PG human-only v8 increment. Full reviewer and Agent parity remains open.
+    pub async fn pg_resolve_membership(&self,principal:&str)->Result<String,BusinessError> {
+        match &self.inner {Scoped::Postgres{business,..}=>Ok(business.resolve_membership(principal).await?),_=>Err(BusinessError::MissingCapability)}
+    }
     pub async fn pg_change_human_member(&self,channel:&str,target_membership:&str,role:&str,enabled:bool,key:&str)->Result<(),BusinessError> {
         match &self.inner {Scoped::Postgres{business,..}=>Ok(business.change_human_member(channel,target_membership,role,enabled,key).await?),_=>Err(BusinessError::MissingCapability)}
     }

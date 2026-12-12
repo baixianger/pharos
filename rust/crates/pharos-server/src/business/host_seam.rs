@@ -316,6 +316,9 @@ impl HumanBusiness {
 }
 
 impl HumanBusiness {
+    pub(crate) async fn resolve_membership(&self, principal:&str)->Result<String,HumanBusinessError> {
+        Ok(self.tenant.resolve_human_membership(principal).await?)
+    }
     pub(crate) async fn change_human_member(&self, channel:&str, target_membership:&str, role:&str, enabled:bool, key:&str)->Result<(),HumanBusinessError> {
         self.tenant.change_human_channel_member(&self.actor,channel,target_membership,role,enabled,key).await?;Ok(())
     }

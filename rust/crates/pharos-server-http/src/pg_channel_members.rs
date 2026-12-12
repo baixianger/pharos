@@ -4,7 +4,7 @@ use axum::{
     extract::{Path, State},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{get, put},
 };
 use pharos_server::{
     TenantId,
@@ -64,8 +64,63 @@ pub async fn postgres_channel_members_router(
                 "/api/v1/tenants/{tenant}/channels/{channel}/members",
                 get(list),
             )
+            .route(
+                "/api/v1/tenants/{tenant}/channels/{channel}/members/{principal}",
+                put(add_member).delete(remove_member),
+            )
             .with_state(Arc::new(App { authority, ledger })),
     )
+}
+async fn add_member(
+    State(s): State<Arc<App>>,
+    Path((tenant, ch, principal)): Path<(String, String, String)>,
+    h: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let role = match body.get("role").and_then(|v| v.as_str()) {
+        Some(v @ ("member" | "reviewer")) => v,
+        _ => return error(StatusCode::BAD_REQUEST, "invalidRequest"),
+    };
+    change(s, tenant, ch, principal, h, role, true).await
+}
+async fn remove_member(
+    State(s): State<Arc<App>>,
+    Path((tenant, ch, principal)): Path<(String, String, String)>,
+    h: HeaderMap,
+) -> Response {
+    change(s, tenant, ch, principal, h, "member", false).await
+}
+async fn change(
+    s: Arc<App>,
+    tenant: String,
+    ch: String,
+    principal: String,
+    h: HeaderMap,
+    role: &str,
+    enabled: bool,
+) -> Response {
+    if principal.is_empty() || principal.len() > 256 || principal.chars().any(char::is_control) {
+        return error(StatusCode::BAD_REQUEST, "invalidRequest");
+    }
+    let scope = match scope(&s, &h, &tenant).await {
+        Ok(x) => x,
+        Err(e) => return e,
+    };
+    let membership = match scope.pg_resolve_membership(&principal).await {
+        Ok(v) => v,
+        Err(e) => return failure(e),
+    };
+    let key = format!("member:{principal}:{role}:{}", if enabled { "add" } else { "remove" });
+    if key.len() > 256 {
+        return error(StatusCode::BAD_REQUEST, "invalidRequest");
+    }
+    match scope
+        .pg_change_human_member(&ch, &membership, role, enabled, &key)
+        .await
+    {
+        Ok(()) => response(StatusCode::OK, json!({"ok":true})),
+        Err(e) => failure(e),
+    }
 }
 async fn list(
     State(s): State<Arc<App>>,

@@ -8,6 +8,11 @@ fn transition(role:&str,active:bool,enabled:bool)->Result<bool>{
 }
 
 impl CheckedTenant {
+ pub(in crate::business) async fn resolve_human_membership(&self,principal:&str)->Result<String> {
+  if !valid(principal){return Err(Error::Invalid)}
+  let row=self.db.query_one_raw(stmt("SELECT id FROM pharos_identity.member WHERE \"organizationId\"=$1 AND \"userId\"=$2 LIMIT 1",vec![self.org.clone().into(),principal.into()])).await.map_err(|_|Error::Unavailable)?;
+  row.ok_or(Error::Denied)?.try_get("","id").map_err(|_|Error::Unavailable)
+ }
  pub(in crate::business) async fn change_human_channel_member(&self,a:&Actor,ch:&str,target_id:&str,role:&str,enabled:bool,key:&str)->Result<()> {
   if !valid(ch)||!valid(target_id)||!valid(key)||!matches!(role,"member"|"reviewer"){return Err(Error::Invalid)}
   with_tx!(self,tx,{
