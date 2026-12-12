@@ -16,6 +16,7 @@ async-trait.workspace = true
 zeroize = "=1.9.1"
 libc = "0.2"
 pharos-server = { path = "../pharos-server", features = ["identity"] }
+pharos-chat.workspace = true
 pharos-server-http = { workspace = true, features = ["server-identity"] }
 pharos-api.workspace = true
 pharos-protocol.workspace = true

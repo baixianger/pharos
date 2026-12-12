@@ -172,15 +172,8 @@ pub fn maintain_tree(root: &Path, options: &Options) -> Vec<Report> {
     let mut reports = Vec::new();
     for path in find_databases(root) {
         match maintain_file(&path, options) {
-            Ok(report) => {
-                if report.converted || report.reclaimed_pages > 0 {
-                    tracing::info!(path = %report.path.display(), converted = report.converted, reclaimed_pages = report.reclaimed_pages, "sqlite maintenance");
-                }
-                reports.push(report);
-            }
-            Err(error) => {
-                tracing::debug!(path = %path.display(), %error, "sqlite maintenance skipped");
-            }
+            Ok(report) => reports.push(report),
+            Err(_) => {}
         }
     }
     reports

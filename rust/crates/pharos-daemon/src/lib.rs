@@ -25,7 +25,6 @@ pub const PENDING_QUESTIONS_FILE: &str = "pending-questions.json";
 pub mod auth;
 pub mod daemon;
 pub mod node_daemon;
-pub mod sqlite_maintenance;
 
 pub use auth::{AuthToken, require_bearer, with_bearer_auth};
 
@@ -304,7 +303,7 @@ pub async fn serve_with_token(
             loop {
                 let root = dir.clone();
                 let _ = tokio::task::spawn_blocking(move || {
-                    sqlite_maintenance::maintain_tree(&root, &sqlite_maintenance::Options::default())
+                    pharos_chat::sqlite_maintenance::maintain_tree(&root, &pharos_chat::sqlite_maintenance::Options::default())
                 }).await;
                 tokio::time::sleep(std::time::Duration::from_secs(600)).await;
             }

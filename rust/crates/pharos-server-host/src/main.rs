@@ -110,6 +110,26 @@ fn read_classifications(
 fn argument(args: &mut impl Iterator<Item = std::ffi::OsString>) -> std::ffi::OsString {
     args.next().unwrap_or_else(|| usage())
 }
+
+fn spawn_sqlite_maintenance(root: &std::path::Path) {
+    let mut roots = vec![root.to_path_buf()];
+    if let Ok(extra) = std::env::var("PHAROS_SQLITE_MAINTENANCE_DIRS") {
+        roots.extend(extra.split(':').filter(|v| !v.is_empty()).map(std::path::PathBuf::from));
+    }
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+        loop {
+            let roots = roots.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                for root in roots {
+                    let _ = pharos_chat::sqlite_maintenance::maintain_tree(&root, &pharos_chat::sqlite_maintenance::Options::default());
+                }
+            }).await;
+            tokio::time::sleep(std::time::Duration::from_secs(600)).await;
+        }
+    });
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
@@ -704,6 +724,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Some("serve" | "serve-local") => {
             let root = PathBuf::from(argument(&mut args));
+            spawn_sqlite_maintenance(&root);
             let web = PathBuf::from(argument(&mut args));
             let secret_file = PathBuf::from(argument(&mut args));
             let addr: SocketAddr = argument(&mut args).to_string_lossy().parse()?;

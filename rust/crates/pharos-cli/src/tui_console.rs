@@ -363,6 +363,19 @@ struct Client {
     pending: PathBuf,
 }
 impl Client {
+    /// Stable per-install TUI identifier for record-only client provenance.
+    fn client_instance(&self) -> Option<String> {
+        let path = self.pending.with_file_name("client-instance");
+        if let Ok(value) = std::fs::read_to_string(&path) {
+            let value = value.trim().to_owned();
+            if !value.is_empty() && value.len() <= 128 && !value.chars().any(char::is_control) {
+                return Some(value);
+            }
+        }
+        let value = uuid::Uuid::new_v4().to_string();
+        let _ = std::fs::write(&path, format!("{value}\n"));
+        Some(value)
+    }
     fn get(&self, segments: &[&str], query: Option<&[(&str, &str)]>) -> Result<Value, String> {
         let mut parts = vec!["api", "v1", "tenants", self.tenant.as_str()];
         if self.tenant.is_empty()
@@ -460,7 +473,11 @@ impl Client {
             .agent
             .post(url.as_str())
             .set("Origin", &self.origin.origin().ascii_serialization())
-            .set("Idempotency-Key", &key);
+            .set("Idempotency-Key", &key)
+            .set("X-Pharos-Client", "desktop");
+        if let Some(instance) = self.client_instance() {
+            request = request.set("X-Pharos-Client-Instance", &instance);
+        }
         request = if self.cookie.starts_with("Bearer ") {
             request.set("Authorization", &self.cookie)
         } else {

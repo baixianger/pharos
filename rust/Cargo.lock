@@ -5129,6 +5129,7 @@ dependencies = [
  "http-body",
  "libc",
  "pharos-api",
+ "pharos-chat",
  "pharos-protocol",
  "pharos-server",
  "pharos-server-http",

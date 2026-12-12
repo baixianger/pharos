@@ -114,21 +114,21 @@ fn run_sqlite_maintenance(args: Vec<String>) -> ExitCode {
         Ok(v) => v,
         Err(error) => { eprintln!("sqlite-maintenance: {error}"); return ExitCode::FAILURE; }
     };
-    let databases = pharos_daemon::sqlite_maintenance::find_databases(&root);
+    let databases = pharos_chat::sqlite_maintenance::find_databases(&root);
     if databases.is_empty() { println!("no SQLite databases under {}", root.display()); return ExitCode::SUCCESS; }
     for path in databases {
         if dry_run {
-            match pharos_daemon::sqlite_maintenance::stat_file(&path) {
+            match pharos_chat::sqlite_maintenance::stat_file(&path) {
                 Ok(s) => println!("{} auto_vacuum={} pages={} free={}", path.display(), s.auto_vacuum, s.page_count, s.freelist),
                 Err(error) => println!("{} unavailable: {error}", path.display()),
             }
         } else {
-            let options = pharos_daemon::sqlite_maintenance::Options {
+            let options = pharos_chat::sqlite_maintenance::Options {
                 idle_before_convert: std::time::Duration::ZERO,
                 convert_max: u64::MAX,
                 ..Default::default()
             };
-            match pharos_daemon::sqlite_maintenance::maintain_file(&path, &options) {
+            match pharos_chat::sqlite_maintenance::maintain_file(&path, &options) {
                 Ok(s) => println!("{} converted={} reclaimed_pages={} free={}{}", path.display(), s.converted, s.reclaimed_pages, s.freelist, s.skipped.map(|v| format!(" skipped={v}")).unwrap_or_default()),
                 Err(error) => println!("{} skipped: {error}", path.display()),
             }
