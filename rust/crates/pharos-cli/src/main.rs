@@ -145,6 +145,7 @@ fn run_data_retention(args: Vec<String>) -> ExitCode {
     let mut root: Option<std::path::PathBuf> = None;
     let mut session_days = 30i64;
     let mut outbox_days = 180i64;
+    let mut messages_days: Option<i64> = None;
     let mut iter = args.into_iter();
     while let Some(arg) = iter.next() {
         match arg.as_str() {
@@ -152,28 +153,31 @@ fn run_data_retention(args: Vec<String>) -> ExitCode {
             "--dry-run" => dry_run = true,
             "--session-days" => { session_days = iter.next().and_then(|v| v.parse().ok()).unwrap_or(0); if session_days < 1 { eprintln!("--session-days requires a positive number"); return ExitCode::from(2); } }
             "--outbox-days" => { outbox_days = iter.next().and_then(|v| v.parse().ok()).unwrap_or(0); if outbox_days < 1 { eprintln!("--outbox-days requires a positive number"); return ExitCode::from(2); } }
+            "--messages-days" => { let days = iter.next().and_then(|v| v.parse().ok()).unwrap_or(0); if days < 1 { eprintln!("--messages-days requires a positive number"); return ExitCode::from(2); } messages_days = Some(days); }
             other if root.is_none() => root = Some(std::path::PathBuf::from(other)),
-            _ => { eprintln!("usage: pharos data-retention [DATA_DIR] [--dry-run|--apply] [--session-days N] [--outbox-days N]"); return ExitCode::from(2); }
+            _ => { eprintln!("usage: pharos data-retention [DATA_DIR] [--dry-run|--apply] [--session-days N] [--outbox-days N] [--messages-days N]"); return ExitCode::from(2); }
         }
     }
     let root = match root.map(Ok).unwrap_or_else(pharos_daemon::default_data_dir) {
         Ok(v) => v,
         Err(error) => { eprintln!("data-retention: {error}"); return ExitCode::FAILURE; }
     };
-    let options = pharos_chat::retention::Options { session_days, outbox_days, dry_run };
+    let options = pharos_chat::retention::Options { session_days, outbox_days, messages_days, dry_run };
     let reports = pharos_chat::retention::retain_tree(&root, &options);
     let mut sessions = 0u64;
     let mut outbox = 0u64;
+    let mut messages = 0u64;
     for report in &reports {
         sessions += report.sessions;
         outbox += report.outbox;
+        messages += report.messages;
         if let Some(skipped) = &report.skipped {
             println!("{} skipped: {skipped}", report.path.display());
         } else if report.sessions > 0 || report.outbox > 0 {
-            println!("{} sessions={} outbox={}", report.path.display(), report.sessions, report.outbox);
+            println!("{} sessions={} outbox={} messages={}", report.path.display(), report.sessions, report.outbox, report.messages);
         }
     }
-    println!("retention {}: sessions={sessions} outbox={outbox}", if dry_run { "dry-run" } else { "applied" });
+    println!("retention {}: sessions={sessions} outbox={outbox} messages={messages}", if dry_run { "dry-run" } else { "applied" });
     ExitCode::SUCCESS
 }
 

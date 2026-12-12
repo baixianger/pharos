@@ -132,6 +132,11 @@ sudo docker compose --env-file /dev/null \
   - v6 schema/catalog/migration（cron source_kind + failed）已起草，legacy 迁移链到 v6，measured hash 已更新；**未迁移、未部署**。
 - 待做：usage 事件表（幂等/同事务）、cron slot 原子认领（webhooks v2 outbox）、routine 授权同事务、成员增删域、客户端来源设计修正；然后在测试服迁移 v6 + 验证，再上生产。
 
+## 保留策略收口（2026-12-12）
+
+- `retention` 增加 opt-in 消息清理：`pharos data-retention --messages-days N` 才删；默认不删。删除条件是 `ts` 超过 N 天、非 thread 根消息、非 reply 目标、自身不是 reply；先删 author 关联再删消息，同一事务。daemon 自动清理仍不含消息。
+- 本机实测 dry-run：sessions=0 outbox=0 messages=0。
+
 ## SQLite 安全收口 + 保留策略（2026-12-12）
 
 - review 的 must-fix 已修：janitor 只碰 allowlist 内的受管库、跳过备份/快照；检测 `chat_read_cursors`/`through_rowid` 的库不做 VACUUM；update 窗口的强制维护移到 Node 停服之后；TUI 实例 id 独占创建。
