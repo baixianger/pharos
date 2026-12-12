@@ -132,6 +132,13 @@ sudo docker compose --env-file /dev/null \
   - v6 schema/catalog/migration（cron source_kind + failed）已起草，legacy 迁移链到 v6，measured hash 已更新；**未迁移、未部署**。
 - 待做：usage 事件表（幂等/同事务）、cron slot 原子认领（webhooks v2 outbox）、routine 授权同事务、成员增删域、客户端来源设计修正；然后在测试服迁移 v6 + 验证，再上生产。
 
+## 客户端来源上线（2026-12-12）
+
+- 来源写路径完成：HTTP 读 `X-Pharos-Client` / `X-Pharos-Client-Instance` / `X-Pharos-Node-Id`，频道消息写 `message_origins`、直聊 run 写 `run_origins`（同一事务）；web 端在请求头里带 `web` + localStorage 实例 id。
+- 测试服实测：频道 web 头 → `web|inst-web-001|`；无头 → 不写；直聊 ios 头 → run 完成且 `ios|inst-ios-001|`。
+- 生产已迁移 superagent v7 并部署 `sha256:b12248b0…`（commit `e84ac8e1`）：manifest 7、来源表存在且为空、30 条消息保持、worker authenticated、/ready 与公网 200。
+- 新增 pitfall：`internal/pitfalls/2026-12-12_pg-measured-hash-stale.md`（改测量文件后必须重跑哈希脚本，否则 worker 认证 MissingCapability）。
+
 ## 客户端来源 v7（2026-12-12）
 
 - superagent v7 已实现并在测试服迁移验证：`run_origins`（FK 到 run）+ `message_origins`（无 FK，同事务写入；跨 schema FK 被测量规则禁止），manifest 7，catalog v7，`migrate-superagent-v7`，legacy 迁移链到 7。
