@@ -1,11 +1,26 @@
 -- Candidate fresh synthetic schema only. No migration/initializer/catalog/ACL proof.
 CREATE SCHEMA pharos_superagent;
-CREATE TABLE pharos_superagent.manifest(format_version integer NOT NULL CHECK(format_version=6),identity_nonce uuid NOT NULL,identity_database text NOT NULL,owner_role text NOT NULL,app_role text NOT NULL,PRIMARY KEY(format_version));
+CREATE TABLE pharos_superagent.manifest(format_version integer NOT NULL CHECK(format_version=7),identity_nonce uuid NOT NULL,identity_database text NOT NULL,owner_role text NOT NULL,app_role text NOT NULL,PRIMARY KEY(format_version));
 CREATE TABLE pharos_superagent.channel(tenant text NOT NULL,channel text NOT NULL,epoch bigint NOT NULL DEFAULT 0 CHECK(epoch>=0),active_run text,PRIMARY KEY(tenant,channel));
 CREATE TABLE pharos_superagent.subscription_head(tenant text NOT NULL,id text NOT NULL,lock_marker integer NOT NULL DEFAULT 0 CHECK(lock_marker=0),PRIMARY KEY(tenant,id));
 CREATE TABLE pharos_superagent.subscription(tenant text NOT NULL,id text NOT NULL,version bigint NOT NULL CHECK(version>0),config_revision text NOT NULL,model_config_digest text NOT NULL CHECK(model_config_digest ~ '^[0-9a-f]{64}$'),human_allow_members boolean NOT NULL,human_max_wait_seconds integer NOT NULL CHECK(human_max_wait_seconds BETWEEN 60 AND 604800),state text NOT NULL CHECK(state IN ('active','revoked')),max_steps integer NOT NULL,max_tools integer NOT NULL,budget_ms bigint NOT NULL,channel text NOT NULL,principal text NOT NULL,member text NOT NULL,agent text NOT NULL,model_ref text NOT NULL,PRIMARY KEY(tenant,id,version),FOREIGN KEY(tenant,id) REFERENCES pharos_superagent.subscription_head(tenant,id),FOREIGN KEY(tenant,channel) REFERENCES pharos_superagent.channel(tenant,channel));
 CREATE TABLE pharos_superagent.run(tenant text NOT NULL,id text NOT NULL,channel text NOT NULL,subscription_id text NOT NULL,subscription_version bigint NOT NULL CHECK(subscription_version>0),principal text NOT NULL,member text NOT NULL,agent text NOT NULL,model_ref text NOT NULL,config_revision text NOT NULL,model_config_digest text NOT NULL CHECK(model_config_digest ~ '^[0-9a-f]{64}$'),human_allow_members boolean NOT NULL,human_max_wait_seconds integer NOT NULL CHECK(human_max_wait_seconds BETWEEN 60 AND 604800),source_kind text NOT NULL CHECK(source_kind IN ('webhook','channel_main','direct','cron')),source_message_id text,direct_owner text,direct_member text,direct_consent jsonb,CHECK ((source_kind='webhook' AND source_message_id IS NULL AND direct_owner IS NULL AND direct_member IS NULL AND direct_consent IS NULL) OR (source_kind='channel_main' AND source_message_id IS NOT NULL AND direct_owner IS NULL AND direct_member IS NULL AND direct_consent IS NULL) OR (source_kind='direct' AND source_message_id IS NULL AND direct_owner IS NOT NULL AND direct_member IS NOT NULL AND direct_consent IS NOT NULL AND jsonb_typeof(direct_consent)='object') OR (source_kind='cron' AND source_message_id IS NULL AND direct_owner IS NULL AND direct_member IS NULL AND direct_consent IS NULL)),status text NOT NULL CHECK(status IN ('ready','running','modeling','waiting_human','expired','completed','unknown','failed')),max_steps integer NOT NULL CHECK(max_steps BETWEEN 1 AND 32),max_tools integer NOT NULL CHECK(max_tools BETWEEN 0 AND 64),steps integer NOT NULL DEFAULT 0 CHECK(steps>=0),tools integer NOT NULL DEFAULT 0 CHECK(tools>=0),budget_ms bigint NOT NULL CHECK(budget_ms BETWEEN 1 AND 3600000),created_at timestamptz NOT NULL DEFAULT clock_timestamp(),deadline_at timestamptz NOT NULL,PRIMARY KEY(tenant,id),UNIQUE(tenant,channel,id),FOREIGN KEY(tenant,channel) REFERENCES pharos_superagent.channel(tenant,channel),FOREIGN KEY(tenant,subscription_id,subscription_version) REFERENCES pharos_superagent.subscription(tenant,id,version));
 ALTER TABLE pharos_superagent.channel ADD CONSTRAINT active_run_fk FOREIGN KEY(tenant,channel,active_run) REFERENCES pharos_superagent.run(tenant,channel,id);
+CREATE TABLE pharos_superagent.run_origins (
+ tenant text NOT NULL, run text NOT NULL,
+ client_kind text NOT NULL CHECK(client_kind IN ('web','desktop','ios','android','node','unknown')),
+ client_instance text, node_id text,
+ created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+ PRIMARY KEY(tenant,run),
+ FOREIGN KEY(tenant,run) REFERENCES pharos_superagent.run(tenant,id)
+);
+CREATE TABLE pharos_superagent.message_origins (
+ tenant text NOT NULL, channel text NOT NULL, message_id text NOT NULL,
+ client_kind text NOT NULL CHECK(client_kind IN ('web','desktop','ios','android','node','unknown')),
+ client_instance text, node_id text,
+ created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+ PRIMARY KEY(tenant,channel,message_id)
+);
 CREATE TABLE pharos_superagent.inbox(tenant text NOT NULL,run text NOT NULL,body text NOT NULL,PRIMARY KEY(tenant,run),FOREIGN KEY(tenant,run) REFERENCES pharos_superagent.run(tenant,id));
 CREATE TABLE pharos_superagent.message(tenant text NOT NULL,run text NOT NULL,body text NOT NULL,PRIMARY KEY(tenant,run),FOREIGN KEY(tenant,run) REFERENCES pharos_superagent.run(tenant,id));
 CREATE TABLE pharos_superagent.delivery(tenant text NOT NULL,subscription text NOT NULL,version bigint NOT NULL,delivery text NOT NULL,digest text NOT NULL,event text NOT NULL,fingerprint text NOT NULL,run text NOT NULL,PRIMARY KEY(tenant,subscription,delivery),UNIQUE(tenant,subscription,version,digest),FOREIGN KEY(tenant,subscription,version) REFERENCES pharos_superagent.subscription(tenant,id,version),FOREIGN KEY(tenant,run) REFERENCES pharos_superagent.run(tenant,id));
