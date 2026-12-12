@@ -445,7 +445,7 @@ impl PgAgentTx<'_> {
         let discovered=self.tx.query_one_raw(stmt("SELECT r.source_kind,x.intent FROM pharos_superagent.run r LEFT JOIN pharos_superagent.run_source x ON (x.tenant,x.channel,x.run)=(r.tenant,r.channel,r.id) WHERE r.tenant=$1 AND r.channel=$2 AND r.id=$3",vec![proof.tenant.clone().into(),proof.channel.clone().into(),lease.run.clone().into()])).await.map_err(|_|Error::Unavailable)?.ok_or(Error::Conflict)?;
         let kind:String=discovered.try_get("","source_kind").map_err(|_|Error::Unavailable)?;let intent:Option<String>=discovered.try_get("","intent").map_err(|_|Error::Unavailable)?;
         let (scope,source)=match (kind.as_str(),intent) {
-            ("webhook",None)=>(self.authorize(proof,&proof.channel,&proof.model,proof.revision).await?,None),
+            ("webhook"|"cron",None)=>(self.authorize(proof,&proof.channel,&proof.model,proof.revision).await?,None),
             ("direct"|"channel_main",Some(id))=>{let (scope,source)=self.authorize_with_source(proof,&id).await?;(scope,Some(source))},
             _=>return Err(Error::Denied),
         };
@@ -465,7 +465,7 @@ impl PgAgentTx<'_> {
         Ok(LockedTool{name:row.try_get("","name").map_err(|_|Error::Unavailable)?,arguments:row.try_get("","arguments").map_err(|_|Error::Unavailable)?,operation:row.try_get("","operation_id").map_err(|_|Error::Unavailable)?,source_kind:row.try_get("","source_kind").map_err(|_|Error::Unavailable)?,source:row.try_get("","source_message_id").map_err(|_|Error::Unavailable)?,terminal,call_id:call_id.into()})
     }
     async fn check_fixed_tool_consent(&self,_scope:&PgAgentScope,_lease:&Epoch,record:&LockedTool,_call:&FixedCall<'_>)->Result<()> {
-        // Only checked webhook admission exists; direct/channel-main need their
+        // Only checked host admissions exist; direct/channel-main need their
         // own authenticated admission and current consent implementation.
         if !matches!(record.source_kind.as_str(),"webhook"|"cron") {return Err(Error::MissingCapability)}Ok(())
     }

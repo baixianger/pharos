@@ -27,7 +27,7 @@ fn task_row(row:&better_auth::seaorm::sea_orm::QueryResult)->Result<TaskRow> {
     Ok(TaskRow {thread_id:row.try_get("","thread_id").map_err(|_|Error::Unavailable)?,channel_id:row.try_get("","channel_id").map_err(|_|Error::Unavailable)?,objective:row.try_get("","objective").map_err(|_|Error::Unavailable)?,state,revision:row.try_get("","revision").map_err(|_|Error::Unavailable)?,result:row.try_get("","result").map_err(|_|Error::Unavailable)?,review_policy:row.try_get("","review_policy").map_err(|_|Error::Unavailable)?})
 }
 #[cfg(feature = "superagent")]
-fn superagent_status_name(status:&str)->Option<&'static str>{match status{"ready"=>Some("accepted"),"running"|"modeling"=>Some("running"),"waiting_human"=>Some("waiting"),"completed"=>Some("completed"),"expired"=>Some("failed"),"unknown"=>Some("uncertain"),_=>None}}
+fn superagent_status_name(status:&str)->Option<&'static str>{match status{"ready"=>Some("accepted"),"running"|"modeling"=>Some("running"),"waiting_human"=>Some("waiting"),"completed"=>Some("completed"),"expired"|"failed"=>Some("failed"),"unknown"=>Some("uncertain"),_=>None}}
 #[cfg(feature = "superagent")]
 fn superagent_direct_key(value:&str)->bool {!value.is_empty()&&value!="."&&value!=".."&&value.len()<=128&&value.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_'|b'.'|b'~'))}
 macro_rules! with_tx {

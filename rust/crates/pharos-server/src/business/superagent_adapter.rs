@@ -146,6 +146,15 @@ impl PgAgentTx<'_> {
                 // The stored payload is the authority, never caller content.
                 stored_cron_message=Some(claim.try_get::<String>("","payload").map_err(|_|Error::Unavailable)?);
             }
+            // A crash between admission and claim acknowledgement, or a
+            // subscription rotation, must not create a second run for the same
+            // host delivery. The delivery id is stable across subscriptions.
+            if source_kind=="cron" {
+                if let Some(prior)=self.tx.query_one_raw(stmt("SELECT run FROM pharos_superagent.delivery WHERE tenant=$1 AND delivery=$2 LIMIT 1",vec![scope.tenant.clone().into(),delivery.into()])).await.map_err(|_|Error::Unavailable)? {
+                    let run:String=prior.try_get("","run").map_err(|_|Error::Unavailable)?;
+                    return Ok(Admission{run,duplicate:true});
+                }
+            }
             let authority=&self.authority;
             let tx=&self.tx;
             tx.execute_raw(stmt("INSERT INTO pharos_superagent.channel(tenant,channel) VALUES($1,$2) ON CONFLICT DO NOTHING",vec![authority.tenant.tenant.clone().into(),channel.into()])).await.map_err(|_|Error::Unavailable)?;
