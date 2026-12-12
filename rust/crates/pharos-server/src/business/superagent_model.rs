@@ -106,11 +106,11 @@ impl PgAgentAuthority {
             Ok(Ok(Err(ModelFailure::Provider(_))))=>return Err(ModelTurnError::ProviderFailed),
             _=>return Err(ModelTurnError::ModelUnknown),
         };
-        self.apply_model_turn(proof,channel,model_ref,revision,lease,reserved,turn).await?;
+        self.apply_model_turn(proof,channel,model_ref,revision,lease,reserved,turn,usage.clone()).await?;
         Ok(usage)
     }
     // Private: only run_model_turn can supply the directly validated model turn.
-    async fn apply_model_turn(&self,proof:&PgAgentProof,channel:&str,model_ref:&str,revision:i64,lease:&Epoch,reserved:Reservation,turn:Turn)->Result<()> {
+    async fn apply_model_turn(&self,proof:&PgAgentProof,channel:&str,model_ref:&str,revision:i64,lease:&Epoch,reserved:Reservation,turn:Turn,usage:ModelUsage)->Result<()> {
         let mut tx=self.begin(proof).await?;
         let applied=async {
             let scope=tx.authorize(proof,channel,model_ref,revision).await?;
@@ -133,6 +133,11 @@ impl PgAgentAuthority {
             } else {
                 tx.tx.execute_raw(stmt("UPDATE pharos_superagent.run SET status='running',tools=$3 WHERE tenant=$1 AND id=$2 AND status='modeling'",vec![scope.tenant.into(),lease.run.clone().into(),total.into()])).await.map_err(|_|Error::Unavailable)?;
             }
+            // Usage is written in the same transaction as the accepted turn, so a
+            // crash cannot lose a billable call and a replay cannot double count.
+            let input=usage.input_tokens.and_then(|v|i64::try_from(v).ok()).unwrap_or(0);
+            let output=usage.output_tokens.and_then(|v|i64::try_from(v).ok()).unwrap_or(0);
+            tx.tx.execute_raw(stmt("INSERT INTO pharos_model_keys.usage(tenant_id,month,runs,turns,input_tokens,output_tokens) VALUES($1,(EXTRACT(YEAR FROM clock_timestamp())::int*12 + EXTRACT(MONTH FROM clock_timestamp())::int - 1),0,1,$2,$3) ON CONFLICT(tenant_id,month) DO UPDATE SET turns=pharos_model_keys.usage.turns+1, input_tokens=pharos_model_keys.usage.input_tokens+EXCLUDED.input_tokens, output_tokens=pharos_model_keys.usage.output_tokens+EXCLUDED.output_tokens",vec![reserved.scope.tenant.clone().into(),input.into(),output.into()])).await.map_err(|_|Error::Unavailable)?;
             Ok(())
         }.await;
         match applied {Ok(())=>tx.commit().await,Err(e)=>{tx.rollback().await?;Err(e)}}

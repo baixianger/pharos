@@ -5091,16 +5091,9 @@ pub(crate) async fn pg_worker_loop(
                 {
                     Ok(usage) => {
                         last_detail = None;
-                        if let Some(usage) = usage {
-                            let now = std::time::SystemTime::now()
-                                .duration_since(std::time::UNIX_EPOCH)
-                                .ok()
-                                .and_then(|d| i64::try_from(d.as_millis()).ok())
-                                .unwrap_or(0);
-                            let input = usage.input_tokens.and_then(|v| i64::try_from(v).ok()).unwrap_or(0);
-                            let output = usage.output_tokens.and_then(|v| i64::try_from(v).ok()).unwrap_or(0);
-                            let _ = model_keys.record_turn(&binding.tenant, now, input, output).await;
-                        }
+                        // Usage is recorded inside the turn-apply transaction; the
+                        // worker must not write it a second time.
+                        let _ = usage;
                         "idle"
                     }
                     Err(error) => {

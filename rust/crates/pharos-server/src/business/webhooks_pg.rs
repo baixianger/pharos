@@ -209,6 +209,7 @@ pub struct PgDueRoutine {
 pub enum RoutineError {
     Invalid,
     NotFound,
+    Denied,
     Unavailable,
 }
 pub struct RoutinePatch<'a> {
@@ -251,6 +252,14 @@ pub struct PgRoutines {
     db: DatabaseConnection,
     tenant: String,
 }
+async fn authorize_routine_owner(tx: &better_auth::seaorm::sea_orm::DatabaseTransaction, tenant: &str, channel: &str, actor: &str) -> Result<(), RoutineError> {
+    let row = tx.query_one_raw(stmt(
+        "SELECT 1 AS ok FROM pharos_business.channels c WHERE c.tenant_id=$1 AND c.channel_id=$2 AND NOT c.deleted AND (EXISTS(SELECT 1 FROM pharos_control.tenant_mappings t JOIN pharos_identity.member m ON m.\"organizationId\"=t.organization_id WHERE t.tenant_id=$1 AND m.\"userId\"=$3 AND EXISTS(SELECT 1 FROM unnest(string_to_array(m.role,',')) r WHERE btrim(r) IN ('owner','admin'))) OR EXISTS(SELECT 1 FROM pharos_business.channel_members m WHERE m.tenant_id=$1 AND m.channel_id=$2 AND m.principal_id=$3 AND m.active AND EXISTS(SELECT 1 FROM unnest(string_to_array(m.role,',')) r WHERE btrim(r)='owner')))",
+        vec![tenant.into(), channel.into(), actor.into()],
+    )).await.map_err(|_| RoutineError::Unavailable)?;
+    if row.is_none() { return Err(RoutineError::Denied); }
+    Ok(())
+}
 impl PgRoutines {
     pub async fn open(identity: &PgIdentityStore, tenant: &TenantId) -> Result<Self, RoutineError> {
         let db = checked_webhooks_database(identity).await.map_err(|_| RoutineError::Unavailable)?;
@@ -267,6 +276,7 @@ impl PgRoutines {
         instruction: &str,
         enabled: bool,
         created_by: &str,
+        actor: &str,
         now_ms: i64,
     ) -> Result<PgRoutineInfo, RoutineError> {
         if !id_ok(channel) || !id_ok(created_by) || now_ms <= 0 || !crate::webhooks_store::ROUTINE_TRIGGER_KINDS.contains(&trigger_kind) {
@@ -294,10 +304,13 @@ impl PgRoutines {
             (None, None)
         };
         let routine_id = format!("rtn_{}", uuid::Uuid::new_v4().simple());
-        self.db.execute_raw(stmt(
+        let tx = self.db.begin().await.map_err(|_| RoutineError::Unavailable)?;
+        authorize_routine_owner(&tx, &self.tenant, channel, actor).await?;
+        tx.execute_raw(stmt(
             "INSERT INTO pharos_webhooks.channel_routines(tenant_id,channel_id,routine_id,name,trigger_kind,trigger_ref,cron_expr,timezone,instruction,enabled,next_run_at_ms,last_run_at_ms,created_by,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,NULL,$12,$13)",
             vec![self.tenant.clone().into(), channel.into(), routine_id.clone().into(), name.clone().into(), trigger_kind.into(), trigger_ref.map(str::to_owned).into(), cron_expr.clone().into(), timezone.clone().into(), instruction.clone().into(), enabled.into(), next_run_at_ms.into(), created_by.into(), now_ms.into()],
         )).await.map_err(|_| RoutineError::Unavailable)?;
+        tx.commit().await.map_err(|_| RoutineError::Unavailable)?;
         Ok(PgRoutineInfo { routine_id, channel_id: channel.into(), name, trigger_kind: trigger_kind.into(), trigger_ref: trigger_ref.map(str::to_owned), cron_expr, timezone, instruction, enabled, next_run_at_ms, last_run_at_ms: None, created_by: created_by.into(), created_at: now_ms })
     }
     pub async fn list(&self, channel: &str) -> Result<Vec<PgRoutineInfo>, RoutineError> {
@@ -314,11 +327,12 @@ impl PgRoutines {
         rows.iter().map(routine_from_row).collect()
     }
     /// One transaction keeps schedule edits serialized against worker acknowledgements.
-    pub async fn update(&self, channel: &str, routine: &str, patch: RoutinePatch<'_>, now_ms: i64) -> Result<PgRoutineInfo, RoutineError> {
+    pub async fn update(&self, channel: &str, routine: &str, patch: RoutinePatch<'_>, actor: &str, now_ms: i64) -> Result<PgRoutineInfo, RoutineError> {
         if !id_ok(channel) || !id_ok(routine) || now_ms <= 0 {
             return Err(RoutineError::Invalid);
         }
         let tx = self.db.begin().await.map_err(|_| RoutineError::Unavailable)?;
+        authorize_routine_owner(&tx, &self.tenant, channel, actor).await?;
         let current = tx.query_one_raw(stmt(
             "SELECT routine_id,channel_id,name,trigger_kind,trigger_ref,cron_expr,timezone,instruction,enabled,next_run_at_ms,last_run_at_ms,created_by,created_at FROM pharos_webhooks.channel_routines WHERE tenant_id=$1 AND channel_id=$2 AND routine_id=$3 FOR UPDATE",
             vec![self.tenant.clone().into(), channel.into(), routine.into()],
@@ -375,17 +389,20 @@ impl PgRoutines {
         tx.commit().await.map_err(|_| RoutineError::Unavailable)?;
         Ok(info)
     }
-    pub async fn delete(&self, channel: &str, routine: &str) -> Result<(), RoutineError> {
+    pub async fn delete(&self, channel: &str, routine: &str, actor: &str) -> Result<(), RoutineError> {
         if !id_ok(channel) || !id_ok(routine) {
             return Err(RoutineError::Invalid);
         }
-        let changed = self.db.execute_raw(stmt(
+        let tx = self.db.begin().await.map_err(|_| RoutineError::Unavailable)?;
+        authorize_routine_owner(&tx, &self.tenant, channel, actor).await?;
+        let changed = tx.execute_raw(stmt(
             "DELETE FROM pharos_webhooks.channel_routines WHERE tenant_id=$1 AND channel_id=$2 AND routine_id=$3",
             vec![self.tenant.clone().into(), channel.into(), routine.into()],
         )).await.map_err(|_| RoutineError::Unavailable)?.rows_affected();
         if changed == 0 {
             return Err(RoutineError::NotFound);
         }
+        tx.commit().await.map_err(|_| RoutineError::Unavailable)?;
         Ok(())
     }
     /// Read due slots; the worker admits a run before acknowledging, so a failed
