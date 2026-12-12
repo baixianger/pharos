@@ -132,6 +132,13 @@ sudo docker compose --env-file /dev/null \
   - v6 schema/catalog/migration（cron source_kind + failed）已起草，legacy 迁移链到 v6，measured hash 已更新；**未迁移、未部署**。
 - 待做：usage 事件表（幂等/同事务）、cron slot 原子认领（webhooks v2 outbox）、routine 授权同事务、成员增删域、客户端来源设计修正；然后在测试服迁移 v6 + 验证，再上生产。
 
+## 收尾硬化第二轮（2026-12-12）
+
+- 第二轮 codex/agy review 的 must-fix 已修（分支 `f67e6ffe`）：fail_active 绑定 run/epoch；claims 增加 cancelled 并在 disable/delete/creator 失权时取消；routine 授权加 FOR SHARE 锁并统一 channel→routine→claims 锁序；mark_admitted 失败即停；cron admission 以 claim 里的 payload 为准；cron 工具授权；`failed` 投影；跨订阅 cron 去重。
+- 测试服当前跑的是上一版硬化镜像 `7abf3207`；最新修复需要重新构建/部署后再验证。
+- 仍待处理：usage 写失败回滚已接受回合（需账本/savepoint）、month 边界、claims 保留与死信可见性、webhooks manifest 单例、迁移 DDL 重复、时区规范化统一、移除未用 record_turn。
+- 生产仍 `aec07d35…`，未迁移 v6/webhooks v2。
+
 ## 切换后收尾（2026-12-12）
 
 - 差异补齐进度：① routines 权限已放开到频道成员，测试服实测 member 列表 200/创建 201/删除 200，webhooks 仍 403；② 用量已记录模型 token（一个 2 步回合：turns 23→25、input 3288、output 53）；③ superagent v6（cron `source_kind` + `failed` 状态）待做；④ 客户端来源元数据设计见 `internal/design/2026-12-12_client-origin-metadata.md`（web/desktop/mobile/Node 分阶段，只记旁路元数据、不进 agent 上下文、不进聊天展示）。
