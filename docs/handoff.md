@@ -132,6 +132,12 @@ sudo docker compose --env-file /dev/null \
   - v6 schema/catalog/migration（cron source_kind + failed）已起草，legacy 迁移链到 v6，measured hash 已更新；**未迁移、未部署**。
 - 待做：usage 事件表（幂等/同事务）、cron slot 原子认领（webhooks v2 outbox）、routine 授权同事务、成员增删域、客户端来源设计修正；然后在测试服迁移 v6 + 验证，再上生产。
 
+## 生产 SA 订阅验收（2026-12-12）
+
+- 用 owner 的真实网页会话（ego-browser，凭据来自 credential registry）调用 owner API 创建了生产订阅 `sa-95a65924…`（version 1, active, opencode-go）。
+- 直聊实测：带 `X-Pharos-Client: web` + 实例头发消息 → 202；run `535d177a…` completed，助手回复“Production Super Agent is live and operational.”；`run_origins` = `web|browser-prod-1|`；`usage_events` 1 条（input 1673/output 10），月度聚合 runs=1/turns=1。
+- 剩余：TUI/CLI 发布（Developer ID 证书与 App Store Connect key 都在 credential registry，可在本机签名/公证；需要版本号与发布确认）。
+
 ## 保留策略收口（2026-12-12）
 
 - `retention` 增加 opt-in 消息清理：`pharos data-retention --messages-days N` 才删；默认不删。删除条件是 `ts` 超过 N 天、非 thread 根消息、非 reply 目标、自身不是 reply；先删 author 关联再删消息，同一事务。daemon 自动清理仍不含消息。
