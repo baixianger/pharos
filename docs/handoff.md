@@ -132,6 +132,13 @@ sudo docker compose --env-file /dev/null \
   - v6 schema/catalog/migration（cron source_kind + failed）已起草，legacy 迁移链到 v6，measured hash 已更新；**未迁移、未部署**。
 - 待做：usage 事件表（幂等/同事务）、cron slot 原子认领（webhooks v2 outbox）、routine 授权同事务、成员增删域、客户端来源设计修正；然后在测试服迁移 v6 + 验证，再上生产。
 
+## TUI/CLI 2.0.28 发布（2026-12-12）
+
+- 源码 `10c10902`，版本 2.0.28（darwin-arm64）；Developer ID 签名 + Apple 公证 Accepted（id `5671ae5c…`）。
+- 包 sha256 `cb9f98c2…`；GitHub release `v2.0.28` 含 MANIFEST/NOTARIZATION/core 包与兼容名 `pharos-darwin-arm64.tar.gz`。
+- Homebrew tap `baixianger/homebrew-pharos` 已更新到 2.0.28；本机 shell 安装 `pharos update --check` 显示 2.0.27 → 2.0.28（未自动升级，需 owner 批准）。
+- 发布后 janitor/TUI 来源头/data-retention 在安装版生效；升级需 owner 执行 `pharos update`。
+
 ## 生产 SA 订阅验收（2026-12-12）
 
 - 用 owner 的真实网页会话（ego-browser，凭据来自 credential registry）调用 owner API 创建了生产订阅 `sa-95a65924…`（version 1, active, opencode-go）。
