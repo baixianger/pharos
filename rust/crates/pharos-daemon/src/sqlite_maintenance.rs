@@ -12,7 +12,11 @@ use std::time::{Duration, Instant};
 
 /// Files above this size keep AUTO_VACUUM=NONE: converting them needs a full
 /// rewrite, so they are left to an explicit maintenance window.
+/// Small databases are converted immediately; larger ones wait for an idle
+/// window so the one-time rewrite never competes with an active user.
 pub const DEFAULT_CONVERT_LIMIT: u64 = 64 * 1024 * 1024;
+pub const DEFAULT_CONVERT_MAX: u64 = 16 * 1024 * 1024 * 1024;
+pub const DEFAULT_IDLE_BEFORE_CONVERT: Duration = Duration::from_secs(600);
 pub const DEFAULT_FREE_THRESHOLD: u64 = 1024 * 1024;
 pub const DEFAULT_CHUNK_PAGES: i64 = 256;
 pub const DEFAULT_BUDGET: Duration = Duration::from_secs(1);
@@ -20,13 +24,22 @@ pub const DEFAULT_BUDGET: Duration = Duration::from_secs(1);
 #[derive(Clone, Debug)]
 pub struct Options {
     pub convert_limit: u64,
+    pub convert_max: u64,
+    pub idle_before_convert: Duration,
     pub free_threshold: u64,
     pub chunk_pages: i64,
     pub budget: Duration,
 }
 impl Default for Options {
     fn default() -> Self {
-        Self { convert_limit: DEFAULT_CONVERT_LIMIT, free_threshold: DEFAULT_FREE_THRESHOLD, chunk_pages: DEFAULT_CHUNK_PAGES, budget: DEFAULT_BUDGET }
+        Self {
+            convert_limit: DEFAULT_CONVERT_LIMIT,
+            convert_max: DEFAULT_CONVERT_MAX,
+            idle_before_convert: DEFAULT_IDLE_BEFORE_CONVERT,
+            free_threshold: DEFAULT_FREE_THRESHOLD,
+            chunk_pages: DEFAULT_CHUNK_PAGES,
+            budget: DEFAULT_BUDGET,
+        }
     }
 }
 #[derive(Clone, Debug, Default)]
@@ -83,6 +96,20 @@ pub fn stat_file(path: &Path) -> Result<Report, String> {
     Ok(Report { path: path.to_path_buf(), auto_vacuum: pragma("auto_vacuum"), page_size: pragma("page_size").max(1), page_count: pragma("page_count"), freelist: pragma("freelist_count"), ..Report::default() })
 }
 
+/// True when neither the database nor its WAL changed for `idle`.
+fn idle_for(path: &Path, idle: Duration) -> bool {
+    let now = std::time::SystemTime::now();
+    let quiet = |candidate: &Path| -> bool {
+        match std::fs::metadata(candidate).and_then(|m| m.modified()) {
+            Ok(modified) => now.duration_since(modified).map(|age| age >= idle).unwrap_or(false),
+            Err(_) => true,
+        }
+    };
+    let mut wal = path.as_os_str().to_os_string();
+    wal.push("-wal");
+    quiet(path) && quiet(Path::new(&wal))
+}
+
 pub fn maintain_file(path: &Path, options: &Options) -> Result<Report, String> {
     let mut report = Report { path: path.to_path_buf(), ..Report::default() };
     let len = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
@@ -95,8 +122,16 @@ pub fn maintain_file(path: &Path, options: &Options) -> Result<Report, String> {
     report.page_count = pragma("page_count");
     report.freelist = pragma("freelist_count");
     if report.auto_vacuum == 0 {
-        if len > options.convert_limit {
-            report.skipped = Some(format!("database is {len} bytes; conversion limit {}", options.convert_limit));
+        if len > options.convert_max {
+            report.skipped = Some(format!("database is {len} bytes; above automatic conversion ceiling {}", options.convert_max));
+            return Ok(report);
+        }
+        // New/tiny databases convert at once; larger ones wait until the file
+        // and its WAL have been quiet for a while, so the one-time rewrite does
+        // not race an active user. It is retried on the next janitor pass.
+        let small = len <= options.convert_limit || report.page_count <= 1024;
+        if !small && !idle_for(path, options.idle_before_convert) {
+            report.skipped = Some("recent activity; conversion deferred to an idle window".to_owned());
             return Ok(report);
         }
         let check: String = conn.query_row("PRAGMA quick_check", [], |r| r.get(0)).map_err(|e| e.to_string())?;

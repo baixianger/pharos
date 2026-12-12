@@ -121,7 +121,12 @@ fn run_sqlite_maintenance(args: Vec<String>) -> ExitCode {
                 Err(error) => println!("{} unavailable: {error}", path.display()),
             }
         } else {
-            match pharos_daemon::sqlite_maintenance::maintain_file(&path, &pharos_daemon::sqlite_maintenance::Options::default()) {
+            let options = pharos_daemon::sqlite_maintenance::Options {
+                idle_before_convert: std::time::Duration::ZERO,
+                convert_max: u64::MAX,
+                ..Default::default()
+            };
+            match pharos_daemon::sqlite_maintenance::maintain_file(&path, &options) {
                 Ok(s) => println!("{} converted={} reclaimed_pages={} free={}{}", path.display(), s.converted, s.reclaimed_pages, s.freelist, s.skipped.map(|v| format!(" skipped={v}")).unwrap_or_default()),
                 Err(error) => println!("{} skipped: {error}", path.display()),
             }

@@ -134,7 +134,7 @@ sudo docker compose --env-file /dev/null \
 
 ## 本地 SQLite 免打扰维护（2026-12-12）
 
-- daemon 新增 `sqlite_maintenance`：每 10 分钟（首轮 60 秒后）扫描 data dir 下的 SQLite 文件；小库（≤64MB、quick_check ok）一次性转换 `auto_vacuum=INCREMENTAL`，之后空闲页 ≥1MB 且占比 ≥5% 时按 256 页/1 秒预算做 `incremental_vacuum`，再 `wal_checkpoint(PASSIVE)` + `optimize`；所有步骤 250ms busy_timeout，忙则跳过，不加 UI、不阻塞。
+- daemon 新增 `sqlite_maintenance`：每 10 分钟（首轮 60 秒后）扫描 data dir 下的 SQLite 文件；小库（≤64MB 或 ≤1024 页）立即转换 `auto_vacuum=INCREMENTAL`，大库（≤16GB）等文件与 WAL 静默 ≥10 分钟后在空闲窗口一次性转换；之后空闲页 ≥1MB 且占比 ≥5% 时按 256 页/1 秒预算做 `incremental_vacuum`，再 `wal_checkpoint(PASSIVE)` + `optimize`；所有步骤 250ms busy_timeout，忙则跳过，不加 UI、不阻塞。
 - CLI 新增 `pharos sqlite-maintenance [DATA_DIR] [--dry-run]`，可查看/手动执行。
 - 本机 `~/Library/Application Support/Pharos` 下三个库已实际转换（auto_vacuum=2，free=0）：`Mesh/replica.sqlite3`、`DistributedMesh/v1/replica-v1.sqlite`、node 的 `operations.sqlite3`。
 - 说明：自动 janitor 需随下一次 CLI/TUI 构建/发布生效；大库（>64MB）不自动转换，留维护窗口。
