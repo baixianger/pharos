@@ -22,7 +22,7 @@ pub(crate) async fn validate_v8<C:ConnectionTrait>(db:&C,owner:&str,app:&str)->R
     if actual!=expected {return Err(Error::Unavailable)} Ok(())
 }
 fn matches_reference(actual:&Value)->bool { actual==&expected() }
-fn expected()->Value { serde_json::from_str(include_str!("catalog_v9-unmeasured.json")).expect("fixed unmeasured business v9 catalog JSON") }
+fn expected()->Value { serde_json::from_str(include_str!("catalog_v10-unmeasured.json")).expect("fixed unmeasured business v10 catalog JSON") }
 const CATALOG:&str=r#"
 WITH business_safety AS (WITH args AS (SELECT $1::text AS owner_role, $2::text AS app_role),
 roles AS (SELECT o.oid AS owner_oid, a.oid AS app_oid, a.rolsuper OR a.rolcreaterole OR a.rolcreatedb OR a.rolreplication OR a.rolbypassrls AS elevated

@@ -2,7 +2,7 @@
 CREATE SCHEMA pharos_business;
 REVOKE ALL ON SCHEMA pharos_business FROM PUBLIC;
 CREATE TABLE pharos_business.manifest (
- singleton boolean PRIMARY KEY DEFAULT true CHECK(singleton), format_version integer NOT NULL CHECK(format_version=9),
+ singleton boolean PRIMARY KEY DEFAULT true CHECK(singleton), format_version integer NOT NULL CHECK(format_version=10),
  identity_nonce uuid NOT NULL, identity_database text NOT NULL, owner_role text NOT NULL, app_role text NOT NULL,
  CHECK(owner_role<>app_role)
 );
@@ -35,6 +35,8 @@ CREATE TABLE pharos_business.tasks (
 CREATE TABLE pharos_business.messages (
  tenant_id text COLLATE "C" NOT NULL, channel_id text COLLATE "C" NOT NULL, message_id text COLLATE "C" NOT NULL,
  thread_id text COLLATE "C", body text NOT NULL, reply_id text COLLATE "C", author_principal text NOT NULL, author_membership text NOT NULL, author_kind text NOT NULL CHECK(author_kind IN ('human','agent')), author_actor_id text NOT NULL, author_session_ref text, created_at timestamptz NOT NULL DEFAULT clock_timestamp(), CHECK(author_kind='agent' OR (author_kind='human' AND author_actor_id=author_principal)), commit_cursor bigint NOT NULL CHECK(commit_cursor>0),
+ client_kind text, client_instance text, node_id text,
+ CONSTRAINT messages_origin_check CHECK ((client_kind IS NULL OR client_kind IN ('web','desktop','ios','android','node','unknown')) AND (client_instance IS NULL OR char_length(client_instance) BETWEEN 1 AND 128) AND (node_id IS NULL OR char_length(node_id) BETWEEN 1 AND 256)),
  lock_marker integer NOT NULL DEFAULT 0 CHECK(lock_marker=0),
  PRIMARY KEY(tenant_id,channel_id,message_id), UNIQUE(tenant_id,channel_id,commit_cursor), FOREIGN KEY(tenant_id,channel_id) REFERENCES pharos_business.channels(tenant_id,channel_id),
  FOREIGN KEY(tenant_id,channel_id,thread_id) REFERENCES pharos_business.threads(tenant_id,channel_id,thread_id),
