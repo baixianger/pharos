@@ -290,6 +290,23 @@ fn execute(args: &[String]) -> Result<Value, String> {
     let (mut lease, mut service) = match plan.take().map(Ok).unwrap_or_else(|| preflight(&state)) {
         Ok(plan) => plan, Err(reason) => return Ok(json!({"status":"deferred","reason":reason})),
     };
+    // The Node is offline: this is the natural window for a one-time rewrite of
+    // databases too large for the idle janitor (>16GB or never idle).
+    #[cfg(feature = "daemon")]
+    if lease.is_some() {
+        if let Ok(root) = pharos_daemon::default_data_dir() {
+            progress("Maintaining local SQLite databases…");
+            let options = pharos_chat::sqlite_maintenance::Options {
+                idle_before_convert: Duration::ZERO,
+                convert_max: u64::MAX,
+                ..Default::default()
+            };
+            let reports = pharos_chat::sqlite_maintenance::maintain_tree(&root, &options);
+            let converted = reports.iter().filter(|r| r.converted).count();
+            let reclaimed: i64 = reports.iter().map(|r| r.reclaimed_pages).sum();
+            progress(&format!("SQLite maintenance: {converted} converted, {reclaimed} pages reclaimed"));
+        }
+    }
     // An offline installation can update without opening an unverified data
     // directory. Its service helper prepares the store on the next startup.
     // Resolve ownership, paths and script bytes before stopping any service.
