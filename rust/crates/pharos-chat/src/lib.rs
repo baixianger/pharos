@@ -32,6 +32,7 @@ mod reply;
 mod service;
 mod store;
 pub mod sqlite_maintenance;
+pub mod retention;
 pub use chat_service::ChatService;
 pub use model::{
     ChannelSummary, ChatMessage, ChatReceiptState, ChatReplyRef, ConversationRef,

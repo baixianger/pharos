@@ -362,19 +362,34 @@ struct Client {
     agent: ureq::Agent,
     pending: PathBuf,
 }
+fn read_instance(path: &std::path::Path) -> Option<String> {
+    let value = std::fs::read_to_string(path).ok()?.trim().to_owned();
+    if value.is_empty() || value.len() > 128 || value.chars().any(char::is_control) { return None }
+    Some(value)
+}
+
 impl Client {
     /// Stable per-install TUI identifier for record-only client provenance.
+    /// Creation is exclusive: concurrent senders agree on the first writer.
     fn client_instance(&self) -> Option<String> {
         let path = self.pending.with_file_name("client-instance");
-        if let Ok(value) = std::fs::read_to_string(&path) {
-            let value = value.trim().to_owned();
-            if !value.is_empty() && value.len() <= 128 && !value.chars().any(char::is_control) {
-                return Some(value);
-            }
-        }
+        if let Some(value) = read_instance(&path) { return Some(value) }
         let value = uuid::Uuid::new_v4().to_string();
-        let _ = std::fs::write(&path, format!("{value}\n"));
-        Some(value)
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        match options.open(&path) {
+            Ok(mut file) => {
+                use std::io::Write;
+                if file.write_all(format!("{value}\n").as_bytes()).is_ok() { read_instance(&path) } else { None }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => read_instance(&path),
+            Err(_) => None,
+        }
     }
     fn get(&self, segments: &[&str], query: Option<&[(&str, &str)]>) -> Result<Value, String> {
         let mut parts = vec!["api", "v1", "tenants", self.tenant.as_str()];

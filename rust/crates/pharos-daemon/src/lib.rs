@@ -303,7 +303,12 @@ pub async fn serve_with_token(
             loop {
                 let root = dir.clone();
                 let _ = tokio::task::spawn_blocking(move || {
-                    pharos_chat::sqlite_maintenance::maintain_tree(&root, &pharos_chat::sqlite_maintenance::Options::default())
+                    pharos_chat::sqlite_maintenance::maintain_tree(&root, &pharos_chat::sqlite_maintenance::Options::default());
+                    for report in pharos_chat::retention::retain_tree(&root, &pharos_chat::retention::Options::default()) {
+                        if report.sessions > 0 || report.outbox > 0 {
+                            tracing::info!(path = %report.path.display(), sessions = report.sessions, outbox = report.outbox, "local retention");
+                        }
+                    }
                 }).await;
                 tokio::time::sleep(std::time::Duration::from_secs(600)).await;
             }

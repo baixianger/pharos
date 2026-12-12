@@ -64,6 +64,20 @@ pub fn is_sqlite_file(path: &Path) -> bool {
     file.read_exact(&mut header).is_ok() && &header == b"SQLite format 3\0"
 }
 
+const MANAGED_NAMES: &[&str] = &["replica.sqlite3","goals.sqlite3","catalog.sqlite3","collaboration.sqlite3","identity.sqlite3","chat.db","hosted.sqlite3","tenant.sqlite3","operations.sqlite3"];
+/// Only the product's known live stores are candidates. Backups, snapshots and
+/// unrelated SQLite files are never rewritten.
+fn managed_database(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|v| v.to_str()) else { return false };
+    if !MANAGED_NAMES.contains(&name) { return false }
+    let Some(parent) = path.parent() else { return false };
+    for component in parent.components() {
+        let value = component.as_os_str().to_string_lossy().to_ascii_lowercase();
+        if value.contains("backup") || value.contains("archive") || value.contains("snapshot") || value.contains("copy") || value == "tmp" { return false }
+    }
+    true
+}
+
 /// Recursively find SQLite databases under `root` (bounded depth, no symlinks).
 pub fn find_databases(root: &Path) -> Vec<PathBuf> {
     fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
@@ -78,7 +92,7 @@ pub fn find_databases(root: &Path) -> Vec<PathBuf> {
             } else if meta.is_file() {
                 let name = path.file_name().and_then(|v| v.to_str()).unwrap_or("");
                 if name.ends_with("-wal") || name.ends_with("-shm") || name.ends_with("-journal") { continue }
-                if is_sqlite_file(&path) { out.push(path) }
+                if managed_database(&path) && is_sqlite_file(&path) { out.push(path) }
             }
         }
     }
@@ -96,13 +110,30 @@ pub fn stat_file(path: &Path) -> Result<Report, String> {
     Ok(Report { path: path.to_path_buf(), auto_vacuum: pragma("auto_vacuum"), page_size: pragma("page_size").max(1), page_count: pragma("page_count"), freelist: pragma("freelist_count"), ..Report::default() })
 }
 
+/// Stores that persist implicit rowids in cursors cannot be rewritten by
+/// VACUUM (SQLite may renumber them).
+fn rowid_cursor_store(conn: &Connection) -> bool {
+    let exists: i64 = conn.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='chat_read_cursors')", [], |row| row.get(0)).unwrap_or(0);
+    if exists != 0 { return true }
+    let Ok(mut statement) = conn.prepare("SELECT name FROM sqlite_master WHERE type='table'") else { return false };
+    let Ok(rows) = statement.query_map([], |row| row.get::<_, String>(0)) else { return false };
+    for table in rows.flatten() {
+        if table == "sqlite_sequence" { continue }
+        let Ok(mut info) = conn.prepare(&format!("PRAGMA table_info(\"{}\")", table.replace('"', "\""))) else { continue };
+        let Ok(columns) = info.query_map([], |row| row.get::<_, String>(1)) else { continue };
+        if columns.flatten().any(|name| name == "through_rowid") { return true }
+    }
+    false
+}
+
 /// True when neither the database nor its WAL changed for `idle`.
 fn idle_for(path: &Path, idle: Duration) -> bool {
     let now = std::time::SystemTime::now();
     let quiet = |candidate: &Path| -> bool {
         match std::fs::metadata(candidate).and_then(|m| m.modified()) {
             Ok(modified) => now.duration_since(modified).map(|age| age >= idle).unwrap_or(false),
-            Err(_) => true,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+            Err(_) => false,
         }
     };
     let mut wal = path.as_os_str().to_os_string();
@@ -122,6 +153,10 @@ pub fn maintain_file(path: &Path, options: &Options) -> Result<Report, String> {
     report.page_count = pragma("page_count");
     report.freelist = pragma("freelist_count");
     if report.auto_vacuum == 0 {
+        if rowid_cursor_store(&conn) {
+            report.skipped = Some("rowid cursor store; VACUUM could invalidate read cursors".to_owned());
+            return Ok(report);
+        }
         if len > options.convert_max {
             report.skipped = Some(format!("database is {len} bytes; above automatic conversion ceiling {}", options.convert_max));
             return Ok(report);
