@@ -71,7 +71,11 @@ mod tenant_provision;
 pub(crate) mod generic_human_catalog;
 pub mod collaboration_migration;
 mod superagent_migration;
-pub use superagent_migration::{migrate_v3_to_v4 as migrate_superagent_v3_offline_raw, migrate_v4_to_v5 as migrate_superagent_v4_offline_raw};
+pub use superagent_migration::{migrate_v3_to_v4 as migrate_superagent_v3_offline_raw, migrate_v4_to_v5 as migrate_superagent_v4_offline_raw, migrate_v5_to_v6 as migrate_superagent_v5_offline_raw};
+/// Public wrapper so the raw store error type stays private.
+pub async fn migrate_superagent_v5_offline(checked:&crate::identity::PgIdentityStore,migration_url:&str)->Result<(),BusinessError>{
+    migrate_superagent_v5_offline_raw(checked,migration_url).await.map_err(|e|match e {store::Error::Invalid=>BusinessError::Invalid,store::Error::Denied=>BusinessError::Denied,store::Error::Conflict=>BusinessError::Conflict,store::Error::UnknownCommit=>BusinessError::UnknownCommit,store::Error::MissingCapability=>BusinessError::MissingCapability,store::Error::Unavailable=>BusinessError::Unavailable})
+}
 /// Public wrapper so the raw store error type stays private.
 pub async fn migrate_superagent_v4_offline(checked:&crate::identity::PgIdentityStore,migration_url:&str)->Result<(),BusinessError>{
     migrate_superagent_v4_offline_raw(checked,migration_url).await.map_err(|e|match e {store::Error::Invalid=>BusinessError::Invalid,store::Error::Denied=>BusinessError::Denied,store::Error::Conflict=>BusinessError::Conflict,store::Error::UnknownCommit=>BusinessError::UnknownCommit,store::Error::MissingCapability=>BusinessError::MissingCapability,store::Error::Unavailable=>BusinessError::Unavailable})

@@ -66,8 +66,28 @@ async fn scope(s: &App, h: &HeaderMap, raw: &str) -> Result<(BusinessScope, Tena
         Err(e) => Err(failure(e)),
     }
 }
-/// Routines follow the SQLite surface: any active channel member may manage
-/// them. Tenant admins keep access even if their membership row is not present.
+/// Routine mutations require a channel owner or tenant admin: a member must
+/// not be able to schedule agent actions that run with the owner's authority.
+async fn owner_scope(s: &App, h: &HeaderMap, raw: &str, channel: &str) -> Result<(BusinessScope, TenantId), Response> {
+    if !crate::human_client::human_headers(h) {
+        return Err(error(StatusCode::UNAUTHORIZED, "unauthorized"));
+    }
+    let proof = s.authority.authenticate(h).await.map_err(|st| if st == StatusCode::BAD_REQUEST { error(StatusCode::BAD_REQUEST, "invalidRequest") } else { error(StatusCode::SERVICE_UNAVAILABLE, "unavailable") })?.ok_or_else(|| error(StatusCode::UNAUTHORIZED, "unauthorized"))?;
+    let principal = proof.principal().to_owned();
+    let tenant = TenantId::parse(raw).map_err(|_| error(StatusCode::FORBIDDEN, "forbidden"))?;
+    let scope = s.ledger.bind_postgres(&tenant, proof).await.map_err(|e| match e { BusinessError::Denied => error(StatusCode::FORBIDDEN, "forbidden"), other => failure(other) })?;
+    match scope.pg_is_tenant_admin().await {
+        Ok(true) => return Ok((scope, tenant)),
+        Ok(false) => {}
+        Err(e) => return Err(failure(e)),
+    }
+    match scope.pg_channel_members(channel).await {
+        Ok(members) if members.iter().any(|m| m.principal_id == principal && m.role.split(',').any(|r| r.trim() == "owner")) => Ok((scope, tenant)),
+        Ok(_) => Err(error(StatusCode::FORBIDDEN, "forbidden")),
+        Err(e) => Err(failure(e)),
+    }
+}
+/// Listing stays available to any active channel member.
 async fn member_scope(s: &App, h: &HeaderMap, raw: &str, channel: &str) -> Result<(BusinessScope, TenantId), Response> {
     if !crate::human_client::human_headers(h) {
         return Err(error(StatusCode::UNAUTHORIZED, "unauthorized"));
@@ -308,7 +328,7 @@ async fn create_routine(State(s): State<Arc<App>>, Path((tenant, channel)): Path
     if !json_content(&h) { return error(StatusCode::BAD_REQUEST, "invalidRequest"); }
     let bytes = match to_bytes(b, 16_384).await { Ok(v) => v, Err(_) => return error(StatusCode::BAD_REQUEST, "invalidRequest") };
     let body: CreateRoutineBody = match serde_json::from_slice(&bytes) { Ok(v) => v, Err(_) => return error(StatusCode::BAD_REQUEST, "invalidRequest") };
-    let (_, tenant_id) = match member_scope(&s, &h, &tenant, &channel).await { Ok(v) => v, Err(e) => return e };
+    let (_, tenant_id) = match owner_scope(&s, &h, &tenant, &channel).await { Ok(v) => v, Err(e) => return e };
     let store = match routines_store(&s, &tenant_id).await { Ok(v) => v, Err(e) => return e };
     let created_by = match s.authority.authenticate(&h).await { Ok(Some(p)) => p.principal().to_owned(), _ => return error(StatusCode::UNAUTHORIZED, "unauthorized") };
     match store.create(&channel, &body.name, &body.trigger_kind, body.trigger_ref.as_deref(), body.cron_expr.as_deref(), body.timezone.as_deref(), &body.instruction, body.enabled.unwrap_or(true), &created_by, now_ms()).await {
@@ -321,7 +341,7 @@ async fn update_routine(State(s): State<Arc<App>>, Path((tenant, channel, routin
     if !json_content(&h) { return error(StatusCode::BAD_REQUEST, "invalidRequest"); }
     let bytes = match to_bytes(b, 16_384).await { Ok(v) => v, Err(_) => return error(StatusCode::BAD_REQUEST, "invalidRequest") };
     let body: UpdateRoutineBody = match serde_json::from_slice(&bytes) { Ok(v) => v, Err(_) => return error(StatusCode::BAD_REQUEST, "invalidRequest") };
-    let (_, tenant_id) = match member_scope(&s, &h, &tenant, &channel).await { Ok(v) => v, Err(e) => return e };
+    let (_, tenant_id) = match owner_scope(&s, &h, &tenant, &channel).await { Ok(v) => v, Err(e) => return e };
     let store = match routines_store(&s, &tenant_id).await { Ok(v) => v, Err(e) => return e };
     let patch = pharos_server::business::webhooks_pg::RoutinePatch {
         name: body.name.as_deref(),
@@ -338,7 +358,7 @@ async fn update_routine(State(s): State<Arc<App>>, Path((tenant, channel, routin
 }
 async fn delete_routine(State(s): State<Arc<App>>, Path((tenant, channel, routine)): Path<(String, String, String)>, h: HeaderMap) -> Response {
     if !crate::human_client::origin(&h, &s.origins) { return error(StatusCode::FORBIDDEN, "forbidden"); }
-    let (_, tenant_id) = match member_scope(&s, &h, &tenant, &channel).await { Ok(v) => v, Err(e) => return e };
+    let (_, tenant_id) = match owner_scope(&s, &h, &tenant, &channel).await { Ok(v) => v, Err(e) => return e };
     let store = match routines_store(&s, &tenant_id).await { Ok(v) => v, Err(e) => return e };
     match store.delete(&channel, &routine).await {
         Ok(()) => response(StatusCode::OK, json!({"routineId":routine,"deleted":true})),

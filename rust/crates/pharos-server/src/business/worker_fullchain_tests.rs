@@ -206,7 +206,7 @@ async fn run(lose:bool,agent_dispatch:bool){
  let agent_result:Result<_,()>=async {
  let agent=authority.authenticate(&bearer,&channel).await.map_err(|_|())?;
  authority.issue_subscription(&actor,SubscriptionVersion{id:"fixture-sub",version:1,channel:&channel,principal:&actor.principal,member:&actor.membership,agent:&agent_id,model:"fixture-model",revision:1,human_allow_members:false,human_max_wait_seconds:86400,model_config_digest:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",steps:3,tools:1,budget_ms:60000}).await.map_err(|_|())?;
- let digest="a".repeat(64);let wake=Wake{subscription:"fixture-sub",version:1,config_revision:"1",delivery:"fixture-delivery",digest:&digest,event:"issues",message:"synthetic wake",max_steps:3,max_tools:1,budget_ms:60000};
+ let digest="a".repeat(64);let wake=Wake{subscription:"fixture-sub",version:1,config_revision:"1",delivery:"fixture-delivery",digest:&digest,event:"issues",message:"synthetic wake",source_kind:"webhook",max_steps:3,max_tools:1,budget_ms:60000};
  let admitted=authority.begin(&agent).await.map_err(|_|())?.wake(&agent,&channel,"fixture-model",1,wake).await.map_err(|_|())?;
  let lease=authority.begin(&agent).await.map_err(|_|())?.acquire_run(&agent,&channel,"fixture-model",1,&admitted.run).await.map_err(|_|())?;
  let supervisor=super::store::superagent_model::ModelSupervisor::new();
@@ -307,7 +307,7 @@ async fn run(lose:bool,agent_dispatch:bool){
   db.execute_raw(Statement::from_sql_and_values(DbBackend::Postgres,"INSERT INTO pharos_agents.bindings(tenant_id,agent_id,channel_id,model_ref,config_revision) VALUES($1,$2,$3,'fixture-model',1)",vec![tenant.clone().into(),agent_id.clone().into(),channel_b.clone().into()])).await.map_err(|_|())?;
   let proof_b=authority.authenticate(bearer,&channel_b).await.map_err(|_|())?;
   authority.issue_subscription(&actor,SubscriptionVersion{id:"revoke-sub",version:1,channel:&channel_b,principal:&actor.principal,member:&actor.membership,agent:agent_id,model:"fixture-model",revision:1,human_allow_members:false,human_max_wait_seconds:86400,model_config_digest:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",steps:3,tools:1,budget_ms:60000}).await.map_err(|_|())?;
-  let revoke_digest="c".repeat(64);let wake=Wake{subscription:"revoke-sub",version:1,config_revision:"1",delivery:"revoke-delivery",digest:&revoke_digest,event:"issues",message:"revoke wake",max_steps:3,max_tools:1,budget_ms:60000};
+  let revoke_digest="c".repeat(64);let wake=Wake{subscription:"revoke-sub",version:1,config_revision:"1",delivery:"revoke-delivery",digest:&revoke_digest,event:"issues",message:"revoke wake",source_kind:"webhook",max_steps:3,max_tools:1,budget_ms:60000};
   let revoked_run=authority.begin(&proof_b).await.map_err(|_|())?.wake(&proof_b,&channel_b,"fixture-model",1,wake).await.map_err(|_|())?;
   let revoked_lease=authority.begin(&proof_b).await.map_err(|_|())?.acquire_run(&proof_b,&channel_b,"fixture-model",1,&revoked_run.run).await.map_err(|_|())?;
   let (started_tx,started_rx)=tokio::sync::oneshot::channel();let (release_tx,release_rx)=std::sync::mpsc::channel();let revoke_calls=Arc::new(AtomicUsize::new(0));
@@ -325,7 +325,7 @@ async fn run(lose:bool,agent_dispatch:bool){
   let proof_c=authority.authenticate(bearer,&channel_c).await.map_err(|_|())?;
   let config=|version,digest:&'static str|SubscriptionVersion{id:"rotation-sub",version,channel:&channel_c,principal:&actor.principal,member:&actor.membership,agent:agent_id,model:"fixture-model",revision:1,human_allow_members:false,human_max_wait_seconds:86400,model_config_digest:digest,steps:3,tools:1,budget_ms:60000};
   authority.issue_subscription(&actor,config(1,"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")).await.map_err(|_|())?;
-  let rotation_digest="d".repeat(64);let wake=Wake{subscription:"rotation-sub",version:1,config_revision:"1",delivery:"rotation-delivery",digest:&rotation_digest,event:"issues",message:"rotation wake",max_steps:3,max_tools:1,budget_ms:60000};
+  let rotation_digest="d".repeat(64);let wake=Wake{subscription:"rotation-sub",version:1,config_revision:"1",delivery:"rotation-delivery",digest:&rotation_digest,event:"issues",message:"rotation wake",source_kind:"webhook",max_steps:3,max_tools:1,budget_ms:60000};
   let rotation=authority.begin(&proof_c).await.map_err(|_|())?.wake(&proof_c,&channel_c,"fixture-model",1,wake).await.map_err(|_|())?;
   let rotation_lease=authority.begin(&proof_c).await.map_err(|_|())?.acquire_run(&proof_c,&channel_c,"fixture-model",1,&rotation.run).await.map_err(|_|())?;
   let (started_tx,started_rx)=tokio::sync::oneshot::channel();let (release_tx,release_rx)=std::sync::mpsc::channel();let rotation_calls=Arc::new(AtomicUsize::new(0));
@@ -337,7 +337,7 @@ async fn run(lose:bool,agent_dispatch:bool){
   if row.try_get::<String>("","status").map_err(|_|())?!="modeling"||row.try_get::<Option<String>>("","active_run").map_err(|_|())?.as_deref()!=Some(rotation.run.as_str())||row.try_get::<i64>("","applied").map_err(|_|())?!=0{return Err(())}
   // A real blocking ModelPort returns only after the DB deadline has elapsed.
   // Its late result must never be applied or release the newly acquired run.
-  let late_digest="b".repeat(64);let wake=Wake{subscription:"fixture-sub",version:1,config_revision:"1",delivery:"late-delivery",digest:&late_digest,event:"issues",message:"late wake",max_steps:3,max_tools:1,budget_ms:60000};
+  let late_digest="b".repeat(64);let wake=Wake{subscription:"fixture-sub",version:1,config_revision:"1",delivery:"late-delivery",digest:&late_digest,event:"issues",message:"late wake",source_kind:"webhook",max_steps:3,max_tools:1,budget_ms:60000};
   let late=authority.begin(agent).await.map_err(|_|())?.wake(agent,&channel,"fixture-model",1,wake).await.map_err(|_|())?;
   db.execute_raw(Statement::from_sql_and_values(DbBackend::Postgres,"UPDATE pharos_superagent.run SET deadline_at=clock_timestamp()+interval '1 second' WHERE tenant=$1 AND id=$2",vec![tenant.clone().into(),late.run.clone().into()])).await.map_err(|_|())?;
   let late_lease=authority.begin(agent).await.map_err(|_|())?.acquire_run(agent,&channel,"fixture-model",1,&late.run).await.map_err(|_|())?;

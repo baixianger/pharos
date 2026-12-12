@@ -69,7 +69,7 @@ impl pharos_server_http::pg_webhooks_manage::DeliveryWake for PgWebhookWake {
             return Err(());
         }
         let (run, _duplicate) = service
-            .wake_webhook(delivery, digest, event, message)
+            .wake_event(delivery, digest, event, message, "webhook")
             .await
             .map_err(|_| ())?;
         Ok(Some(run))

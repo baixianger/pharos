@@ -467,7 +467,7 @@ impl PgAgentTx<'_> {
     async fn check_fixed_tool_consent(&self,_scope:&PgAgentScope,_lease:&Epoch,record:&LockedTool,_call:&FixedCall<'_>)->Result<()> {
         // Only checked webhook admission exists; direct/channel-main need their
         // own authenticated admission and current consent implementation.
-        if record.source_kind!="webhook" {return Err(Error::MissingCapability)}Ok(())
+        if !matches!(record.source_kind.as_str(),"webhook"|"cron") {return Err(Error::MissingCapability)}Ok(())
     }
     pub(super) async fn checked_agent_session(&self,scope:&PgAgentScope,proof:&PgAgentProof)->Result<Option<String>> {
         if !self.validated || !std::sync::Arc::ptr_eq(&self.authority.binding,&proof.binding) || (scope.tenant.as_str(),scope.channel.as_str(),scope.principal.as_str(),scope.member.as_str(),scope.agent.as_str(),scope.model.as_str(),scope.revision)!=(proof.tenant.as_str(),proof.channel.as_str(),proof.principal.as_str(),proof.member.as_str(),proof.agent.as_str(),proof.model.as_str(),proof.revision) {return Err(Error::Denied)}

@@ -1414,7 +1414,7 @@
    ],
    null,
    null,
-   "(format_version = 5)"
+   "(format_version = 6)"
   ],
   [
    "manifest",
@@ -1815,7 +1815,7 @@
    ],
    null,
    null,
-   "(((source_kind = 'webhook'::text) AND (source_message_id IS NULL) AND (direct_owner IS NULL) AND (direct_member IS NULL) AND (direct_consent IS NULL)) OR ((source_kind = 'channel_main'::text) AND (source_message_id IS NOT NULL) AND (direct_owner IS NULL) AND (direct_member IS NULL) AND (direct_consent IS NULL)) OR ((source_kind = 'direct'::text) AND (source_message_id IS NULL) AND (direct_owner IS NOT NULL) AND (direct_member IS NOT NULL) AND (direct_consent IS NOT NULL) AND (jsonb_typeof(direct_consent) = 'object'::text)))"
+   "(((source_kind = 'webhook'::text) AND (source_message_id IS NULL) AND (direct_owner IS NULL) AND (direct_member IS NULL) AND (direct_consent IS NULL)) OR ((source_kind = 'channel_main'::text) AND (source_message_id IS NOT NULL) AND (direct_owner IS NULL) AND (direct_member IS NULL) AND (direct_consent IS NULL)) OR ((source_kind = 'direct'::text) AND (source_message_id IS NULL) AND (direct_owner IS NOT NULL) AND (direct_member IS NOT NULL) AND (direct_consent IS NOT NULL) AND (jsonb_typeof(direct_consent) = 'object'::text)) OR ((source_kind = 'cron'::text) AND (source_message_id IS NULL) AND (direct_owner IS NULL) AND (direct_member IS NULL) AND (direct_consent IS NULL)))"
   ],
   [
    "run",
@@ -1882,7 +1882,7 @@
    ],
    null,
    null,
-   "(source_kind = ANY (ARRAY['webhook'::text, 'channel_main'::text, 'direct'::text]))"
+   "(source_kind = ANY (ARRAY['webhook'::text, 'channel_main'::text, 'direct'::text, 'cron'::text]))"
   ],
   [
    "run",
@@ -1893,7 +1893,7 @@
    ],
    null,
    null,
-   "(status = ANY (ARRAY['ready'::text, 'running'::text, 'modeling'::text, 'waiting_human'::text, 'expired'::text, 'completed'::text, 'unknown'::text]))"
+   "(status = ANY (ARRAY['ready'::text, 'running'::text, 'modeling'::text, 'waiting_human'::text, 'expired'::text, 'completed'::text, 'unknown'::text, 'failed'::text]))"
   ],
   [
    "run",

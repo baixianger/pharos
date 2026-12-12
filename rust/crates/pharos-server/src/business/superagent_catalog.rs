@@ -21,9 +21,9 @@ pub(crate) async fn validate_manifest<C:ConnectionTrait>(db:&C,owner:&str,app:&s
     let actual_db:String=r.try_get("","identity_database").map_err(|_|Error::Unavailable)?;
     let actual_owner:String=r.try_get("","owner_role").map_err(|_|Error::Unavailable)?;
     let actual_app:String=r.try_get("","app_role").map_err(|_|Error::Unavailable)?;
-    if version!=5||(actual_db.as_str(),actual_owner.as_str(),actual_app.as_str(),actual_nonce.as_str())!=(database,owner,app,nonce){return Err(Error::Unavailable)}Ok(())
+    if version!=6||(actual_db.as_str(),actual_owner.as_str(),actual_app.as_str(),actual_nonce.as_str())!=(database,owner,app,nonce){return Err(Error::Unavailable)}Ok(())
 }
-fn expected()->Value { serde_json::from_str(include_str!("superagent_catalog_v5.json")).expect("fixed superagent v3 catalog JSON") }
+fn expected()->Value { serde_json::from_str(include_str!("superagent_catalog_v6.json")).expect("fixed superagent v3 catalog JSON") }
 const CATALOG:&str=r#"
 WITH business_safety AS (WITH args AS (SELECT $1::text AS owner_role, $2::text AS app_role),
 roles AS (SELECT o.oid AS owner_oid, a.oid AS app_oid, a.rolsuper OR a.rolcreaterole OR a.rolcreatedb OR a.rolreplication OR a.rolbypassrls AS elevated

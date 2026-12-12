@@ -4929,7 +4929,7 @@ pub(crate) async fn pg_wake_due_routines(
         .to_string();
         let digest = hex::encode(Sha256::digest(payload.as_bytes()));
         let delivery = format!("routine:{}:{}", routine.routine_id, entry.scheduled_slot_ms);
-        if service.wake_webhook(&delivery, &digest, "cron", &payload).await.is_ok() {
+        if service.wake_event(&delivery, &digest, "cron", &payload, "cron").await.is_ok() {
             let _ = routines.acknowledge(&entry, now).await;
         }
     }
@@ -5104,6 +5104,13 @@ pub(crate) async fn pg_worker_loop(
                         "idle"
                     }
                     Err(error) => {
+                        // A provider failure/timeout is a terminal model error:
+                        // fail the run and release the channel when no external
+                        // effect is unresolved. Other errors stay fenced for the
+                        // deadline/expiry path.
+                        if matches!(error, pharos_server::business::PgSuperAgentError::ModelUnknown) {
+                            let _ = service.fail_active().await;
+                        }
                         // The error enum carries no secret; log only when it
                         // changes so a wedged run does not spam every tick.
                         let detail = format!("run tick failed: {error:?}");

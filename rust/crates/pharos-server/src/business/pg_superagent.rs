@@ -198,17 +198,19 @@ impl PgSuperAgentService {
     /// latest active subscription of this exact binding. The Host never names
     /// the subscription; discovery and admission share one locked transaction.
     /// The digest is the SHA-256 of the exact delivered body bytes.
-    pub async fn wake_webhook(
+    pub async fn wake_event(
         &self,
         delivery: &str,
         digest: &str,
         event: &str,
         message: &str,
+        source_kind: &str,
     ) -> Result<(String, bool), PgSuperAgentError> {
         let plain = |value: &str| {
             !value.is_empty() && value.len() <= 256 && !value.chars().any(char::is_control)
         };
-        if !plain(delivery)
+        if !matches!(source_kind, "webhook" | "cron")
+            || !plain(delivery)
             || !plain(event)
             || message.is_empty()
             || message.len() > 16384
@@ -232,6 +234,7 @@ impl PgSuperAgentService {
                 digest,
                 event,
                 message,
+                source_kind,
             )
             .await?;
         Ok((admission.run, admission.duplicate))
@@ -244,6 +247,16 @@ impl PgSuperAgentService {
             .begin(&self.proof)
             .await?
             .expire_overdue_active(&self.proof, &self.channel, &self.model, self.revision)
+            .await?)
+    }
+    /// Terminate the active run as `failed` when a model turn failed without an
+    /// unresolved external effect. Returns true when the fence was released.
+    pub async fn fail_active(&self) -> Result<bool, PgSuperAgentError> {
+        Ok(self
+            .authority
+            .begin(&self.proof)
+            .await?
+            .fail_active(&self.proof, &self.channel, &self.model, self.revision)
             .await?)
     }
     /// Expire ready runs whose deadline passed. This uses the agent proof and

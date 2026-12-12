@@ -2,7 +2,7 @@
 use super::*;
 #[derive(Debug,PartialEq,Eq)] pub(in crate::business) struct Admission {pub run:String,pub duplicate:bool}
 #[derive(Debug,PartialEq,Eq)] pub(in crate::business) struct Epoch {pub run:String,pub epoch:i64}
-pub(in crate::business) struct Wake<'a> {pub subscription:&'a str,pub version:i64,pub config_revision:&'a str,pub delivery:&'a str,pub digest:&'a str,pub event:&'a str,pub message:&'a str,pub max_steps:i32,pub max_tools:i32,pub budget_ms:i64}
+pub(in crate::business) struct Wake<'a> {pub subscription:&'a str,pub version:i64,pub config_revision:&'a str,pub delivery:&'a str,pub digest:&'a str,pub event:&'a str,pub message:&'a str,pub source_kind:&'a str,pub max_steps:i32,pub max_tools:i32,pub budget_ms:i64}
 struct CheckedAuthority {tenant:String,channel:String,principal:String,member:String,agent:String,model_ref:String,revision:String}
 struct Kernel<'a> {tx:&'a DatabaseTransaction,authority:CheckedAuthority}
 fn valid_field(s:&str,max:usize)->bool {!s.is_empty()&&s.len()<=max&&!s.chars().any(char::is_control)}
@@ -10,10 +10,10 @@ impl Kernel<'_> {
     /// Private transaction kernel: never wire to a request until the missing
     /// authority fence is checked inside this same transaction.
     async fn admit(&self,w:Wake<'_>)->Result<Admission> {
-        if w.version<=0||!valid_field(w.config_revision,256)||!valid_field(w.subscription,256)||!valid_field(w.delivery,256)||w.digest.len()!=64||!w.digest.bytes().all(|b|b.is_ascii_hexdigit() && !b.is_ascii_uppercase())||!valid_field(w.event,256)||w.message.is_empty()||w.message.len()>16384||!(1..=32).contains(&w.max_steps)||!(0..=64).contains(&w.max_tools)||!(1..=3_600_000).contains(&w.budget_ms) { return Err(Error::Invalid) }
+        if w.version<=0||!matches!(w.source_kind,"webhook"|"cron")||!valid_field(w.config_revision,256)||!valid_field(w.subscription,256)||!valid_field(w.delivery,256)||w.digest.len()!=64||!w.digest.bytes().all(|b|b.is_ascii_hexdigit() && !b.is_ascii_uppercase())||!valid_field(w.event,256)||w.message.is_empty()||w.message.len()>16384||!(1..=32).contains(&w.max_steps)||!(0..=64).contains(&w.max_tools)||!(1..=3_600_000).contains(&w.budget_ms) { return Err(Error::Invalid) }
         let a=&self.authority;
         let mut hash=Sha256::new();hash.update(b"pharos-pg-wake-v1\0");
-        for item in [&a.tenant[..],&a.channel,&a.principal,&a.member,&a.agent,&a.model_ref,w.subscription,w.config_revision,w.digest,w.event,w.message] {hash.update((item.len() as u64).to_be_bytes());hash.update(item.as_bytes());}
+        for item in [&a.tenant[..],&a.channel,&a.principal,&a.member,&a.agent,&a.model_ref,w.subscription,w.config_revision,w.digest,w.event,w.message,w.source_kind] {hash.update((item.len() as u64).to_be_bytes());hash.update(item.as_bytes());}
         for n in [w.version,w.max_steps as i64,w.max_tools as i64,w.budget_ms] {hash.update(n.to_be_bytes());} let fingerprint=format!("{:x}",hash.finalize());
         let tx=self.tx;
         // Lock channel as the per-subscription admission serialization domain.
@@ -36,7 +36,7 @@ impl Kernel<'_> {
         if let Some(row)=tx.query_one_raw(stmt("SELECT run,fingerprint FROM pharos_superagent.delivery WHERE tenant=$1 AND subscription=$2 AND version=$3 AND digest=$4",vec![a.tenant.clone().into(),w.subscription.into(),w.version.into(),w.digest.into()])).await.map_err(|_|Error::Unavailable)? {let fp:String=row.try_get("","fingerprint").map_err(|_|Error::Unavailable)?;if fp!=fingerprint{return Err(Error::Conflict)} return Ok(Admission{run:row.try_get("","run").map_err(|_|Error::Unavailable)?,duplicate:true})}
         let rig_user=crate::superagent::rig_adapter::user_message(w.message).map_err(|_|Error::Invalid)?;
         let run=uuid::Uuid::new_v4().to_string();
-        tx.execute_raw(stmt("INSERT INTO pharos_superagent.run(tenant,id,channel,subscription_id,subscription_version,principal,member,agent,model_ref,config_revision,model_config_digest,human_allow_members,human_max_wait_seconds,source_kind,status,max_steps,max_tools,budget_ms,deadline_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'webhook','ready',$14,$15,$16,clock_timestamp()+($16 * interval '1 millisecond'))",vec![a.tenant.clone().into(),run.clone().into(),a.channel.clone().into(),w.subscription.into(),w.version.into(),a.principal.clone().into(),a.member.clone().into(),a.agent.clone().into(),a.model_ref.clone().into(),a.revision.clone().into(),model_digest.into(),allow_members.into(),max_wait.into(),w.max_steps.into(),w.max_tools.into(),w.budget_ms.into()])).await.map_err(|_|Error::Unavailable)?;
+        tx.execute_raw(stmt("INSERT INTO pharos_superagent.run(tenant,id,channel,subscription_id,subscription_version,principal,member,agent,model_ref,config_revision,model_config_digest,human_allow_members,human_max_wait_seconds,source_kind,status,max_steps,max_tools,budget_ms,deadline_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$17,'ready',$14,$15,$16,clock_timestamp()+($16 * interval '1 millisecond'))",vec![a.tenant.clone().into(),run.clone().into(),a.channel.clone().into(),w.subscription.into(),w.version.into(),a.principal.clone().into(),a.member.clone().into(),a.agent.clone().into(),a.model_ref.clone().into(),a.revision.clone().into(),model_digest.into(),allow_members.into(),max_wait.into(),w.max_steps.into(),w.max_tools.into(),w.budget_ms.into(),w.source_kind.into()])).await.map_err(|_|Error::Unavailable)?;
         tx.execute_raw(stmt("INSERT INTO pharos_superagent.inbox(tenant,run,body) VALUES($1,$2,$3)",vec![a.tenant.clone().into(),run.clone().into(),w.message.into()])).await.map_err(|_|Error::Unavailable)?;
         tx.execute_raw(stmt("INSERT INTO pharos_superagent.message(tenant,run,body) VALUES($1,$2,$3)",vec![a.tenant.clone().into(),run.clone().into(),rig_user.into()])).await.map_err(|_|Error::Unavailable)?;
         tx.execute_raw(stmt("INSERT INTO pharos_superagent.delivery(tenant,subscription,version,delivery,digest,event,fingerprint,run) VALUES($1,$2,$3,$4,$5,$6,$7,$8)",vec![a.tenant.clone().into(),w.subscription.into(),w.version.into(),w.delivery.into(),w.digest.into(),w.event.into(),fingerprint.into(),run.clone().into()])).await.map_err(|_|Error::Unavailable)?;
@@ -78,6 +78,25 @@ impl Kernel<'_> {
         if released!=1{return Err(Error::Conflict)}
         Ok(true)
     }
+    /// A model turn failed without any external effect: terminate the run as
+    /// `failed` and release the channel. A dispatched/unknown tool keeps the
+    /// fence for reconciliation instead of claiming a terminal outcome.
+    async fn fail_active(&self)->Result<bool> {
+        let a=&self.authority;let tx=self.tx;
+        let channel=tx.query_one_raw(stmt("SELECT active_run,epoch FROM pharos_superagent.channel WHERE tenant=$1 AND channel=$2 FOR UPDATE",vec![a.tenant.clone().into(),a.channel.clone().into()])).await.map_err(|_|Error::Unavailable)?.ok_or(Error::Unavailable)?;
+        let Some(run):Option<String>=channel.try_get("","active_run").map_err(|_|Error::Unavailable)? else {return Ok(false)};
+        let epoch:i64=channel.try_get("","epoch").map_err(|_|Error::Unavailable)?;
+        let row=tx.query_one_raw(stmt("SELECT status FROM pharos_superagent.run WHERE tenant=$1 AND channel=$2 AND id=$3 AND principal=$4 AND member=$5 AND agent=$6 AND model_ref=$7 AND config_revision=$8 FOR UPDATE",vec![a.tenant.clone().into(),a.channel.clone().into(),run.clone().into(),a.principal.clone().into(),a.member.clone().into(),a.agent.clone().into(),a.model_ref.clone().into(),a.revision.clone().into()])).await.map_err(|_|Error::Unavailable)?.ok_or(Error::Conflict)?;
+        let status:String=row.try_get("","status").map_err(|_|Error::Unavailable)?;
+        if !matches!(status.as_str(),"running"|"modeling") {return Ok(false)}
+        let effect=tx.query_one_raw(stmt("SELECT 1 AS ok FROM pharos_superagent.model_tools WHERE tenant=$1 AND run=$2 AND state IN ('unknown','dispatched') LIMIT 1",vec![a.tenant.clone().into(),run.clone().into()])).await.map_err(|_|Error::Unavailable)?;
+        if effect.is_some(){return Ok(false)}
+        let changed=tx.execute_raw(stmt("UPDATE pharos_superagent.run SET status='failed' WHERE tenant=$1 AND channel=$2 AND id=$3 AND status IN ('running','modeling')",vec![a.tenant.clone().into(),a.channel.clone().into(),run.clone().into()])).await.map_err(|_|Error::Unavailable)?.rows_affected();
+        if changed!=1{return Err(Error::Conflict)}
+        let released=tx.execute_raw(stmt("UPDATE pharos_superagent.channel SET active_run=NULL,epoch=epoch+1 WHERE tenant=$1 AND channel=$2 AND active_run=$3 AND epoch=$4",vec![a.tenant.clone().into(),a.channel.clone().into(),run.clone().into(),epoch.into()])).await.map_err(|_|Error::Unavailable)?.rows_affected();
+        if released!=1{return Err(Error::Conflict)}
+        Ok(true)
+    }
     async fn ready(&self,limit:u32)->Result<Vec<String>> {
         if !(1..=100).contains(&limit){return Err(Error::Invalid)} let a=&self.authority;
         let rows=self.tx.query_all_raw(stmt("SELECT id FROM pharos_superagent.run WHERE tenant=$1 AND channel=$2 AND principal=$3 AND member=$4 AND agent=$5 AND model_ref=$6 AND config_revision=$7 AND status='ready' AND deadline_at>clock_timestamp() ORDER BY created_at,id LIMIT $8",vec![a.tenant.clone().into(),a.channel.clone().into(),a.principal.clone().into(),a.member.clone().into(),a.agent.clone().into(),a.model_ref.clone().into(),a.revision.clone().into(),(limit as i64).into()])).await.map_err(|_|Error::Unavailable)?;
@@ -110,7 +129,7 @@ impl PgAgentTx<'_> {
     /// The channel's latest active subscription for this exact agent binding is
     /// resolved under the same locks the admission kernel takes, then the same
     /// bounded `admit` runs. A delivery therefore has exactly one durable run.
-    pub(in crate::business) async fn wake_delivery(mut self,proof:&PgAgentProof,channel:&str,model:&str,revision:i64,delivery:&str,digest:&str,event:&str,message:&str)->Result<Admission> {
+    pub(in crate::business) async fn wake_delivery(mut self,proof:&PgAgentProof,channel:&str,model:&str,revision:i64,delivery:&str,digest:&str,event:&str,message:&str,source_kind:&str)->Result<Admission> {
         let result=async {
             let scope=self.authorize(proof,channel,model,revision).await?;
             let authority=&self.authority;
@@ -124,7 +143,7 @@ impl PgAgentTx<'_> {
             let max_steps:i32=row.try_get("","max_steps").map_err(|_|Error::Unavailable)?;
             let max_tools:i32=row.try_get("","max_tools").map_err(|_|Error::Unavailable)?;
             let budget_ms:i64=row.try_get("","budget_ms").map_err(|_|Error::Unavailable)?;
-            self.kernel(scope).admit(Wake{subscription:&subscription,version,config_revision:&config_revision,delivery,digest,event,message,max_steps,max_tools,budget_ms}).await
+            self.kernel(scope).admit(Wake{subscription:&subscription,version,config_revision:&config_revision,delivery,digest,event,message,source_kind,max_steps,max_tools,budget_ms}).await
         }.await;
         match result {Ok(v)=>{self.commit().await?;Ok(v)},Err(e)=>{self.rollback().await?;Err(e)}}
     }
@@ -138,6 +157,10 @@ impl PgAgentTx<'_> {
     }
     pub(in crate::business) async fn expire_runs(mut self,proof:&PgAgentProof,channel:&str,model:&str,revision:i64)->Result<u64> {
         let result=async {let scope=self.authorize(proof,channel,model,revision).await?;self.kernel(scope).expire_ready().await}.await;
+        match result {Ok(v)=>{self.commit().await?;Ok(v)},Err(e)=>{self.rollback().await?;Err(e)}}
+    }
+    pub(in crate::business) async fn fail_active(mut self,proof:&PgAgentProof,channel:&str,model:&str,revision:i64)->Result<bool> {
+        let result=async {let scope=self.authorize(proof,channel,model,revision).await?;self.kernel(scope).fail_active().await}.await;
         match result {Ok(v)=>{self.commit().await?;Ok(v)},Err(e)=>{self.rollback().await?;Err(e)}}
     }
     pub(in crate::business) async fn expire_overdue_active(mut self,proof:&PgAgentProof,channel:&str,model:&str,revision:i64)->Result<bool> {
@@ -225,6 +248,24 @@ impl PgAgentTx<'_> {
             let active=self.tx.query_one_raw(stmt("SELECT 1 AS ok FROM pharos_superagent.channel c JOIN pharos_superagent.run r ON (r.tenant,r.channel,r.id)=(c.tenant,c.channel,c.active_run) WHERE c.tenant=$1 AND c.channel=$2 AND c.active_run=$3 AND c.epoch=$4 AND r.status='running' AND r.principal=$5 AND r.member=$6 AND r.agent=$7 AND r.model_ref=$8 AND r.config_revision=$9 FOR UPDATE OF c,r",vec![scope.tenant.clone().into(),channel.into(),lease.run.clone().into(),lease.epoch.into(),scope.principal.clone().into(),scope.member.clone().into(),scope.agent.clone().into(),model.into(),revision.to_string().into()])).await.map_err(|_|Error::Unavailable)?;if active.is_none(){return Err(Error::Conflict)}
             // Evaluate only after FOR UPDATE has acquired both run/channel locks.
             let live=self.tx.query_one_raw(stmt("SELECT deadline_at>clock_timestamp() AS live FROM pharos_superagent.run WHERE tenant=$1 AND channel=$2 AND id=$3",vec![scope.tenant.clone().into(),channel.into(),lease.run.clone().into()])).await.map_err(|_|Error::Unavailable)?.ok_or(Error::Conflict)?.try_get::<bool>("","live").map_err(|_|Error::Unavailable)?;
+            // A dispatched task is an external effect: only an owner-issued
+            // direct consent naming this thread, or a channel-main message
+            // authored by an active channel owner, may trigger it. Webhook and
+            // cron sources have no owner consent here and are denied.
+            let source_kind:String=self.tx.query_one_raw(stmt("SELECT source_kind FROM pharos_superagent.run WHERE tenant=$1 AND channel=$2 AND id=$3",vec![scope.tenant.clone().into(),channel.into(),lease.run.clone().into()])).await.map_err(|_|Error::Unavailable)?.ok_or(Error::Conflict)?.try_get("","source_kind").map_err(|_|Error::Unavailable)?;
+            let subscription=self.tx.query_one_raw(stmt("SELECT 1 AS ok FROM pharos_superagent.run r JOIN pharos_superagent.subscription s ON (s.tenant,s.id,s.version)=(r.tenant,r.subscription_id,r.subscription_version) WHERE r.tenant=$1 AND r.id=$2 AND s.state='active' AND s.channel=r.channel AND s.principal=r.principal AND s.member=r.member AND s.agent=r.agent AND s.model_ref=r.model_ref AND s.config_revision=r.config_revision AND s.model_config_digest=r.model_config_digest AND s.human_allow_members=r.human_allow_members AND s.human_max_wait_seconds=r.human_max_wait_seconds FOR SHARE OF s",vec![scope.tenant.clone().into(),lease.run.clone().into()])).await.map_err(|_|Error::Unavailable)?;
+            if subscription.is_none(){return Err(Error::Denied)}
+            match source_kind.as_str() {
+                "direct" => {
+                    let consent=self.tx.query_one_raw(stmt("SELECT 1 AS ok FROM pharos_superagent.run r JOIN pharos_superagent.run_source x ON (x.tenant,x.channel,x.run)=(r.tenant,r.channel,r.id) JOIN pharos_superagent.source_intent i ON (i.tenant,i.channel,i.id)=(x.tenant,x.channel,x.intent) JOIN pharos_superagent.source_consent c ON (c.tenant,c.channel,c.id,c.version)=(i.tenant,i.channel,i.consent_id,i.consent_version) WHERE r.tenant=$1 AND r.channel=$2 AND r.id=$3 AND r.source_kind='direct' AND i.kind='direct' AND i.agent=r.agent AND c.agent=r.agent AND c.owner_principal=r.direct_owner AND c.owner_member=r.direct_member AND NOT c.revoked AND c.expires_at>clock_timestamp() AND 'dispatch_task'=ANY(c.actions) AND ($4=ANY(c.thread_ids) OR EXISTS(SELECT 1 FROM pharos_superagent.run_thread t WHERE t.tenant=r.tenant AND t.channel=r.channel AND t.run=r.id AND t.thread=$4)) FOR SHARE OF c",vec![scope.tenant.clone().into(),channel.into(),lease.run.clone().into(),d.thread.into()])).await.map_err(|_|Error::Unavailable)?;
+                    if consent.is_none(){return Err(Error::Denied)}
+                }
+                "channel_main" => {
+                    let owner=self.tx.query_one_raw(stmt("SELECT 1 AS ok FROM pharos_superagent.run r JOIN pharos_superagent.run_source x ON (x.tenant,x.channel,x.run)=(r.tenant,r.channel,r.id) JOIN pharos_superagent.source_intent i ON (i.tenant,i.channel,i.id)=(x.tenant,x.channel,x.intent) JOIN pharos_business.channel_members m ON (m.tenant_id,m.channel_id,m.principal_id,m.membership_id)=(r.tenant,r.channel,i.actor_principal,i.actor_member) WHERE r.tenant=$1 AND r.channel=$2 AND r.id=$3 AND r.source_kind='channel_main' AND i.kind='channel_main' AND m.active AND m.role='owner' FOR SHARE OF m",vec![scope.tenant.clone().into(),channel.into(),lease.run.clone().into()])).await.map_err(|_|Error::Unavailable)?;
+                    if owner.is_none(){return Err(Error::Denied)}
+                }
+                _ => return Err(Error::Denied),
+            }
             if !live{return Err(Error::Conflict)}
             let request_fp=fingerprint(&["agent-dispatch-v1",&scope.tenant,channel,&lease.run,&lease.epoch.to_string(),d.call_id,d.thread,d.node,d.grant,&d.grant_revision.to_string(),&d.task_revision.to_string(),&scope.principal,&scope.member,&scope.agent,model,&revision.to_string()]);
             if let Some(old)=self.tx.query_one_raw(stmt("SELECT operation_id,request_fingerprint FROM pharos_superagent.node_effect_intent WHERE tenant=$1 AND run=$2 AND call_id=$3",vec![scope.tenant.clone().into(),lease.run.clone().into(),d.call_id.into()])).await.map_err(|_|Error::Unavailable)? {let old_fp:String=old.try_get("","request_fingerprint").map_err(|_|Error::Unavailable)?;if old_fp!=request_fp{return Err(Error::Conflict)}return old.try_get("","operation_id").map_err(|_|Error::Unavailable)}
