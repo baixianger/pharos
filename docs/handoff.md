@@ -132,6 +132,13 @@ sudo docker compose --env-file /dev/null \
   - v6 schema/catalog/migration（cron source_kind + failed）已起草，legacy 迁移链到 v6，measured hash 已更新；**未迁移、未部署**。
 - 待做：usage 事件表（幂等/同事务）、cron slot 原子认领（webhooks v2 outbox）、routine 授权同事务、成员增删域、客户端来源设计修正；然后在测试服迁移 v6 + 验证，再上生产。
 
+## 第三轮 review + 收尾（2026-12-12）
+
+- codex 第三轮 review 的 must-fix：回滚文档不真实（已改成“先备份当前 PG、接受恢复点或导出增量、旧镜像不能直接读 v7”）；v4 旧迁移没有链到 v7（已补 `apply_v7`）。
+- should-fix 已修：usage 月份改为 `statement_timestamp() AT TIME ZONE 'UTC'`；channel_main/direct 两条 source-admission 路径都计入 runs；来源字段明确为不可信 claim，保留/清理策略待做。
+- 仍未做：usage 事件账本（当前 savepoint 只保证不丢已接受回合，账本失败会静默丢用量）、成员增删路由、客户端来源的保留/孤儿对账、桌面/移动端客户端。
+- 测试服与生产仍在 `sha256:b12248b0…`；本轮新修复需要再构建一次镜像并复测 runs/UTC 月份后再部署。
+
 ## 客户端来源上线（2026-12-12）
 
 - 来源写路径完成：HTTP 读 `X-Pharos-Client` / `X-Pharos-Client-Instance` / `X-Pharos-Node-Id`，频道消息写 `message_origins`、直聊 run 写 `run_origins`（同一事务）；web 端在请求头里带 `web` + localStorage 实例 id。

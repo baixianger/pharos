@@ -46,3 +46,13 @@ Caddy 指向 18791，因此回滚后入口自动恢复；PG 数据保留。
 - 迁移前备份 `/srv/pharos/backups/pharos_cutover-pre-v6-20261212.dump`；迁移期间短暂停机。
 - 迁移后 `/ready` 200、公网 200、worker authenticated；数据 4 频道/20 线程/30 消息/15 任务/1 用户保持。
 - 回滚：SQLite 数据未动、容器仍在；旧 PG 镜像读不了 v6/v2，PG 回滚需恢复上面的 dump。
+
+### 2026-12-12 修订：真实的回滚/恢复边界
+
+之前写的“停 PG、起 SQLite”会丢掉切换后所有 PG 写入（消息、run、配置），并造成两条分叉历史；旧 PG 镜像也读不了 v7 schema。正确做法：
+
+1. 先冻结所有写入（停 PG host 与 Node worker），确认没有在途 run。
+2. 取当前 PG 的完整备份（`pg_dump -Fc pharos_cutover`），不要用切换前的旧备份覆盖。
+3. 如果要回到 SQLite，必须先把 PG 期的增量导出/对账，或由 owner 明确接受“回到切换时刻”这个恢复点。
+4. 如果要换回旧镜像，不能直接跑：v7 数据与旧二进制不兼容，只能恢复到与镜像同版本的备份。
+5. 演练一次恢复流程并记录结果；`pharos_cutover-pre-v7-20261212.dump` 是 v7 之前的恢复点。
