@@ -132,6 +132,13 @@ sudo docker compose --env-file /dev/null \
   - v6 schema/catalog/migration（cron source_kind + failed）已起草，legacy 迁移链到 v6，measured hash 已更新；**未迁移、未部署**。
 - 待做：usage 事件表（幂等/同事务）、cron slot 原子认领（webhooks v2 outbox）、routine 授权同事务、成员增删域、客户端来源设计修正；然后在测试服迁移 v6 + 验证，再上生产。
 
+## 本地 SQLite 免打扰维护（2026-12-12）
+
+- daemon 新增 `sqlite_maintenance`：每 10 分钟（首轮 60 秒后）扫描 data dir 下的 SQLite 文件；小库（≤64MB、quick_check ok）一次性转换 `auto_vacuum=INCREMENTAL`，之后空闲页 ≥1MB 且占比 ≥5% 时按 256 页/1 秒预算做 `incremental_vacuum`，再 `wal_checkpoint(PASSIVE)` + `optimize`；所有步骤 250ms busy_timeout，忙则跳过，不加 UI、不阻塞。
+- CLI 新增 `pharos sqlite-maintenance [DATA_DIR] [--dry-run]`，可查看/手动执行。
+- 本机 `~/Library/Application Support/Pharos` 下三个库已实际转换（auto_vacuum=2，free=0）：`Mesh/replica.sqlite3`、`DistributedMesh/v1/replica-v1.sqlite`、node 的 `operations.sqlite3`。
+- 说明：自动 janitor 需随下一次 CLI/TUI 构建/发布生效；大库（>64MB）不自动转换，留维护窗口。
+
 ## 用量账本 + 来源保留 + web 头覆盖（2026-12-12）
 
 - model_keys v2：新增不可变 `usage_events(tenant,run,turn,tokens)`，apply 时先写事件、仅新事件更新月度聚合（重放不重复计数），聚合失败仍由 savepoint 保护已接受回合；`migrate-model-keys-v2` 已在测试/生产执行（manifest 2）。实测：直聊 run 完成后恰好 1 条事件，聚合 runs/turns/tokens 同步。

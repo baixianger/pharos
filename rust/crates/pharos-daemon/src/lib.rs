@@ -25,6 +25,7 @@ pub const PENDING_QUESTIONS_FILE: &str = "pending-questions.json";
 pub mod auth;
 pub mod daemon;
 pub mod node_daemon;
+pub mod sqlite_maintenance;
 
 pub use auth::{AuthToken, require_bearer, with_bearer_auth};
 
@@ -294,6 +295,20 @@ pub async fn serve_with_token(
             .unwrap_or_else(|| format!("http://{addr}"));
         let _ = std::fs::create_dir_all(dir);
         let _ = std::fs::write(dir.join("public-base-url"), format!("{base_url}\n"));
+    }
+    if let Some(dir) = state.data_dir.clone() {
+        // Unobtrusive upkeep: first pass after a minute, then every ten minutes.
+        // The pass is bounded per database and yields on SQLITE_BUSY.
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            loop {
+                let root = dir.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    sqlite_maintenance::maintain_tree(&root, &sqlite_maintenance::Options::default())
+                }).await;
+                tokio::time::sleep(std::time::Duration::from_secs(600)).await;
+            }
+        });
     }
     let runtime = pharos_http::runtime::AppRuntime::start(&state)?;
     let app = api_router_with_token(state, token);

@@ -82,6 +82,7 @@ fn main() -> ExitCode {
         "pairing" => pairing_commands::run(args),
         "identity" => tenant_commands::run(true, args),
         "node" => tenant_commands::run_node(args),
+        "sqlite-maintenance" => run_sqlite_maintenance(args),
         "update" => update_commands::run(&args),
         "node-worker" => node_worker::run(args),
         "node-hitl-worker" => node_worker::hitl::run(args),
@@ -99,7 +100,39 @@ fn main() -> ExitCode {
     }
 }
 
+fn run_sqlite_maintenance(args: Vec<String>) -> ExitCode {
+    let mut dry_run = false;
+    let mut root: Option<std::path::PathBuf> = None;
+    for arg in args {
+        if arg == "--dry-run" { dry_run = true; }
+        else if root.is_none() { root = Some(std::path::PathBuf::from(arg)); }
+        else { eprintln!("usage: pharos sqlite-maintenance [DATA_DIR] [--dry-run]"); return ExitCode::from(2); }
+    }
+    let root = match root.map(Ok).unwrap_or_else(pharos_daemon::default_data_dir) {
+        Ok(v) => v,
+        Err(error) => { eprintln!("sqlite-maintenance: {error}"); return ExitCode::FAILURE; }
+    };
+    let databases = pharos_daemon::sqlite_maintenance::find_databases(&root);
+    if databases.is_empty() { println!("no SQLite databases under {}", root.display()); return ExitCode::SUCCESS; }
+    for path in databases {
+        if dry_run {
+            match pharos_daemon::sqlite_maintenance::stat_file(&path) {
+                Ok(s) => println!("{} auto_vacuum={} pages={} free={}", path.display(), s.auto_vacuum, s.page_count, s.freelist),
+                Err(error) => println!("{} unavailable: {error}", path.display()),
+            }
+        } else {
+            match pharos_daemon::sqlite_maintenance::maintain_file(&path, &pharos_daemon::sqlite_maintenance::Options::default()) {
+                Ok(s) => println!("{} converted={} reclaimed_pages={} free={}{}", path.display(), s.converted, s.reclaimed_pages, s.freelist, s.skipped.map(|v| format!(" skipped={v}")).unwrap_or_default()),
+                Err(error) => println!("{} skipped: {error}", path.display()),
+            }
+        }
+    }
+    ExitCode::SUCCESS
+}
+
 #[cfg(windows)]
+
+
 fn run_owned_child() -> ! {
     use std::process::{Command, Stdio};
     let mut args = std::env::args_os().skip(2);
