@@ -119,6 +119,13 @@ sudo docker compose --env-file /dev/null \
 
 回归/审计证据：`internal/evidence/2026-12-10_pg-provision/` 下 `pg-webhook-run.txt`、`pg-routines.txt`、`pg-final-audit.txt`。
 
+## 切换后收尾（2026-12-12）
+
+- 差异补齐进度：① routines 权限已放开到频道成员，测试服实测 member 列表 200/创建 201/删除 200，webhooks 仍 403；② 用量已记录模型 token（一个 2 步回合：turns 23→25、input 3288、output 53）；③ superagent v6（cron `source_kind` + `failed` 状态）待做；④ 客户端来源元数据设计见 `internal/design/2026-12-12_client-origin-metadata.md`（web/desktop/mobile/Node 分阶段，只记旁路元数据、不进 agent 上下文、不进聊天展示）。
+- 发现但未修的差异：PG 的 channel-members 路由只有 GET，没有 add/remove 成员；Web 目前只读成员，所以不影响页面，但客户端一旦要加成员就会 404。
+- CI 在 `14865b01` 上的失败（Tenant catalog tests、web lint）在更早的 `b5a91316`/`e58cca24` 上同样存在，是既有问题，不是本轮引入。
+- 生产仍在 `aec07d35…`；A+B 与 v6 会一起部署，减少重启。
+
 ## 终审状态（2026-12-11，v5 收尾）
 
 - 运行镜像 `sha256:aec07d35…`（`b5a91316`），`origin/main` = `b5a91316`，`/ready` 200。
