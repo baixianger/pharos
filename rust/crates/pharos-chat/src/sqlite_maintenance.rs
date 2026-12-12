@@ -246,4 +246,33 @@ mod tests {
         assert!(report.reclaimed_pages > 0, "incremental vacuum should reclaim pages");
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn leaves_rowid_cursor_stores_untouched() {
+        let dir = std::env::temp_dir().join(format!("pharos-sqlite-cursor-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("collaboration.sqlite3");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch("CREATE TABLE chat_messages(id TEXT PRIMARY KEY); CREATE TABLE chat_read_cursors(through_rowid INTEGER); INSERT INTO chat_read_cursors VALUES(1);").unwrap();
+        }
+        let report = maintain_file(&path, &Options::default()).unwrap();
+        assert!(!report.converted);
+        assert_eq!(report.auto_vacuum, 0);
+        assert!(report.skipped.as_deref().is_some_and(|v| v.contains("rowid")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn scanner_ignores_backups_and_unknown_names() {
+        let dir = std::env::temp_dir().join(format!("pharos-sqlite-scan-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let backup = dir.join("backup");
+        std::fs::create_dir_all(&backup).unwrap();
+        for path in [dir.join("replica.sqlite3"), backup.join("replica.sqlite3"), dir.join("random.sqlite3")] {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch("CREATE TABLE t(x)").unwrap();
+        }
+        let found = find_databases(&dir);
+        assert_eq!(found, vec![dir.join("replica.sqlite3")]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
