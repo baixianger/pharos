@@ -132,6 +132,13 @@ sudo docker compose --env-file /dev/null \
   - v6 schema/catalog/migration（cron source_kind + failed）已起草，legacy 迁移链到 v6，measured hash 已更新；**未迁移、未部署**。
 - 待做：usage 事件表（幂等/同事务）、cron slot 原子认领（webhooks v2 outbox）、routine 授权同事务、成员增删域、客户端来源设计修正；然后在测试服迁移 v6 + 验证，再上生产。
 
+## SQLite 安全收口 + 保留策略（2026-12-12）
+
+- review 的 must-fix 已修：janitor 只碰 allowlist 内的受管库、跳过备份/快照；检测 `chat_read_cursors`/`through_rowid` 的库不做 VACUUM；update 窗口的强制维护移到 Node 停服之后；TUI 实例 id 独占创建。
+- 新增 `pharos-chat::retention`：清理过期 identity session（默认 30 天）和所有消费者都已越过的 `hosted_outbox` 事件（默认 180 天）；消息/线程/任务等用户内容不动。CLI `pharos data-retention [--dry-run|--apply]`，daemon 每 10 分钟跑一次安全类清理；本机 dry-run 为 0。
+- 大库兜底：空闲窗口自动转换保持 ≤16GB；`pharos update` 在停服后强制执行全量维护（convert_max 无上限），覆盖 >16GB 或长期不空闲的库。
+- 仍未完成：生产 SA 订阅（需要 owner 人类会话）、TUI/CLI 发布、TUI 线程消息的 PG 来源（路由本就没挂）。
+
 ## 本地维护共享 + TUI 来源（2026-12-12）
 
 - janitor 移到 `pharos-chat::sqlite_maintenance`，daemon、CLI、`serve-local` 共用；本地服务端在自己的 DATA_ROOT 也起同一后台任务（覆盖 root/catalog/tenants 下的 tenant/collaboration 库），额外根可用 `PHAROS_SQLITE_MAINTENANCE_DIRS` 注入。
