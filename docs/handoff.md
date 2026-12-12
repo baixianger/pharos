@@ -119,6 +119,17 @@ sudo docker compose --env-file /dev/null \
 
 回归/审计证据：`internal/evidence/2026-12-10_pg-provision/` 下 `pg-webhook-run.txt`、`pg-routines.txt`、`pg-final-audit.txt`。
 
+## 收尾硬化分支（2026-12-12）
+
+- 对抗性 review（codex + agy）汇总在 `internal/reviews/2026-12-12_pg-cutover-adversarial-review.md`：4 个必先修问题。
+- 分支 `wip/pg-v6-hardening`（未部署，生产仍 `aec07d35…`）：
+  - `dispatch_task` 现在要求 active 订阅 + （direct 的 owner consent 覆盖该 thread，或 channel_main 消息来自 active 频道 owner）；webhook/cron 拒绝。
+  - routine 创建/修改/删除收回到频道 owner/租户管理员（列表仍对成员开放），关闭成员提权。
+  - 可判定（无副作用）的工具错误统一结算为 terminal 工具错误，模型继续；只有 unknown/dispatched 保留 fence。
+  - 模型结果区分 ProviderFailed 与 Unknown：只有确定失败才置 `failed`，超时/未知保留 fence 到期处理。
+  - v6 schema/catalog/migration（cron source_kind + failed）已起草，legacy 迁移链到 v6，measured hash 已更新；**未迁移、未部署**。
+- 待做：usage 事件表（幂等/同事务）、cron slot 原子认领（webhooks v2 outbox）、routine 授权同事务、成员增删域、客户端来源设计修正；然后在测试服迁移 v6 + 验证，再上生产。
+
 ## 切换后收尾（2026-12-12）
 
 - 差异补齐进度：① routines 权限已放开到频道成员，测试服实测 member 列表 200/创建 201/删除 200，webhooks 仍 403；② 用量已记录模型 token（一个 2 步回合：turns 23→25、input 3288、output 53）；③ superagent v6（cron `source_kind` + `failed` 状态）待做；④ 客户端来源元数据设计见 `internal/design/2026-12-12_client-origin-metadata.md`（web/desktop/mobile/Node 分阶段，只记旁路元数据、不进 agent 上下文、不进聊天展示）。
