@@ -132,6 +132,12 @@ sudo docker compose --env-file /dev/null \
   - v6 schema/catalog/migration（cron source_kind + failed）已起草，legacy 迁移链到 v6，measured hash 已更新；**未迁移、未部署**。
 - 待做：usage 事件表（幂等/同事务）、cron slot 原子认领（webhooks v2 outbox）、routine 授权同事务、成员增删域、客户端来源设计修正；然后在测试服迁移 v6 + 验证，再上生产。
 
+## 最后一次收尾（2026-12-12）
+
+- 成员增删路由已补并在测试服实测：PUT reviewer 200、重放 200、DELETE 200（active=false）、再 PUT member 200、未知 principal 403；生产已部署同镜像 `sha256:3b62e353…`。
+- 本轮镜像（`c7842cb8`）同时包含：usage runs 计数、UTC 月份、v4→v7 迁移链、回滚文档修订、来源记录。
+- 已知且已记录、未在本次完成：usage 事件账本（savepoint 已保证已接受回合不回滚，但账本失败会静默丢用量）、来源表保留/孤儿清理、web 其它直接 fetch 的头覆盖、桌面/移动客户端应用（服务端已接受对应头，客户端发版由各端决定）。
+
 ## 第三轮 review + 收尾（2026-12-12）
 
 - codex 第三轮 review 的 must-fix：回滚文档不真实（已改成“先备份当前 PG、接受恢复点或导出增量、旧镜像不能直接读 v7”）；v4 旧迁移没有链到 v7（已补 `apply_v7`）。
