@@ -63,7 +63,7 @@ impl PgWebhooksStore {
         let database_db: String = row.try_get("", "identity_database").map_err(|_| ())?;
         let owner_db: String = row.try_get("", "owner_role").map_err(|_| ())?;
         let app_db: String = row.try_get("", "app_role").map_err(|_| ())?;
-        if format != 1 || nonce_db != nonce || database_db != database || owner_db != owner || app_db != app {
+        if format != 2 || nonce_db != nonce || database_db != database || owner_db != owner || app_db != app {
             return Err(());
         }
         Ok(Self { db, tenant: tenant.as_str().to_owned(), key: key.clone() })
@@ -178,7 +178,7 @@ async fn checked_webhooks_database(identity: &PgIdentityStore) -> Result<Databas
     let database_db: String = row.try_get("", "identity_database").map_err(|_| ())?;
     let owner_db: String = row.try_get("", "owner_role").map_err(|_| ())?;
     let app_db: String = row.try_get("", "app_role").map_err(|_| ())?;
-    if format != 1 || nonce_db != nonce || database_db != database || owner_db != owner || app_db != app {
+    if format != 2 || nonce_db != nonce || database_db != database || owner_db != owner || app_db != app {
         return Err(());
     }
     Ok(db)
@@ -201,15 +201,19 @@ pub struct PgRoutineInfo {
     pub created_at: i64,
 }
 #[derive(Clone, Debug)]
-pub struct PgDueRoutine {
-    pub routine: PgRoutineInfo,
-    pub scheduled_slot_ms: i64,
+pub struct PgRoutineClaim {
+    pub routine_id: String,
+    pub channel_id: String,
+    pub slot_ms: i64,
+    pub payload: String,
+    pub digest: String,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RoutineError {
     Invalid,
     NotFound,
     Denied,
+    Conflict,
     Unavailable,
 }
 pub struct RoutinePatch<'a> {
@@ -407,37 +411,79 @@ impl PgRoutines {
     }
     /// Read due slots; the worker admits a run before acknowledging, so a failed
     /// admission leaves the same slot retryable.
-    pub async fn due(&self, channel: &str, now_ms: i64) -> Result<Vec<PgDueRoutine>, RoutineError> {
+    /// Atomically claim one due cron slot. An existing pending claim is
+    /// retried first; otherwise the routine is locked, its creator's authority
+    /// is revalidated, an immutable payload is persisted, and the schedule is
+    /// advanced in the same transaction. A concurrent edit cannot change the
+    /// admitted instruction, and a lost response leaves a retryable claim.
+    pub async fn claim_due(&self, channel: &str, now_ms: i64) -> Result<Option<PgRoutineClaim>, RoutineError> {
         if !id_ok(channel) || now_ms <= 0 {
             return Err(RoutineError::Invalid);
         }
-        let rows = self.db.query_all_raw(stmt(
-            "SELECT routine_id,channel_id,name,trigger_kind,trigger_ref,cron_expr,timezone,instruction,enabled,next_run_at_ms,last_run_at_ms,created_by,created_at FROM pharos_webhooks.channel_routines WHERE tenant_id=$1 AND channel_id=$2 AND trigger_kind='cron' AND enabled AND next_run_at_ms IS NOT NULL AND next_run_at_ms<=$3 ORDER BY next_run_at_ms,routine_id LIMIT 101",
+        let tx = self.db.begin().await.map_err(|_| RoutineError::Unavailable)?;
+        let pending = tx.query_one_raw(stmt(
+            "SELECT routine_id,channel_id,slot_ms,payload,digest FROM pharos_webhooks.routine_claims WHERE tenant_id=$1 AND channel_id=$2 AND state='pending' ORDER BY slot_ms,routine_id LIMIT 1",
+            vec![self.tenant.clone().into(), channel.into()],
+        )).await.map_err(|_| RoutineError::Unavailable)?;
+        if let Some(row) = pending {
+            let claim = PgRoutineClaim {
+                routine_id: row.try_get("", "routine_id").map_err(|_| RoutineError::Unavailable)?,
+                channel_id: row.try_get("", "channel_id").map_err(|_| RoutineError::Unavailable)?,
+                slot_ms: row.try_get("", "slot_ms").map_err(|_| RoutineError::Unavailable)?,
+                payload: row.try_get("", "payload").map_err(|_| RoutineError::Unavailable)?,
+                digest: row.try_get("", "digest").map_err(|_| RoutineError::Unavailable)?,
+            };
+            tx.commit().await.map_err(|_| RoutineError::Unavailable)?;
+            return Ok(Some(claim));
+        }
+        let row = tx.query_one_raw(stmt(
+            "SELECT routine_id,channel_id,name,instruction,cron_expr,timezone,next_run_at_ms,created_by FROM pharos_webhooks.channel_routines WHERE tenant_id=$1 AND channel_id=$2 AND trigger_kind='cron' AND enabled AND next_run_at_ms IS NOT NULL AND next_run_at_ms<=$3 ORDER BY next_run_at_ms,routine_id LIMIT 1 FOR UPDATE",
             vec![self.tenant.clone().into(), channel.into(), now_ms.into()],
         )).await.map_err(|_| RoutineError::Unavailable)?;
-        if rows.len() > 100 {
-            return Err(RoutineError::Unavailable);
+        let Some(row) = row else {
+            tx.commit().await.map_err(|_| RoutineError::Unavailable)?;
+            return Ok(None);
+        };
+        let routine_id: String = row.try_get("", "routine_id").map_err(|_| RoutineError::Unavailable)?;
+        let channel_id: String = row.try_get("", "channel_id").map_err(|_| RoutineError::Unavailable)?;
+        let name: String = row.try_get("", "name").map_err(|_| RoutineError::Unavailable)?;
+        let instruction: String = row.try_get("", "instruction").map_err(|_| RoutineError::Unavailable)?;
+        let expr: String = row.try_get("", "cron_expr").map_err(|_| RoutineError::Unavailable)?;
+        let timezone: String = row.try_get("", "timezone").map_err(|_| RoutineError::Unavailable)?;
+        let slot: i64 = row.try_get("", "next_run_at_ms").map_err(|_| RoutineError::Unavailable)?;
+        let created_by: String = row.try_get("", "created_by").map_err(|_| RoutineError::Unavailable)?;
+        // A creator who lost owner/admin authority must not keep scheduling
+        // agent work: disable the routine and skip this slot.
+        if authorize_routine_owner(&tx, &self.tenant, channel, &created_by).await.is_err() {
+            tx.execute_raw(stmt("UPDATE pharos_webhooks.channel_routines SET enabled=false,next_run_at_ms=NULL WHERE tenant_id=$1 AND channel_id=$2 AND routine_id=$3",vec![self.tenant.clone().into(), channel.into(), routine_id.clone().into()])).await.map_err(|_| RoutineError::Unavailable)?;
+            tx.commit().await.map_err(|_| RoutineError::Unavailable)?;
+            return Ok(None);
         }
-        let mut out = Vec::new();
-        for row in rows {
-            let routine = routine_from_row(&row)?;
-            let scheduled_slot_ms = routine.next_run_at_ms.ok_or(RoutineError::Unavailable)?;
-            out.push(PgDueRoutine { routine, scheduled_slot_ms });
+        let next = next_fire(&expr, &timezone, now_ms)?;
+        let payload = serde_json::json!({"provider":"routine","origin":format!("routine:{routine_id}"),"routineId":routine_id,"routineName":name,"scheduledSlotMs":slot,"instruction":instruction,"payloadOmitted":false}).to_string();
+        let digest = hex::encode(Sha256::digest(payload.as_bytes()));
+        tx.execute_raw(stmt(
+            "INSERT INTO pharos_webhooks.routine_claims(tenant_id,channel_id,routine_id,slot_ms,payload,digest,state,created_at) VALUES($1,$2,$3,$4,$5,$6,'pending',$7) ON CONFLICT(tenant_id,routine_id,slot_ms) DO NOTHING",
+            vec![self.tenant.clone().into(), channel.into(), routine_id.clone().into(), slot.into(), payload.clone().into(), digest.clone().into(), now_ms.into()],
+        )).await.map_err(|_| RoutineError::Unavailable)?;
+        let advanced = tx.execute_raw(stmt(
+            "UPDATE pharos_webhooks.channel_routines SET last_run_at_ms=$1,next_run_at_ms=$2 WHERE tenant_id=$3 AND channel_id=$4 AND routine_id=$5 AND enabled AND next_run_at_ms=$6",
+            vec![now_ms.into(), next.into(), self.tenant.clone().into(), channel.into(), routine_id.clone().into(), slot.into()],
+        )).await.map_err(|_| RoutineError::Unavailable)?.rows_affected();
+        if advanced != 1 {
+            return Err(RoutineError::Conflict);
         }
-        Ok(out)
+        tx.commit().await.map_err(|_| RoutineError::Unavailable)?;
+        Ok(Some(PgRoutineClaim { routine_id, channel_id, slot_ms: slot, payload, digest }))
     }
-    /// CAS on the slot makes duplicate acknowledgement harmless.
-    pub async fn acknowledge(&self, entry: &PgDueRoutine, now_ms: i64) -> Result<(), RoutineError> {
-        if entry.routine.channel_id.is_empty() || now_ms <= 0 {
+    /// Mark the exact claim admitted; a replay keeps the immutable payload.
+    pub async fn mark_admitted(&self, claim: &PgRoutineClaim, now_ms: i64) -> Result<(), RoutineError> {
+        if claim.slot_ms <= 0 || now_ms <= 0 {
             return Err(RoutineError::Invalid);
         }
-        let next = match entry.routine.cron_expr.as_deref() {
-            Some(expr) => Some(next_fire(expr, &entry.routine.timezone, now_ms)?),
-            None => None,
-        };
         self.db.execute_raw(stmt(
-            "UPDATE pharos_webhooks.channel_routines SET last_run_at_ms=$1,next_run_at_ms=$2 WHERE tenant_id=$3 AND channel_id=$4 AND routine_id=$5 AND enabled AND next_run_at_ms=$6",
-            vec![now_ms.into(), next.into(), self.tenant.clone().into(), entry.routine.channel_id.clone().into(), entry.routine.routine_id.clone().into(), entry.scheduled_slot_ms.into()],
+            "UPDATE pharos_webhooks.routine_claims SET state='admitted',admitted_at=$1 WHERE tenant_id=$2 AND routine_id=$3 AND slot_ms=$4 AND state='pending'",
+            vec![now_ms.into(), self.tenant.clone().into(), claim.routine_id.clone().into(), claim.slot_ms.into()],
         )).await.map_err(|_| RoutineError::Unavailable)?;
         Ok(())
     }
@@ -503,7 +549,7 @@ impl PgWebhooksStore {
         let manifest_db: String = manifest.try_get("", "identity_database").map_err(|_| ReceiveError::Unavailable)?;
         let manifest_owner: String = manifest.try_get("", "owner_role").map_err(|_| ReceiveError::Unavailable)?;
         let manifest_app: String = manifest.try_get("", "app_role").map_err(|_| ReceiveError::Unavailable)?;
-        if format != 1 || manifest_nonce != nonce || manifest_db != database || manifest_owner != owner || manifest_app != app {
+        if format != 2 || manifest_nonce != nonce || manifest_db != database || manifest_owner != owner || manifest_app != app {
             return Err(ReceiveError::Unavailable);
         }
         let row = db.query_one_raw(stmt("SELECT tenant_id,channel_id,auth_mode,secret_nonce,secret_ciphertext,max_body_bytes,rate_per_minute,daily_limit,enabled,revoked_at FROM pharos_webhooks.channel_webhooks WHERE hook_id=$1", vec![hook_id.into()])).await.map_err(|_| ReceiveError::Unavailable)?.ok_or(ReceiveError::NotFound)?;

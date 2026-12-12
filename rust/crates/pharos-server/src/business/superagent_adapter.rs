@@ -132,6 +132,16 @@ impl PgAgentTx<'_> {
     pub(in crate::business) async fn wake_delivery(mut self,proof:&PgAgentProof,channel:&str,model:&str,revision:i64,delivery:&str,digest:&str,event:&str,message:&str,source_kind:&str)->Result<Admission> {
         let result=async {
             let scope=self.authorize(proof,channel,model,revision).await?;
+            // A cron label is not authority: the host must have persisted the
+            // exact routine slot claim (channel, routine, slot, payload digest).
+            if source_kind=="cron" {
+                let Some(rest)=delivery.strip_prefix("routine:") else {return Err(Error::Denied)};
+                let Some((routine,slot))=rest.rsplit_once(':') else {return Err(Error::Denied)};
+                let Ok(slot)=slot.parse::<i64>() else {return Err(Error::Denied)};
+                if !valid_field(routine,256)||slot<=0{return Err(Error::Denied)}
+                let claim=self.tx.query_one_raw(stmt("SELECT 1 AS ok FROM pharos_webhooks.routine_claims WHERE tenant_id=$1 AND channel_id=$2 AND routine_id=$3 AND slot_ms=$4 AND digest=$5 AND state IN ('pending','admitted')",vec![scope.tenant.clone().into(),scope.channel.clone().into(),routine.into(),slot.into(),digest.into()])).await.map_err(|_|Error::Unavailable)?;
+                if claim.is_none(){return Err(Error::Denied)}
+            }
             let authority=&self.authority;
             let tx=&self.tx;
             tx.execute_raw(stmt("INSERT INTO pharos_superagent.channel(tenant,channel) VALUES($1,$2) ON CONFLICT DO NOTHING",vec![authority.tenant.tenant.clone().into(),channel.into()])).await.map_err(|_|Error::Unavailable)?;

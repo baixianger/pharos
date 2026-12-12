@@ -271,6 +271,7 @@ fn routine_failure(e: pharos_server::business::webhooks_pg::RoutineError) -> Res
         RoutineError::Invalid => error(StatusCode::BAD_REQUEST, "invalidRequest"),
         RoutineError::NotFound => error(StatusCode::NOT_FOUND, "notFound"),
         RoutineError::Denied => error(StatusCode::FORBIDDEN, "forbidden"),
+        RoutineError::Conflict => error(StatusCode::CONFLICT, "conflict"),
         RoutineError::Unavailable => error(StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
     }
 }

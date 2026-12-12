@@ -4911,26 +4911,22 @@ pub(crate) async fn pg_wake_due_routines(
         .ok()
         .and_then(|d| i64::try_from(d.as_millis()).ok())
         .unwrap_or(0);
-    let Ok(due) = routines.due(channel, now).await else { return };
-    for entry in due {
-        let routine = &entry.routine;
-        if routine.channel_id != channel || routine.trigger_kind != "cron" {
-            continue;
-        }
-        let payload = serde_json::json!({
-            "provider": "routine",
-            "origin": format!("routine:{}", routine.routine_id),
-            "routineId": routine.routine_id,
-            "routineName": routine.name,
-            "scheduledSlotMs": entry.scheduled_slot_ms,
-            "instruction": routine.instruction,
-            "payloadOmitted": false
-        })
-        .to_string();
-        let digest = hex::encode(Sha256::digest(payload.as_bytes()));
-        let delivery = format!("routine:{}:{}", routine.routine_id, entry.scheduled_slot_ms);
-        if service.wake_event(&delivery, &digest, "cron", &payload, "cron").await.is_ok() {
-            let _ = routines.acknowledge(&entry, now).await;
+    loop {
+        match routines.claim_due(channel, now).await {
+            Ok(Some(claim)) => {
+                let delivery = format!("routine:{}:{}", claim.routine_id, claim.slot_ms);
+                match service
+                    .wake_event(&delivery, &claim.digest, "cron", &claim.payload, "cron")
+                    .await
+                {
+                    Ok(_) => {
+                        let _ = routines.mark_admitted(&claim, now).await;
+                    }
+                    Err(_) => break,
+                }
+            }
+            Ok(None) => break,
+            Err(_) => break,
         }
     }
 }

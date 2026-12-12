@@ -2,7 +2,7 @@
 CREATE SCHEMA pharos_webhooks;
 REVOKE ALL ON SCHEMA pharos_webhooks FROM PUBLIC;
 CREATE TABLE pharos_webhooks.manifest (
- format_version integer NOT NULL CHECK(format_version=1),
+ format_version integer NOT NULL CHECK(format_version=2),
  identity_nonce uuid NOT NULL,
  identity_database text NOT NULL,
  owner_role text NOT NULL,
@@ -72,3 +72,17 @@ CREATE TABLE pharos_webhooks.channel_routines (
  created_at bigint NOT NULL
 );
 CREATE INDEX idx_pharos_webhooks_routines_due ON pharos_webhooks.channel_routines (tenant_id, trigger_kind, enabled, next_run_at_ms);
+CREATE TABLE pharos_webhooks.routine_claims (
+ tenant_id text COLLATE "C" NOT NULL,
+ channel_id text COLLATE "C" NOT NULL,
+ routine_id text COLLATE "C" NOT NULL,
+ slot_ms bigint NOT NULL CHECK(slot_ms>0),
+ payload text NOT NULL,
+ digest text NOT NULL CHECK(digest ~ '^[0-9a-f]{64}$'),
+ state text NOT NULL CHECK(state IN ('pending','admitted')),
+ created_at bigint NOT NULL,
+ admitted_at bigint,
+ PRIMARY KEY(tenant_id,routine_id,slot_ms),
+ CHECK((state='pending' AND admitted_at IS NULL) OR (state='admitted' AND admitted_at IS NOT NULL))
+);
+CREATE INDEX idx_pharos_webhooks_claims_due ON pharos_webhooks.routine_claims (tenant_id,channel_id,state,slot_ms);
