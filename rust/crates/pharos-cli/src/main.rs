@@ -82,6 +82,7 @@ fn main() -> ExitCode {
         "pairing" => pairing_commands::run(args),
         "identity" => tenant_commands::run(true, args),
         "node" => tenant_commands::run_node(args),
+        #[cfg(feature = "daemon")]
         "sqlite-maintenance" => run_sqlite_maintenance(args),
         "update" => update_commands::run(&args),
         "node-worker" => node_worker::run(args),
@@ -100,6 +101,7 @@ fn main() -> ExitCode {
     }
 }
 
+#[cfg(feature = "daemon")]
 fn run_sqlite_maintenance(args: Vec<String>) -> ExitCode {
     let mut dry_run = false;
     let mut root: Option<std::path::PathBuf> = None;
