@@ -132,6 +132,14 @@ sudo docker compose --env-file /dev/null \
   - v6 schema/catalog/migration（cron source_kind + failed）已起草，legacy 迁移链到 v6，measured hash 已更新；**未迁移、未部署**。
 - 待做：usage 事件表（幂等/同事务）、cron slot 原子认领（webhooks v2 outbox）、routine 授权同事务、成员增删域、客户端来源设计修正；然后在测试服迁移 v6 + 验证，再上生产。
 
+## 客户端来源 v7（2026-12-12）
+
+- superagent v7 已实现并在测试服迁移验证：`run_origins`（FK 到 run）+ `message_origins`（无 FK，同事务写入；跨 schema FK 被测量规则禁止），manifest 7，catalog v7，`migrate-superagent-v7`，legacy 迁移链到 7。
+- 测试 DB 的 `business.messages` 之前被 v10 试验 ALTER/DROP 污染，已按 v9 结构重建并恢复 GRANT（`SELECT,INSERT` + `UPDATE(lock_marker)`），business v9 catalog 现在 `safe=true`、与 v9 期望完全一致。
+- 测试服已部署 `sha256:be57ea30…`（commit `d80dea9e`）：/ready 200、worker authenticated、人类发消息 200。
+- 尚未做：HTTP 头解析与写入（web/desktop/Node 的 `X-Pharos-Client*`）、web 端发送头、direct run 的 origin；生产仍是 `sha256:03188a1f…`（superagent 6），未迁 v7。
+- 新增 pitfall：`internal/pitfalls/2026-12-12_pg-measured-catalog-attnum.md`（测量 catalog 不能对既有大表 ALTER 加列）。
+
 ## 生产硬化升级（2026-12-12）
 
 - 生产 `pharos-server-pg-product-1` 已升级到 `sha256:03188a1f…`（commit `75d20333`）；迁移 superagent v6 + webhooks v2（备份 `pharos_cutover-pre-v6-20261212.dump`）。`/ready` 200、公网 200、worker authenticated，数据 4/20/30/15 保持。
