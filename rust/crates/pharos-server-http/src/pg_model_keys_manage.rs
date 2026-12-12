@@ -187,7 +187,7 @@ fn usage_json(month: i64, plan: Plan, usage: Usage, limits: &PlanLimits) -> Valu
     json!({
         "month": format!("{:04}-{:02}", month.div_euclid(12), month.rem_euclid(12) + 1),
         "plan": match plan { Plan::Free => "free", Plan::Paid => "paid" },
-        "usage": {"runs":Value::Null,"turns":usage.turns,"inputTokens":usage.input_tokens,"outputTokens":usage.output_tokens},
+        "usage": {"runs":usage.runs,"turns":usage.turns,"inputTokens":usage.input_tokens,"outputTokens":usage.output_tokens},
         "platformTurnLimit": match plan { Plan::Paid => json!(limits.paid_monthly_turns), Plan::Free => Value::Null },
     })
 }
