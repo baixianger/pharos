@@ -4,7 +4,7 @@ summary: Tauri desktop and local-first routing remain proposed; standalone Node 
 
 # Desktop client design
 
-Status: desktop **proposal**; standalone Node installation/service decision **accepted; macOS shell/service implemented** (see [ADR-0023 §7](../adr/0023-desktop-client-and-local-first-data-routing.md#7-独立-node-安装默认交付常驻服务2026-12-03-已接受)).
+Status: desktop **proposal**; standalone Node installation/service decision **accepted; macOS shell/service implemented** (see [ADR-0023 §7](../adr/0023-desktop-client-and-local-first-data-routing.md#7-独立-node-安装默认交付常驻服务2026-12-03-已接受)). A local Rust TUI client is shipped separately (ADR-0025, 2.0.28); the Tauri desktop shell remains unimplemented.
 
 ## Product shape
 

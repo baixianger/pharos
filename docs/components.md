@@ -4,6 +4,8 @@ summary: Core components track implementation ownership and scoped acceptance; P
 
 # CLI / API / Core components
 
+Current client release: 2.0.28 (2026-12-12), macOS arm64, Developer ID signature + Apple notarization. Historical release evidence below is retained.
+
 
 ## Shared ACP engine (development)
 

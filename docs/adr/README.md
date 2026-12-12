@@ -6,6 +6,8 @@ summary: Pharos 架构决策目录；ADR-0025接受本地Rust TUI及真实Provid
 
 本目录是当前有效的决策。`docs/ADR-001…005-*.md`（大写编号）是已标记为历史的旧后端设计，不在此列。状态含义：**已接受**为方向已定、实施按各文所述；**提议**为设计草案，未实现、未授权部署。
 
+> 实施状态（2026-12-12）：产品流量已于 2026-12-11 切到 PG Host（库 `pharos_cutover`），superagent 已到 v7、webhooks v2；下表状态按此更新，历史决定文本保留。
+
 ## 集中 Server 与租户
 
 | 编号 | 决定 | 状态 |
@@ -18,10 +20,10 @@ summary: Pharos 架构决策目录；ADR-0025接受本地Rust TUI及真实Provid
 
 | 编号 | 决定 | 状态 |
 | --- | --- | --- |
-| [0002](0002-versioned-generated-identity-store.md) | 身份库用固定上游生成的 schema，显式初始化与版本核验 | 已接受，部署与迁移未做 |
-| [0005](0005-postgresql-central-host.md) | 按部署形态：单进程单节点用 SQLite+本地目录，多租户托管用 PostgreSQL+S3；共用契约测试；记忆元数据在库、正文在对象存储 | 已接受；2026-11 修订为提议，迁移未做 |
-| [0006](0006-postgresql-tenant-business.md) | 共享租户键表加事务内授权，不用 RLS 代替授权 | 已接受，未实现；成员唯一性约束待解决 |
-| [0007](0007-postgresql-agent-security-domain.md) | Agent 权限用独立 PostgreSQL 安全域，吊销范围分级 | 已接受，未验收 |
+| [0002](0002-versioned-generated-identity-store.md) | 身份库用固定上游生成的 schema，显式初始化与版本核验 | 已接受；PG 身份 v2 已用于生产 |
+| [0005](0005-postgresql-central-host.md) | 按部署形态：单进程单节点用 SQLite+本地目录，多租户托管用 PostgreSQL+S3；共用契约测试；记忆元数据在库、正文在对象存储 | 已接受；2026-12-11 托管 PG Host 已切流量，本地仍 SQLite |
+| [0006](0006-postgresql-tenant-business.md) | 共享租户键表加事务内授权，不用 RLS 代替授权 | 已接受并实现（PG Host 生产） |
+| [0007](0007-postgresql-agent-security-domain.md) | Agent 权限用独立 PostgreSQL 安全域，吊销范围分级 | 已接受并实现（agents 域用于生产） |
 
 ## Node 与执行
 

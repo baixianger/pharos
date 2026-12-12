@@ -44,7 +44,7 @@ This Server-connected installer uses outbound WSS and does not start the separat
 
 Older 2.0.4 clients check upgrades with `pharos update --check`. Their updater cannot replace a running Node automatically. Version 2.0.2 has no update command. For this one-time transition, finish current work, stop the Node, upgrade through the original installer, then start it again. Homebrew uses `brew upgrade baixianger/pharos/pharos`; shell recovery uses the installation entry with `PHAROS_INSTALL_ONLY=1`. Keep the existing data directory and pairing.
 
-Version 2.0.8 provides managed-service handoff on macOS. Real shell launchd and Homebrew upgrades verified the running executable, unchanged identity and service configuration, and authenticated Server heartbeat. Shell installation failure after stopping restored the original service; a subsequent retry succeeded. Once both the installed CLI and Node support this protocol, the routine entry is:
+Version 2.0.28 continues the 2.0.8 managed-service handoff on macOS. Real shell launchd and Homebrew upgrades verified the running executable, unchanged identity and service configuration, and authenticated Server heartbeat. Shell installation failure after stopping restored the original service; a subsequent retry succeeded. Once both the installed CLI and Node support this protocol, the routine entry is:
 
 Real 2.0.8 to 2.0.9 Shell and Homebrew upgrades verified retained v4 data and backup, v5 migration, identity and authenticated heartbeat. An initially stopped Node stayed stopped.
 

@@ -1,8 +1,10 @@
 ---
-summary: 按部署形态划分存储：单进程单节点（单机与个人自托管）用 SQLite 加本地目录，多租户托管用 PostgreSQL 加 S3 兼容对象存储；两个后端各自实现、共用契约测试；记忆元数据在数据库、大块内容在对象存储；迁移实施与验收仍待完成。
+summary: 按部署形态划分存储：单进程单节点（单机与个人自托管）用 SQLite 加本地目录，多租户托管用 PostgreSQL 加 S3 兼容对象存储；两个后端各自实现、共用契约测试；记忆元数据在数据库、大块内容在对象存储；托管 PG Host 已于 2026-12-11 切流量。
 ---
 
 # 集中 Host 使用 PostgreSQL
+
+> 实现状态（2026-12-12）：托管 PG Host 已切流量，superagent v7、webhooks v2；本地/单机仍使用 SQLite。本文保留原决定与迁移边界，实施证据见 `docs/deployment/2026-12-11_pg-cutover-record.md`。
 
 集中多租户 Pharos Host 采用 Rust + PostgreSQL，统一承载身份与租户映射、协作、任务、SuperAgent 和集成的持久状态。用户已确认该方向；本地 Node、离线 Session 和免外部数据库的单机 Host 保留 SQLite。此决定取代 ADR-0001 中集中服务初期采用每租户独立 SQLite 业务库的存储方向，其余资源归属、邀请授权、Session 本地保有和集中协作权威不变。
 

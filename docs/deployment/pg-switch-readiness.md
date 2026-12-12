@@ -1,5 +1,5 @@
 ---
-summary: PG Host 切换就绪清单（2026-12-11 收尾）：五步（SA 全表面、coordinator human、worker/Node 投递含真实 CLI 执行、webhooks/routines/connections/model keys、会话绑定）均有测试服真实证据；superagent v5 放开 dispatch_task consent；剩余为已记录的行为差异，切换动作由 owner 决定。
+summary: PG Host 切换就绪清单（2026-12-11 收尾，已切换）：五步均有测试服真实证据；2026-12-12 生产已升级到 superagent v7/webhooks v2；本文保留切换前清单与当时缺口，后续更新见文末。
 ---
 
 # PG 切换就绪清单（2026-12-10）
@@ -74,7 +74,7 @@ summary: PG Host 切换就绪清单（2026-12-11 收尾）：五步（SA 全表�
 
 ## 切换结论（2026-12-11）
 
-**状态（2026-12-11）：已按 owner 决定切流量。** 产品入口现由 PG Host（`pharos-server-pg-product-1`，镜像 `sha256:aec07d35…` / `b5a91316`，库 `pharos_cutover`）提供；SQLite 容器停止但保留可回滚。详见 `docs/deployment/2026-12-11_pg-cutover-record.md`。此前五步验证：
+**状态（2026-12-11）：已按 owner 决定切流量。** 产品入口由 PG Host（`pharos-server-pg-product-1`，库 `pharos_cutover`）提供；切换镜像为 `sha256:aec07d35…` / `b5a91316`，2026-12-12 已升级到 `sha256:05b5658c…`（superagent v7/webhooks v2）。SQLite 容器停止但保留可回滚。详见 `docs/deployment/2026-12-11_pg-cutover-record.md`。此前五步验证：
 
 - 签名 webhook 202 → run `source_kind=webhook` → worker 完成（pre/post 密码轮换各一次）；重放同 delivery 不产生第二个 run；无 worker 的频道保持 `accepted/admission_pending`。
 - cron routine 创建后由 worker 在槽位唤醒 run 并完成，下一槽位自动推进；PATCH/禁用/时区重置/删除均实测。
@@ -85,4 +85,7 @@ summary: PG Host 切换就绪清单（2026-12-11 收尾）：五步（SA 全表�
 - 仍缺：CLI `session.send` 执行（需 journal + 本地 owner API）；grant.session_ref 在 agent 执行上下文的绑定验证；connections 正向 create 未用真实 token 验证。
 - 2026-12-11 又发生一次配置 URL 误打印，两个 PG 角色密码已再次轮换（`pg-password-rotation-2.txt`）。
 
-切换动作按约定由 owner 决定，本轮不切流量。
+## 2026-12-12 更新
+
+- 生产已升级到 superagent v7（cron source_kind、failed、客户端来源表）与 webhooks v2；本文“仍缺”的 CLI session.send、grant.session_ref 绑定、connections create 已在后续真实请求中补齐，证据见 `internal/evidence/2026-12-10_pg-provision/`。
+- 回滚边界已修订为“先备份当前 PG、接受恢复点或导出增量”，见 cutover record。
