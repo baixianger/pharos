@@ -19,3 +19,30 @@ export function clientOriginHeaders(): Record<string, string> {
   if (instance) headers['X-Pharos-Client-Instance'] = instance
   return headers
 }
+// Tag every same-origin request the Web app makes, not just the two message
+// wrappers. Cross-origin requests never receive the installation id.
+function sameOrigin(input: RequestInfo | URL): boolean {
+  const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+  if (url.startsWith('/')) return true
+  try {
+    return typeof location !== 'undefined' && new URL(url, location.href).origin === location.origin
+  } catch {
+    return false
+  }
+}
+export function withClientOrigin(fetcher: typeof fetch): typeof fetch {
+  return (async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (!sameOrigin(input)) return fetcher(input, init)
+    const headers = new Headers(init?.headers)
+    for (const [name, value] of Object.entries(clientOriginHeaders())) {
+      if (!headers.has(name)) headers.set(name, value)
+    }
+    return fetcher(input, { ...init, headers })
+  }) as typeof fetch
+}
+let installed = false
+export function installClientOriginFetch(): void {
+  if (installed || typeof globalThis.fetch !== 'function') return
+  installed = true
+  globalThis.fetch = withClientOrigin(globalThis.fetch.bind(globalThis))
+}

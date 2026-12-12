@@ -16,6 +16,8 @@ pub mod worker_api;
 pub mod connections_pg;
 pub mod webhooks_pg;
 mod webhooks_migration;
+mod origin_maintenance;
+mod model_keys_migration;
 pub(crate) use host_seam::HumanBusiness;
 pub use host_seam::HumanBusinessError;
 #[cfg(test)]
@@ -76,6 +78,14 @@ pub use superagent_migration::{migrate_v3_to_v4 as migrate_superagent_v3_offline
 /// Public wrapper so the raw store error type stays private.
 pub async fn migrate_superagent_v6_offline(checked:&crate::identity::PgIdentityStore,migration_url:&str)->Result<(),BusinessError>{
     migrate_superagent_v6_offline_raw(checked,migration_url).await.map_err(|e|match e {store::Error::Invalid=>BusinessError::Invalid,store::Error::Denied=>BusinessError::Denied,store::Error::Conflict=>BusinessError::Conflict,store::Error::UnknownCommit=>BusinessError::UnknownCommit,store::Error::MissingCapability=>BusinessError::MissingCapability,store::Error::Unavailable=>BusinessError::Unavailable})
+}
+/// Public wrapper so the raw store error type stays private.
+pub async fn maintain_client_origins(checked:&crate::identity::PgIdentityStore,migration_url:&str,days:i64,dry_run:bool)->Result<(u64,u64,u64),BusinessError>{
+    origin_maintenance::maintain(checked,migration_url,days,dry_run).await.map_err(|e|match e {store::Error::Invalid=>BusinessError::Invalid,store::Error::Denied=>BusinessError::Denied,store::Error::Conflict=>BusinessError::Conflict,store::Error::UnknownCommit=>BusinessError::UnknownCommit,store::Error::MissingCapability=>BusinessError::MissingCapability,store::Error::Unavailable=>BusinessError::Unavailable})
+}
+/// Public wrapper so the raw store error type stays private.
+pub async fn migrate_model_keys_v1_offline(checked:&crate::identity::PgIdentityStore,migration_url:&str)->Result<(),BusinessError>{
+    model_keys_migration::migrate_v1_to_v2(checked,migration_url).await.map_err(|e|match e {store::Error::Invalid=>BusinessError::Invalid,store::Error::Denied=>BusinessError::Denied,store::Error::Conflict=>BusinessError::Conflict,store::Error::UnknownCommit=>BusinessError::UnknownCommit,store::Error::MissingCapability=>BusinessError::MissingCapability,store::Error::Unavailable=>BusinessError::Unavailable})
 }
 /// Public wrapper so the raw store error type stays private.
 pub async fn migrate_webhooks_v1_offline(checked:&crate::identity::PgIdentityStore,migration_url:&str)->Result<(),BusinessError>{

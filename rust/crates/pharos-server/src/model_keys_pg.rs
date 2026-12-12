@@ -77,7 +77,7 @@ impl PgModelKeysStore {
             row.try_get("", "app_role").map_err(|_| ModelKeysError::Unavailable)?,
             row.try_get("", "nonce").map_err(|_| ModelKeysError::Unavailable)?,
         );
-        if version != 1 || actual != (database, owner, app, nonce) {
+        if version != 2 || actual != (database, owner, app, nonce) {
             return Err(ModelKeysError::Unavailable);
         }
         Ok(Self { identity: identity.clone(), key })

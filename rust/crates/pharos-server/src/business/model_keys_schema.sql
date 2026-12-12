@@ -3,7 +3,7 @@
 CREATE SCHEMA pharos_model_keys;
 CREATE TABLE pharos_model_keys.manifest (
  singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
- format_version integer NOT NULL CHECK (format_version=1),
+ format_version integer NOT NULL CHECK (format_version=2),
  identity_nonce uuid NOT NULL,
  identity_database text NOT NULL,
  owner_role text NOT NULL,
@@ -35,4 +35,13 @@ CREATE TABLE pharos_model_keys.plans (
  tenant_id text PRIMARY KEY,
  plan text NOT NULL CHECK (plan IN ('free','paid')),
  updated_at bigint NOT NULL
+);
+CREATE TABLE pharos_model_keys.usage_events (
+ tenant_id text NOT NULL,
+ run text NOT NULL,
+ turn text NOT NULL,
+ input_tokens bigint,
+ output_tokens bigint,
+ created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+ PRIMARY KEY(tenant_id,run,turn)
 );

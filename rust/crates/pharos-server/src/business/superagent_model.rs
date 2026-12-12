@@ -138,10 +138,12 @@ impl PgAgentAuthority {
             // It is isolated in a savepoint: a missing/misgranted ledger must not
             // roll back a provider result that was already accepted. Month is the
             // acceptance month (UTC), not the provider-call start.
-            let input=usage.input_tokens.and_then(|v|i64::try_from(v).ok()).unwrap_or(0);
-            let output=usage.output_tokens.and_then(|v|i64::try_from(v).ok()).unwrap_or(0);
+            let input=usage.input_tokens.and_then(|v|i64::try_from(v).ok());
+            let output=usage.output_tokens.and_then(|v|i64::try_from(v).ok());
             tx.tx.execute_unprepared("SAVEPOINT usage_ledger").await.map_err(|_|Error::Unavailable)?;
-            let ledger=tx.tx.execute_raw(stmt("INSERT INTO pharos_model_keys.usage(tenant_id,month,runs,turns,input_tokens,output_tokens) VALUES($1,(EXTRACT(YEAR FROM (statement_timestamp() AT TIME ZONE 'UTC'))::int*12 + EXTRACT(MONTH FROM (statement_timestamp() AT TIME ZONE 'UTC'))::int - 1),0,1,$2,$3) ON CONFLICT(tenant_id,month) DO UPDATE SET turns=pharos_model_keys.usage.turns+1, input_tokens=pharos_model_keys.usage.input_tokens+EXCLUDED.input_tokens, output_tokens=pharos_model_keys.usage.output_tokens+EXCLUDED.output_tokens",vec![reserved.scope.tenant.clone().into(),input.into(),output.into()])).await;
+            // One immutable event per (tenant,run,turn); the aggregate is updated
+            // only when the event is new, so a retry cannot double count.
+            let ledger=tx.tx.execute_raw(stmt("WITH ins AS (INSERT INTO pharos_model_keys.usage_events(tenant_id,run,turn,input_tokens,output_tokens,created_at) VALUES($1,$2,$3,$4,$5,clock_timestamp()) ON CONFLICT(tenant_id,run,turn) DO NOTHING RETURNING created_at) INSERT INTO pharos_model_keys.usage(tenant_id,month,runs,turns,input_tokens,output_tokens) SELECT $1,(EXTRACT(YEAR FROM (created_at AT TIME ZONE 'UTC'))::int*12 + EXTRACT(MONTH FROM (created_at AT TIME ZONE 'UTC'))::int - 1),0,1,COALESCE($4,0),COALESCE($5,0) FROM ins ON CONFLICT(tenant_id,month) DO UPDATE SET turns=pharos_model_keys.usage.turns+1, input_tokens=pharos_model_keys.usage.input_tokens+EXCLUDED.input_tokens, output_tokens=pharos_model_keys.usage.output_tokens+EXCLUDED.output_tokens",vec![reserved.scope.tenant.clone().into(),lease.run.clone().into(),reserved.id.clone().into(),input.into(),output.into()])).await;
             match ledger {
                 Ok(_) => { tx.tx.execute_unprepared("RELEASE SAVEPOINT usage_ledger").await.map_err(|_|Error::Unavailable)?; }
                 Err(_) => { tx.tx.execute_unprepared("ROLLBACK TO SAVEPOINT usage_ledger").await.map_err(|_|Error::Unavailable)?; }

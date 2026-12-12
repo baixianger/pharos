@@ -3,6 +3,9 @@ import { createRoot } from "react-dom/client"
 
 import "./index.css"
 import App from "./App.tsx"
+import { installClientOriginFetch } from "@/data/client-origin"
+
+installClientOriginFetch()
 import { ThemeProvider } from "@/components/theme-provider.tsx"
 
 createRoot(document.getElementById("root")!).render(
