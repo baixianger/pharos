@@ -18,12 +18,36 @@ fn powershell() -> std::path::PathBuf {
 #[test]
 fn invalid_gate_never_starts_target() {
     let dir = tempfile::tempdir().unwrap();
-    let status = Command::new(env!("CARGO_BIN_EXE_pharos"))
+    let output = Command::new(env!("CARGO_BIN_EXE_pharos"))
         .args(["--internal-owned-child", "Local\\PharosMissingGate", powershell().to_str().unwrap(), "-NoProfile", "-NonInteractive", "-Command", "Set-Content -LiteralPath $env:PHAROS_MARKER -Value reached"])
         .env("PHAROS_MARKER", dir.path().join("marker"))
-        .status().unwrap();
-    assert!(!status.success());
+        .output().unwrap();
+    assert!(!output.status.success());
+    assert_eq!(String::from_utf8_lossy(&output.stderr).trim(), "owned-child stage=gate os_error=2");
     assert!(!dir.path().join("marker").exists());
+}
+
+#[test]
+fn missing_target_reports_spawn_stage_without_disclosing_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("missing-program.exe");
+    let mut proc = spawn_owned(|gate| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_pharos"));
+        cmd.arg("--internal-owned-child").arg(gate).arg(&missing)
+            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
+        cmd
+    }).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let status = loop {
+        if let Some(status) = proc.child_mut().try_wait().unwrap() { break status; }
+        assert!(Instant::now() < deadline, "wrapper did not exit");
+        thread::sleep(Duration::from_millis(20));
+    };
+    proc.close(Instant::now() + Duration::from_secs(10)).unwrap();
+    let mut stderr = String::new();
+    proc.child_mut().stderr.take().unwrap().read_to_string(&mut stderr).unwrap();
+    assert!(!status.success());
+    assert_eq!(stderr.trim(), "owned-child stage=spawn os_error=2");
 }
 
 #[test]
@@ -48,7 +72,12 @@ fn owned_cli_wrapper_preserves_output_and_kills_descendant() {
         cmd
     }).unwrap();
     let deadline = Instant::now() + Duration::from_secs(20);
+    let mut exited = None;
     while !dir.path().join("ready").exists() && Instant::now() < deadline {
+        if let Some(status) = proc.child_mut().try_wait().unwrap() {
+            exited = Some(status.code());
+            break;
+        }
         thread::sleep(Duration::from_millis(20));
     }
     let ready = dir.path().join("ready").exists();
@@ -59,7 +88,7 @@ fn owned_cli_wrapper_preserves_output_and_kills_descendant() {
     proc.child_mut().stderr.take().unwrap().read_to_string(&mut stderr).unwrap();
     thread::sleep(Duration::from_secs(5));
     assert!(!dir.path().join("escaped").exists(), "descendant escaped Job cleanup");
-    assert!(ready, "child did not become ready; stdout={output:?}; stderr={stderr:?}");
+    assert!(ready, "child did not become ready; wrapper_exited={}; wrapper_exit_code={:?}; stdout={output:?}; stderr={stderr:?}", exited.is_some(), exited.flatten());
     assert!(output.contains("argument with spaces"));
     assert!(output.contains("value with spaces"));
     let observed = std::fs::read_to_string(dir.path().join("cwd"))
